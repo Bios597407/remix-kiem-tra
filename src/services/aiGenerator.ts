@@ -63,7 +63,18 @@ export async function generateExamQuestions(
 
   try {
     const generated = await callGeminiAPI(config, activeApiKey, isEquivalentMode, cauList, chuDeList, luat);
-    const selected = fixedQuestions.length ? [...fixedQuestions, ...generated.slice(fixedQuestions.length)] : generated;
+    const partOf = (q: QuestionItem) =>
+      q.part && ['part1', 'part2', 'part3', 'part4'].includes(q.part) ? q.part
+        : q.type === 'true_false_group' || q.subItems?.length ? 'part2'
+          : q.type === 'short_answer' ? 'part3'
+            : q.type === 'essay' ? 'part4' : 'part1';
+    const selected = fixedQuestions.length
+      ? (['part1', 'part2', 'part3', 'part4'] as const).flatMap((part) => {
+          const locked = fixedQuestions.filter((q) => partOf(q) === part);
+          const fresh = generated.filter((q) => partOf(q) === part);
+          return [...locked, ...fresh.slice(locked.length)];
+        })
+      : generated;
     const generatedQuestions = ensureExactQuestionCount(selected, config, cauList, chuDeList, luat);
 
     onProgress?.(5, 'Đang tính toán biểu điểm và phân bổ thang điểm...');

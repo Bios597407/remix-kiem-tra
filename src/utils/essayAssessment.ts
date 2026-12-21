@@ -69,13 +69,17 @@ export function essayReleaseError(questions: QuestionItem[], plan?: CauItem[]): 
   for (const [index, question] of essays.entries()) {
     const prefix = `Tự luận Câu ${index + 1}`;
     const rubric = question.rubric ?? [];
-    const positionId = question.essayParts?.[0]?.positionId ?? '';
+    const parts = question.essayParts ?? [];
+    const positionId = parts[0]?.positionId ?? '';
     const group = remainingGroups.get(positionId);
-    const labels = [...question.question.matchAll(/^([a-d])\) \S/gm)].map((match) => match[1]).join('');
-    if (groups.length && (!group || rubric.length !== group.length || group.some((p, i) =>
+    const expectedBlock = group ? group.map((p, i) => `${p.y}) ${parts[i]?.question?.trim() ?? ''}`).join('\n') : '';
+    const trimmedQuestion = question.question.trimEnd();
+    const textOk = trimmedQuestion === expectedBlock || trimmedQuestion.endsWith(`\n${expectedBlock}`);
+    if (groups.length && (!group || parts.length !== group.length || rubric.length !== group.length || group.some((p, i) =>
+      parts[i]?.positionId !== p.id || !parts[i]?.question?.trim() ||
       rubric[i].step !== p.y || cents(rubric[i].point) !== cents(p.diem)
       || !rubric[i].detail.startsWith(`${p.y}) `)
-    ) || labels !== group.map((p) => p.y).join(''))) {
+    ) || !textOk)) {
       return `${prefix} chưa đúng ý hoặc điểm đã chốt trong đặc tả.`;
     }
     if (group) remainingGroups.delete(positionId);

@@ -28,7 +28,7 @@ export function buildManualAssessmentPlan(
   const topics: ChuDeItem[] = [];
   const units = titles.map((ten, index) => {
     const chapter = chapters[index] || chapters[0] || 'Phạm vi kiểm tra';
-    let topic = topics.find((item) => item.ten === chapter);
+    let topic = topics.find((item) => normalize(item.ten) === normalize(chapter));
     if (!topic) {
       topic = { id: `CD${topics.length + 1}`, ten: chapter, noiDung: [] };
       topics.push(topic);

@@ -126,7 +126,7 @@ function updateExamInputs(previous: GradeTabState, next: GradeTabState): GradeTa
   const keys = (tab: GradeTabState) => [
     tab.grade, tab.subject, tab.textbook, tab.durationMinutes, tab.topicTitle, tab.chapter,
     tab.knowledgeScope, tab.learningOutcomes, tab.readingPassage, tab.uploadedDocs,
-    tab.chuDeList, tab.nangLucList, tab.luat,
+    tab.chuDeList, tab.nangLucList, tab.luat, tab.manualPlan,
   ];
   if (JSON.stringify(keys(previous)) === JSON.stringify(keys(next))) return next;
 
@@ -465,7 +465,10 @@ export default function App() {
 
   const handleBuildMatrix = () => {
     setWorkspaceTab('matrix');
-    if (currentTabState.chuDeList.length && !currentTabState.manualPlan) return;
+    if (currentTabState.chuDeList.length && !currentTabState.manualPlan) {
+      toast.error('Đang dùng ma trận từ tài liệu/mẫu. Xóa nội dung cũ trước khi dựng từ YCCĐ nhập tay.');
+      return;
+    }
     try {
       const luat = currentTabState.luat;
       const plan = buildManualAssessmentPlan(config, luat);
