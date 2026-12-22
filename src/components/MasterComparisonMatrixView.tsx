@@ -58,17 +58,19 @@ export const MasterComparisonMatrixView: React.FC<MasterComparisonMatrixViewProp
     try {
       setIsExporting(true);
       toast.info('⏳ Đang tạo file Word (.docx) Bảng Ma Trận Đối Chiếu...');
-      await downloadComparisonMatrixDocx(config, shuffledCodes);
+      await downloadComparisonMatrixDocx(config, shuffledCodes, gate.ctx!);
       toast.success('🎉 Đã tải file Word (.docx) Bảng Đối Chiếu Đáp Án!');
     } catch (err: unknown) {
       console.error(err);
-      toast.error('Lỗi xuất file Word bảng đối chiếu');
+      toast.error(`Lỗi xuất file Word bảng đối chiếu: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsExporting(false);
     }
   };
 
   const handleCopyClipboard = () => {
+    // Bảng đối chiếu chứa đáp án mọi mã → cùng cổng phát hành như xuất Word/In
+    if (blockedNow()) return;
     if (!matrix || matrix.rows.length === 0) return;
 
     const header = ['STT Gốc', 'Phần', 'Mã ' + matrix.codes[0] + ' (Gốc)', ...matrix.codes.slice(1).map((c) => `Mã ${c}`)].join('\t');

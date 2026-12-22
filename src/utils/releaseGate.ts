@@ -21,6 +21,37 @@ export interface ReleaseContext {
   blockedReason?: string;
 }
 
+const OPTION_PREFIX = /^\s*(?:[A-D][.:)]\s*)+/u;
+const norm = (t: unknown) => String(t ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
+
+/**
+ * Dấu nội dung KHÔNG phụ thuộc thứ tự trộn: câu dẫn, tập phương án + nội dung phương án đúng,
+ * tập ý Đúng/Sai kèm đúng/sai, đáp án ngắn, barem, học liệu. Mã đề phải mang đúng dấu của câu gốc.
+ */
+export function shuffleInvariantFingerprint(q: QuestionItem): string {
+  const opts = (q.options ?? []).map((o) => norm(String(o).replace(OPTION_PREFIX, '')));
+  const letter = String(q.correctAnswer ?? '').trim().toUpperCase();
+  const idx = 'ABCD'.indexOf(letter);
+  const correctText = (q.type === 'mcq_single' || q.part === 'part1') && idx >= 0 ? opts[idx] ?? '' : norm(q.correctAnswer);
+  return JSON.stringify([
+    norm(q.question),
+    norm(q.passage),
+    [...opts].sort(),
+    correctText,
+    (q.subItems ?? []).map((s) => `${norm(s.statement)}|${String(s.isCorrect)}`).sort(),
+    (q.rubric ?? []).map((r) => `${norm(r.detail)}|${r.point}`),
+    (q.essayParts ?? []).map((p) => norm(p.question)),
+    q.material ?? null,
+    q.source ?? null,
+  ]);
+}
+
+function sameContentAsBase(base: QuestionItem[], exported: QuestionItem[]): boolean {
+  const byId = new Map(base.map((q) => [q.id, shuffleInvariantFingerprint(q)]));
+  return exported.length === byId.size
+    && exported.every((q) => byId.has(q.id) && byId.get(q.id) === shuffleInvariantFingerprint(q));
+}
+
 export function principleReportFor(ctx: ReleaseContext): PrincipleReport {
   return checkExamPrinciples(ctx.baseQuestions, {
     subject: ctx.subject,
@@ -42,12 +73,8 @@ export function examReleaseError(ctx: ReleaseContext | undefined): string | unde
       const error = answerIntegrityError(code.questions, ctx.trueFalseItems);
       return error && `Mã ${code.code}: ${error}`;
     }).find(Boolean)
-    || codes.map((code) => {
-      const baseIds = new Set(ctx.baseQuestions.map((q) => q.id));
-      const ids = code.questions.map((q) => q.id);
-      return ids.length !== baseIds.size || ids.some((id) => !baseIds.has(id))
-        ? `Mã ${code.code} không khớp đề gốc — hãy trộn lại mã đề.` : undefined;
-    }).find(Boolean)
+    || codes.map((code) => (sameContentAsBase(ctx.baseQuestions, code.questions)
+      ? undefined : `Mã ${code.code} không khớp nội dung đề gốc đã kiểm định — hãy trộn lại mã đề.`)).find(Boolean)
     || formatPrincipleIssues(principleReportFor(ctx));
 }
 
@@ -55,11 +82,8 @@ export function examReleaseError(ctx: ReleaseContext | undefined): string | unde
 export function assertExamRelease(ctx: ReleaseContext | undefined, exported?: QuestionItem[]): void {
   const message = examReleaseError(ctx);
   if (message) throw new Error(message);
-  if (exported) {
-    const ids = new Set(ctx!.baseQuestions.map((q) => q.id));
-    if (exported.length !== ids.size || exported.some((q) => !ids.has(q.id))) {
-      throw new Error('Đề xuất ra không khớp đề gốc đã kiểm định — không được xuất.');
-    }
+  if (exported && !sameContentAsBase(ctx!.baseQuestions, exported)) {
+    throw new Error('Đề xuất ra không khớp nội dung đề gốc đã kiểm định — không được xuất.');
   }
 }
 

@@ -281,8 +281,12 @@ export function buildComparisonMatrixDocx(
  */
 export async function downloadComparisonMatrixDocx(
   config: ExamConfig,
-  shuffledCodes: ShuffledExamCode[]
+  shuffledCodes: ShuffledExamCode[],
+  /** Cổng phát hành: bảng đối chiếu chứa đáp án mọi mã → chỉ xuất khi đề đạt luật. */
+  release: ReleaseContext
 ): Promise<void> {
+  assertExamRelease(release);
+  for (const variant of shuffledCodes) assertExamRelease(release, variant.questions);
   const matrix = generateMasterComparisonMatrix(shuffledCodes);
   const doc = buildComparisonMatrixDocx(config, matrix);
   const blob = await Packer.toBlob(doc);

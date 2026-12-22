@@ -7,7 +7,7 @@ import {
   QuestionMaterial,
 } from '../types/exam';
 import { normalizeSubject } from './subjectInference';
-import { checkQuote, readableDocs, SourceDoc, tokenize } from './sourceMatcher';
+import { checkQuote, readableDocs, SourceDoc, strictTokens, tokenize } from './sourceMatcher';
 
 /**
  * SÁU NGUYÊN TẮC RA ĐỀ — LUẬT CỨNG (khóa xuất, không có nút bỏ qua; giáo viên gỡ bằng cách sửa câu).
@@ -155,8 +155,9 @@ export function levelFromText(text: unknown): CognitiveLevel | undefined {
 
 /** Dấu nội dung câu (bỏ qua kết quả phản biện/xác nhận) — sửa câu → dấu đổi. */
 export function questionContentHash(q: QuestionItem): string {
+  // Bỏ nhãn mức ma trận (người phản biện chấm mù, không thấy mức) và kết quả phản biện/xác nhận
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { levelReview, levelConfirmed, ...rest } = q;
+  const { levelReview, levelConfirmed, level, ...rest } = q;
   const text = JSON.stringify(rest);
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
@@ -217,6 +218,13 @@ function questionText(q: QuestionItem): string {
   ].filter(Boolean).join(' ');
 }
 
+/** Ngữ liệu của câu: trường passage hoặc phần dẫn trong ngoặc kép/xuống dòng dài của câu dẫn. */
+function plainPassage(q: QuestionItem): string {
+  if (q.passage?.trim()) return q.passage;
+  const m = /[“"]([^”"]{80,})[”"]/u.exec(q.question ?? '');
+  return m ? m[1] : '';
+}
+
 function wordCount(text: string): number {
   return String(text ?? '').split(/\s+/).filter((w) => /[\p{L}\p{N}]/u.test(w)).length;
 }
@@ -233,6 +241,8 @@ export interface PrincipleIssue {
   warning?: boolean;
   /** Lệch mức nhận thức: giáo viên được xác nhận theo câu. */
   levelMismatch?: boolean;
+  /** Câu chưa có kết quả phản biện hợp lệ (mới/đã sửa) — cần chấm lại riêng câu này. */
+  needsReview?: boolean;
 }
 
 export interface PrincipleResult {
@@ -246,6 +256,11 @@ export interface PrincipleReport {
   passed: boolean;
   results: PrincipleResult[];
   issues: PrincipleIssue[];
+}
+
+/** Câu cần (chấm lại) phản biện độc lập: chưa có kết quả, kết quả thiếu, hoặc nội dung đã đổi sau lượt chấm. */
+export function questionsNeedingReview(questions: QuestionItem[]): QuestionItem[] {
+  return questions.filter((q) => !q.levelReview || q.levelReview.missing || q.levelReview.hash !== questionContentHash(q));
 }
 
 export interface PrincipleContext {
@@ -288,19 +303,57 @@ function askingSentences(text: string): string[] {
 
 const ALL_NONE_OPTION = /(tất cả|cả\s+(ba|bốn|3|4)\s+(phương án|đáp án|ý)|cả\s+[A-D]\s*(,|và)\s*[A-D]|không có\s+(phương án|đáp án|ý|câu)\s+nào|các\s+(phương án|đáp án)\s+trên\s+đều)/iu;
 
+/** Từ phủ định là TIÊU CHÍ CHỌN đáp án ("nào … không", "không đúng", "không phải là", "sai", "ngoại trừ", "trừ"). */
+const NEG_CRITERION = [
+  /(?<!\p{L})(nào|gì)(?!\p{L}).*(?<!\p{L})(không|chưa|chẳng)(?!\p{L})/iu,
+  /(?<!\p{L})(không|chưa)\s+(đúng|chính xác|phải là|phải)(?!\p{L})/iu,
+  /(?<!\p{L})sai(?!\p{L})/iu,
+  /(?<!\p{L})(ngoại\s+trừ|trừ)(?!\p{L})/iu,
+];
+const CRITERION_WORDS = /^(không|chưa|chẳng|sai|trừ|ngoại)$/iu;
+
+function isCriterion(sentence: string): boolean {
+  return NEG_CRITERION.some((re) => re.test(sentence));
+}
+
+/** Từ tiêu chí (phủ định/sai/trừ) trong câu hỏi có được viết HOA/nhấn mạnh không. */
+function criterionEmphasized(sentence: string): { word: string; upper: boolean } | undefined {
+  const words = sentence.split(/\s+/).map((w) => w.replace(/^[^\p{L}*_]+|[^\p{L}*_]+$/gu, ''));
+  for (const w of words) {
+    const bare = w.replace(/[*_]/g, '');
+    if (!CRITERION_WORDS.test(bare)) continue;
+    const upper = /\*\*|__/.test(w) || (bare === bare.toUpperCase() && bare.length > 1);
+    return { word: bare, upper };
+  }
+  return undefined;
+}
+
+/** Cảnh báo diễn đạt (không khóa xuất): từ phủ định chỉ mô tả điều kiện/tình huống, không phải tiêu chí chọn. */
+export function wordingWarnings(q: QuestionItem): string[] {
+  const out: string[] = [];
+  for (const sentence of askingSentences(q.question)) {
+    if (isCriterion(sentence)) continue;
+    const lower = negationTokens(sentence).filter((n) => !n.upper);
+    if (lower.length) out.push(`câu hỏi có từ phủ định "${lower[0].word}" (mô tả điều kiện) — kiểm tra lại cho rõ nghĩa`);
+  }
+  return out;
+}
+
 export function wordingIssues(q: QuestionItem): string[] {
   const issues: string[] = [];
   const part = partOfQuestion(q);
   for (const sentence of askingSentences(q.question)) {
     const negs = negationTokens(sentence);
     if (negs.length >= 2) issues.push(`phủ định kép trong câu hỏi ("${sentence.trim().slice(0, 80)}")`);
-    const lower = negs.filter((n) => !n.upper);
-    if (lower.length) {
-      issues.push(`từ phủ định "${lower[0].word}" trong lệnh hỏi chưa viết HOA/nhấn mạnh (viết "${lower[0].word.toUpperCase()}")`);
+    if (!isCriterion(sentence)) continue;
+    // Chỉ khóa khi từ phủ định/sai/trừ là TIÊU CHÍ CHỌN đáp án mà chưa viết HOA
+    const crit = criterionEmphasized(sentence);
+    if (crit && !crit.upper) {
+      issues.push(`từ "${crit.word}" là tiêu chí chọn đáp án nhưng chưa viết HOA/nhấn mạnh (viết "${crit.word.toUpperCase()}")`);
     }
     if (negs.length && part === 'part1') {
       const negOpt = (q.options ?? []).find((o) => negationTokens(o.replace(/^\s*[A-D][.:)]\s*/u, '')).length
-        && /^(không|chẳng|chưa)\b/iu.test(o.replace(/^\s*[A-D][.:)]\s*/u, '').trim()));
+        && /^(không|chẳng|chưa)(?!\p{L})/iu.test(o.replace(/^\s*[A-D][.:)]\s*/u, '').trim()));
       if (negOpt) issues.push('phủ định kép: lệnh hỏi phủ định nhưng có phương án bắt đầu bằng từ phủ định');
     }
   }
@@ -386,6 +439,35 @@ export function similarity(a: string, b: string): number {
   return inter / (A.size + B.size - inter);
 }
 
+// ===================== P1: đoạn trích liên quan câu =====================
+
+const STOPWORDS = new Set(('và của là thì các những được bị mà với cho này đó ấy một có không khi đã đang sẽ cũng rất nào gì sau đây trên dưới '
+  + 'bao nhiêu như thế trong ngoài ở tại đến từ về theo hay hoặc nếu vì nên để ra vào lại còn chỉ mỗi cả đều câu phần bài mục hình ta bạn em '
+  + 'hai ba bốn chín mười số nhất hơn sách giáo khoa sgk').split(' '));
+
+/** Cụm 2 âm tiết liền nhau có ít nhất một âm tiết nội dung (tiếng Việt đơn âm tiết: so cụm để tránh trùng ngẫu nhiên "mô tả"/"mô phỏng"). */
+function contentBigrams(text: string): Set<string> {
+  const t = strictTokens(text);
+  const out = new Set<string>();
+  for (let i = 0; i + 1 < t.length; i++) {
+    const [a, b] = [t[i], t[i + 1]];
+    const content = (w: string) => w.length > 1 && !STOPWORDS.has(w) && !/^\p{N}+$/u.test(w);
+    if (content(a) || content(b)) out.add(`${a} ${b}`);
+  }
+  return out;
+}
+
+/** Đoạn trích phải có ≥ 1 cụm từ nội dung trùng câu dẫn/phương án/ý/ngữ liệu (bỏ cụm thuộc tên bài). */
+export function quoteRelevant(q: QuestionItem): boolean {
+  const s = q.source;
+  if (!s?.trich) return false;
+  const title = contentBigrams(s.bai ?? '');
+  const quote = [...contentBigrams(s.trich)].filter((w) => !title.has(w));
+  if (!quote.length) return false;
+  const body = contentBigrams(questionText(q) + ' ' + (q.passage ?? ''));
+  return quote.some((w) => body.has(w));
+}
+
 // ===================== Kiểm toàn đề =====================
 
 export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: PrincipleContext): PrincipleReport {
@@ -427,6 +509,7 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
     if (docs.length) {
       const res = checkQuote(s.trich, s.taiLieu, docs);
       if (!res.ok) push('P1', q, res.reason ?? 'đoạn trích không dò được');
+      else if (!quoteRelevant(q)) push('P1', q, 'đoạn trích không liên quan nội dung câu hỏi (không có từ nội dung nào trùng câu dẫn/phương án, hoặc chỉ lặp tên bài) — trích đúng đoạn SGK làm căn cứ cho câu');
     } else if (!s.trich?.trim()) {
       push('P1', q, 'chưa có đoạn trích nguyên văn từ SGK');
     }
@@ -471,11 +554,14 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
     materialIssues(q.material).forEach((m) => push('P3', q, m));
     referenceIssues(q).forEach((m) => push('P3', q, m));
   }
-  const visuals = list.filter((q) => materialValid(q.material));
+  // Ngữ văn/Lịch sử/GDCD: ngữ liệu văn bản có nguồn (đoạn trích tác phẩm/tư liệu ≥ 20 từ, câu có nguồn) tính là học liệu
+  const isLiteraryPassage = (q: QuestionItem) => profile.group === 'van_su'
+    && wordCount(plainPassage(q)) >= 20 && !!q.source?.bai?.trim();
+  const visuals = list.filter((q) => materialValid(q.material) || isLiteraryPassage(q));
   if (visuals.length < MIN_VISUAL_QUESTIONS) {
-    push('P3', undefined, `Đề mới có ${visuals.length} câu dùng học liệu trực quan hợp lệ (hình/sơ đồ/bảng/đồ thị có căn cứ); cần ≥ ${MIN_VISUAL_QUESTIONS}.`);
+    push('P3', undefined, `Đề mới có ${visuals.length} câu dùng học liệu hợp lệ (hình/sơ đồ/bảng/đồ thị có căn cứ${profile.group === 'van_su' ? ', hoặc ngữ liệu văn bản có nguồn' : ''}); cần ≥ ${MIN_VISUAL_QUESTIONS}.`);
   }
-  if (profile.needsDataVisual && !visuals.some((q) => q.material!.type === 'bang' || q.material!.type === 'do_thi')) {
+  if (profile.needsDataVisual && !visuals.some((q) => q.material?.type === 'bang' || q.material?.type === 'do_thi')) {
     push('P3', undefined, `Môn ${profile.label} cần ≥ 1 câu phân tích bảng số liệu hoặc đồ thị (bảng biến thiên) làm minh chứng.`);
   }
 
@@ -502,6 +588,7 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
   // ---------- P5 ----------
   for (const q of list) {
     wordingIssues(q).forEach((m) => push('P5', q, m));
+    wordingWarnings(q).forEach((m) => push('P5', q, m, { warning: true }));
     if (q.levelReview?.trickyWording?.trim() && q.levelReview.hash === questionContentHash(q)) {
       push('P5', q, `phản biện độc lập phát hiện diễn đạt đánh đố: ${q.levelReview.trickyWording.trim()}`);
     }
@@ -525,19 +612,26 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
     }
   }
   const review = ctx.review;
-  if (!review || review.status !== 'done') {
-    push('P6', undefined, review?.status === 'running'
-      ? 'Đang chạy phản biện độc lập mức nhận thức…'
-      : review?.status === 'failed'
-        ? `Lượt phản biện độc lập mức nhận thức bị lỗi (${review.error || 'lỗi mạng'}) — chưa được coi là đạt. Bấm "Chạy lại kiểm mức".`
-        : 'Chưa chạy phản biện độc lập mức nhận thức cho đề này — bấm "Chạy lại kiểm mức".');
-  } else {
+  if (review?.status === 'running') {
+    push('P6', undefined, 'Đang chạy phản biện độc lập mức nhận thức…');
+  } else if (review?.status === 'failed') {
+    push('P6', undefined, `Lượt phản biện độc lập mức nhận thức bị lỗi (${review.error || 'lỗi mạng'}) — chưa được coi là đạt. Bấm "Chạy lại kiểm mức".`);
+  } else if (!review) {
+    push('P6', undefined, 'Chưa chạy phản biện độc lập mức nhận thức cho đề này — bấm "Chạy lại kiểm mức".');
+  }
+  // Theo từng câu: câu không có kết quả, hoặc nội dung đã đổi sau lượt phản biện (dấu nội dung lệch) = CHƯA PHẢN BIỆN → khóa.
+  // Trạng thái "done" của lượt chạy không bao giờ mở khóa câu không có kết quả hợp lệ.
+  if (review?.status === 'done') {
     for (const q of list) {
       const r = q.levelReview;
       const hash = questionContentHash(q);
-      if (!r || r.hash !== hash) continue; // câu đã sửa sau phản biện → giáo viên đã xử lí
+      if (!r || r.hash !== hash) {
+        push('P6', q, r ? 'đã sửa sau lượt phản biện — cần chấm lại mức nhận thức câu này (bấm "Chấm lại các câu đã sửa")'
+          : 'chưa được phản biện độc lập mức nhận thức (bấm "Chấm lại các câu đã sửa")', { needsReview: true });
+        continue;
+      }
       if (r.missing) {
-        push('P6', q, 'phản biện độc lập chưa chấm câu này — bấm "Chạy lại kiểm mức"');
+        push('P6', q, 'phản biện độc lập chưa chấm câu này — bấm "Chấm lại các câu đã sửa"', { needsReview: true });
         continue;
       }
       if (q.levelConfirmed?.hash === hash) continue;
@@ -553,7 +647,7 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
         mismatches.push(`ma trận ${LEVEL_NAME[want]}, phản biện ${LEVEL_NAME[r.level]}`);
       }
       if (mismatches.length) {
-        push('P6', q, `lệch mức nhận thức (${mismatches.join('; ')})${r.note ? ` — ${r.note}` : ''}. Sửa câu hoặc bấm "Tôi đã kiểm, mức đúng".`, { levelMismatch: true });
+        push('P6', q, `lệch mức nhận thức (${mismatches.join('; ')})${r.note ? ` — ${r.note}` : ''}. Sửa câu (rồi chấm lại) hoặc bấm "Tôi đã kiểm, mức đúng".`, { levelMismatch: true });
       }
     }
   }

@@ -1,9 +1,10 @@
 /**
  * Đối chiếu đoạn trích của câu hỏi với văn bản tài liệu SGK giáo viên đã tải (nguyên tắc 1).
  * - Chỉ dùng chữ trích được thật từ tệp (DOCX/TXT/PDF có lớp chữ); ảnh scan/PDF không có chữ không tính.
- * - Chuẩn hóa: NFC, chữ thường, bỏ dấu thanh (để không lệch do kiểu bỏ dấu "hoà/hòa"), bỏ dấu câu,
- *   nối gạch ngắt dòng, gộp khoảng trắng.
- * - Cho phép sai lệch nhỏ: khoảng cách sửa theo TỪ ≤ 15% số từ đoạn trích (tối đa 1 từ với đoạn 8–13 từ).
+ * - Chỉ bỏ qua khác biệt do trình bày: hoa/thường, dấu câu, khoảng trắng, xuống dòng, gạch nối ngắt dòng,
+ *   kiểu viết số 1,5/1.5, kí hiệu độ (°). GIỮ NGUYÊN dấu thanh tiếng Việt.
+ * - Mọi từ có chữ số và mọi từ phủ định/đảo nghĩa phải khớp tuyệt đối. Chỉ cho lệch tối đa 1 TỪ CHỨC NĂNG
+ *   (và, của, là, thì, các, những, được, bị…) — thêm, bớt hoặc thay một từ chức năng bằng từ chức năng khác.
  */
 
 export interface SourceDoc {
@@ -13,8 +14,12 @@ export interface SourceDoc {
 
 /** Số từ tối thiểu của đoạn trích nguyên văn. */
 export const MIN_QUOTE_WORDS = 8;
-/** Tỉ lệ sai lệch theo từ cho phép khi dò đoạn trích. */
-export const QUOTE_TOLERANCE = 0.15;
+/** Số từ chức năng tối đa được lệch khi dò đoạn trích (mọi từ khác phải khớp tuyệt đối). */
+export const QUOTE_MAX_FUNCTION_EDITS = 1;
+/** Từ chức năng: chỉ những từ này được thêm/bớt/thay (1 lần) khi dò đoạn trích. */
+export const FUNCTION_WORDS = new Set(['và', 'của', 'là', 'thì', 'các', 'những', 'được', 'bị', 'mà', 'với', 'này', 'đó', 'ấy', 'một', 'đã', 'đang', 'sẽ', 'cũng', 'rất', 'thế']);
+/** Từ phủ định/đảo nghĩa — không bao giờ được lệch (không thuộc FUNCTION_WORDS). */
+export const NEGATION_WORDS = new Set(['không', 'chưa', 'chẳng', 'chả', 'đừng', 'sai', 'trừ', 'ngoại', 'phải', 'chớ', 'kém', 'giảm', 'tăng']);
 /** Số chữ cái tối thiểu để coi một tệp là "có chữ đọc được". */
 export const MIN_READABLE_LETTERS = 200;
 
@@ -69,9 +74,26 @@ export function tokenize(text: string): string[] {
   return norm ? norm.split(' ') : [];
 }
 
-export function quoteWordCount(quote: string | undefined): number {
-  return tokenize(quote ?? '').length;
+/** Chuẩn hóa chặt cho dò trích dẫn: chỉ bỏ khác biệt trình bày, giữ dấu thanh. */
+export function normalizeStrict(text: string): string {
+  return String(text ?? '')
+    .normalize('NFC')
+    .toLowerCase()
+    .replace(/-\s*\n\s*/g, '')
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
 }
+
+export function strictTokens(text: string): string[] {
+  const norm = normalizeStrict(text);
+  return norm ? norm.split(' ') : [];
+}
+
+export function quoteWordCount(quote: string | undefined): number {
+  return strictTokens(quote ?? '').length;
+}
+
+const isEditable = (t: string) => FUNCTION_WORDS.has(t) && !NEGATION_WORDS.has(t) && !/\p{N}/u.test(t);
 
 interface PreparedCorpus {
   joined: string;
@@ -85,7 +107,7 @@ const resultCache = new Map<string, boolean>();
 function prepare(content: string): PreparedCorpus {
   const cached = corpusCache.get(content);
   if (cached) return cached;
-  const tokens = tokenize(content);
+  const tokens = strictTokens(content);
   const vocab = new Map<string, number>();
   const ids = new Int32Array(tokens.length);
   tokens.forEach((t, i) => {
@@ -102,21 +124,29 @@ function prepare(content: string): PreparedCorpus {
   return prepared;
 }
 
-/** Khoảng cách sửa nhỏ nhất (theo từ) giữa đoạn trích và một đoạn bất kì của văn bản (thuật toán Sellers). */
-function bestWindowDistance(quote: number[], corpus: Int32Array): number {
+const INF = 1 << 20;
+
+/**
+ * Khoảng cách sửa nhỏ nhất (theo từ) giữa đoạn trích và một đoạn bất kì của văn bản (Sellers),
+ * trong đó CHỈ thao tác trên từ chức năng có giá 1; mọi thao tác khác (đổi số, thêm "không"…) vô cùng.
+ */
+function bestWindowDistance(quote: number[], quoteEditable: boolean[], corpus: Int32Array, corpusEditable: Uint8Array): number {
   const m = quote.length;
   let prev = new Int32Array(m + 1);
   let cur = new Int32Array(m + 1);
-  for (let i = 0; i <= m; i++) prev[i] = i;
+  prev[0] = 0;
+  for (let i = 1; i <= m; i++) prev[i] = Math.min(INF, prev[i - 1] + (quoteEditable[i - 1] ? 1 : INF));
   let best = prev[m];
   for (let j = 1; j <= corpus.length; j++) {
     cur[0] = 0;
     const c = corpus[j - 1];
+    const cEd = corpusEditable[j - 1] === 1;
     for (let i = 1; i <= m; i++) {
-      const sub = prev[i - 1] + (quote[i - 1] === c ? 0 : 1);
-      const del = prev[i] + 1;
-      const ins = cur[i - 1] + 1;
-      cur[i] = sub < del ? (sub < ins ? sub : ins) : (del < ins ? del : ins);
+      const q = quote[i - 1];
+      const sub = prev[i - 1] + (q === c ? 0 : (quoteEditable[i - 1] && cEd ? 1 : INF));
+      const del = cur[i - 1] + (quoteEditable[i - 1] ? 1 : INF); // đoạn trích có thêm 1 từ chức năng
+      const ins = prev[i] + (cEd ? 1 : INF); // tài liệu có thêm 1 từ chức năng
+      cur[i] = Math.min(INF, sub, del, ins);
     }
     if (cur[m] < best) {
       best = cur[m];
@@ -129,9 +159,11 @@ function bestWindowDistance(quote: number[], corpus: Int32Array): number {
   return best;
 }
 
-/** Đoạn trích có nằm (gần nguyên văn) trong văn bản không. */
+const editableCache = new WeakMap<PreparedCorpus, Uint8Array>();
+
+/** Đoạn trích có nằm nguyên văn (chỉ khác trình bày, lệch ≤ 1 từ chức năng) trong văn bản không. */
 export function quoteFoundIn(quote: string, content: string): boolean {
-  const qTokens = tokenize(quote);
+  const qTokens = strictTokens(quote);
   if (!qTokens.length) return false;
   const key = `${content.length}:${content.slice(0, 64)}|${qTokens.join(' ')}`;
   const cached = resultCache.get(key);
@@ -139,12 +171,19 @@ export function quoteFoundIn(quote: string, content: string): boolean {
   const corpus = prepare(content);
   let found = corpus.joined.includes(` ${qTokens.join(' ')} `);
   if (!found) {
-    const limit = Math.floor(qTokens.length * QUOTE_TOLERANCE);
-    // Đoạn trích chứa từ không có trong tài liệu quá giới hạn → chắc chắn không khớp
-    const unknown = qTokens.filter((t) => !corpus.vocab.has(t)).length;
-    if (limit > 0 && unknown <= limit) {
+    // Từ không phải từ chức năng mà không có trong tài liệu → chắc chắn không khớp
+    const hardUnknown = qTokens.some((t) => !corpus.vocab.has(t) && !isEditable(t));
+    if (!hardUnknown) {
+      let editable = editableCache.get(corpus);
+      if (!editable) {
+        const byId: boolean[] = [];
+        corpus.vocab.forEach((id, t) => { byId[id] = isEditable(t); });
+        editable = new Uint8Array(corpus.ids.length);
+        corpus.ids.forEach((id, i) => { editable![i] = byId[id] ? 1 : 0; });
+        editableCache.set(corpus, editable);
+      }
       const ids = qTokens.map((t) => corpus.vocab.get(t) ?? -1);
-      found = bestWindowDistance(ids, corpus.ids) <= limit;
+      found = bestWindowDistance(ids, qTokens.map(isEditable), corpus.ids, editable) <= QUOTE_MAX_FUNCTION_EDITS;
     }
   }
   if (resultCache.size > 2000) resultCache.clear();
@@ -165,13 +204,11 @@ export function checkQuote(quote: string | undefined, docName: string | undefine
     return { ok: false, reason: `đoạn trích chỉ có ${words} từ (cần ≥ ${MIN_QUOTE_WORDS} từ nguyên văn)` };
   }
   let pool = docs;
-  const wanted = normalizeForMatch(docName ?? '');
+  const base = (name: string) => normalizeStrict(String(name ?? '').trim().replace(/\.[a-z0-9]{1,5}$/i, ''));
+  const wanted = base(docName ?? '');
   if (wanted) {
-    const base = (name: string) => normalizeForMatch(name.replace(/\.[^.]+$/, ''));
-    pool = docs.filter((d) => {
-      const n = base(d.name);
-      return n === base(docName ?? '') || n.includes(base(docName ?? '')) || base(docName ?? '').includes(n);
-    });
+    // Tên tệp phải khớp chính xác (bỏ phần mở rộng, hoa/thường, dấu cách/gạch) — không nhận chuỗi con
+    pool = docs.filter((d) => base(d.name) === wanted);
     if (!pool.length) return { ok: false, reason: `tài liệu ghi nguồn "${docName}" không có trong tài liệu đã tải` };
   }
   if (pool.some((d) => quoteFoundIn(quote, d.content))) return { ok: true };

@@ -98,6 +98,8 @@ interface WorkspaceProps {
   principleContext?: PrincipleContext;
   onConfirmLevel?: (questionId: string) => void;
   onRerunReview?: () => void;
+  /** Chấm lại riêng các câu chưa có kết quả phản biện hợp lệ (mới/đã sửa). */
+  onReviewChanged?: () => void;
 }
 
 export const Workspace: React.FC<WorkspaceProps> = ({
@@ -126,6 +128,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   principleContext,
   onConfirmLevel,
   onRerunReview,
+  onReviewChanged,
 }) => {
   const toast = useToast();
   const gate = useReleaseGate();
@@ -764,6 +767,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               onOpenQuestion={onUpdateQuestion ? (id) => openEditor(id) : undefined}
               onConfirmLevel={onConfirmLevel}
               onRerunReview={onRerunReview}
+              onReviewChanged={onReviewChanged}
             />
           )}
 

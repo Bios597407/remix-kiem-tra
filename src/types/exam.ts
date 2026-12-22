@@ -231,6 +231,8 @@ export interface PrincipleReviewState {
   status: 'running' | 'done' | 'failed';
   error?: string;
   at?: number;
+  /** Mã lượt phản biện: kết quả của lượt cũ trả về muộn bị bỏ. */
+  runId?: string;
 }
 
 export interface ExamHistoryItem {

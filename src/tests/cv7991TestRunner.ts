@@ -12,6 +12,8 @@ import { ensureExactQuestionCount, applyScoringRules } from '../services/aiGener
 import { exportToAzotaFormat } from '../utils/azotaExporter';
 import { buildStandardExamDocx } from '../utils/docxExporter';
 import { generateShuffledCodes } from '../utils/examShuffler';
+import { checkQuote, readableDocs } from '../utils/sourceMatcher';
+import { wordingIssues } from '../utils/examPrinciples';
 
 export interface TestGroupResult {
   groupName: string;
@@ -850,6 +852,44 @@ export function runPrinciple4MatrixTests(): TestGroupResult {
 }
 
 /**
+ * 8. NGUYÊN TẮC 1 & 5: dò đoạn trích SGK chặt (không lách bằng đổi số/chèn phủ định) và luật phủ định.
+ */
+export function runSourceQuoteTests(): TestGroupResult {
+  const logs: string[] = [];
+  let passed = 0;
+  let total = 0;
+  const check = (label: string, ok: boolean) => {
+    total++;
+    if (ok) passed++;
+    logs.push(`${label}: ${ok ? 'ĐẠT' : 'THẤT BẠI'}`);
+  };
+  const DOC = 'Bài 5. Sự sôi. Ở áp suất tiêu chuẩn nhiệt độ sôi của nước là 100 °C và không đổi trong suốt quá trình sôi. '
+    + 'Kết quả cho thấy nhiệt độ của nước tăng dần rồi giữ nguyên khi nước sôi mặc dù vẫn tiếp tục đun nóng. '
+    + 'Nồi áp suất làm tăng áp suất trong nồi nên nhiệt độ sôi của nước tăng lên trên 100 °C, giúp hầm xương nhanh nhừ hơn.';
+  const docs = readableDocs([{ name: 'SGK_VatLi10_Bai5.docx', content: DOC }]);
+  const found = (q: string) => checkQuote(q, undefined, docs).ok;
+  check('Trích nguyên văn → đạt', found('nhiệt độ sôi của nước là 100 °C và không đổi trong suốt quá trình sôi'));
+  check('Khác hoa/thường, khoảng trắng, xuống dòng → đạt', found('NHIỆT ĐỘ sôi   của\nnước là 100°C và không đổi'));
+  check('Đổi số liệu 100 → 120 °C → KHÔNG đạt', !found('ở áp suất tiêu chuẩn nhiệt độ sôi của nước là 120 °C'));
+  check('Chèn "không" đảo nghĩa → KHÔNG đạt', !found('nhiệt độ của nước tăng dần rồi giữ nguyên khi nước không sôi mặc dù vẫn tiếp tục đun nóng'));
+  check('Thiếu 1 từ chức năng → đạt; thiếu 2 → KHÔNG đạt', found('nhiệt độ sôi nước là 100 °C và không đổi trong suốt quá trình sôi')
+    && !found('nhiệt độ sôi nước 100 °C và không đổi trong suốt quá trình sôi'));
+  check('Tên tệp chỉ là chuỗi con → KHÔNG đạt', !checkQuote('nhiệt độ sôi của nước là 100 °C và không đổi', 'Bai5', docs).ok);
+  const p5 = (question: string) => wordingIssues({ id: 'x', part: 'part1', type: 'mcq_single', level: 'Biết', topic: '', question, options: ['a', 'b', 'c', 'd'], correctAnswer: 'A', explanation: '', score: 0.25 });
+  check('P5: "Phát biểu nào sau đây không đúng?" (chữ thường) → chặn', p5('Phát biểu nào sau đây không đúng?').length > 0);
+  check('P5: "không" mô tả điều kiện → không chặn', p5('Nước sôi ở bao nhiêu độ C khi áp suất không thay đổi?').length === 0
+    && p5('Biết rằng chưa có ai đo được nhiệt độ này, giá trị nào sau đây hợp lí?').length === 0);
+  return {
+    groupName: '8. Nguyên tắc 1 & 5: dò trích dẫn SGK chặt, phủ định là tiêu chí chọn',
+    description: 'Đoạn trích chỉ được khác trình bày và lệch ≤ 1 từ chức năng; số liệu/từ phủ định phải khớp tuyệt đối; P5 chỉ chặn phủ định là tiêu chí chọn.',
+    passed: passed === total,
+    totalRun: total,
+    passedRun: passed,
+    logs,
+  };
+}
+
+/**
  * Execute all test groups
  */
 export function runFullCv7991TestSuite(): FullTestSuiteResult {
@@ -860,8 +900,9 @@ export function runFullCv7991TestSuite(): FullTestSuiteResult {
   const g5 = runRegressionTest();
   const g6 = runAiAndExportIntegrityTests();
   const g7 = runPrinciple4MatrixTests();
+  const g8 = runSourceQuoteTests();
 
-  const groups = [g1, g2, g3, g4, g5, g6, g7];
+  const groups = [g1, g2, g3, g4, g5, g6, g7, g8];
   const passedAll = groups.every((g) => g.passed);
 
   return {

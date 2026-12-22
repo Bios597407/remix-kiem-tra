@@ -9,11 +9,13 @@ interface PrinciplesPanelProps {
   onOpenQuestion?: (questionId: string) => void;
   onConfirmLevel?: (questionId: string) => void;
   onRerunReview?: () => void;
+  onReviewChanged?: () => void;
 }
 
 /** Bảng "Kiểm định 6 nguyên tắc" — luật cứng: còn mục Không đạt thì mọi đường xuất bị khóa. */
-export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({ report, review, onOpenQuestion, onConfirmLevel, onRerunReview }) => {
+export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({ report, review, onOpenQuestion, onConfirmLevel, onRerunReview, onReviewChanged }) => {
   const running = review?.status === 'running';
+  const pendingReview = report.issues.filter((i) => i.needsReview).length;
   return (
     <section
       aria-label="Kiểm định 6 nguyên tắc"
@@ -28,6 +30,18 @@ export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({ report, review
             {report.passed ? 'ĐẠT – được xuất' : `${report.results.filter((r) => !r.passed).length}/6 nguyên tắc chưa đạt – khóa xuất`}
           </span>
         </h3>
+        <div className="flex flex-wrap items-center gap-2">
+        {onReviewChanged && pendingReview > 0 && (
+          <button
+            type="button"
+            onClick={onReviewChanged}
+            disabled={running}
+            className="flex items-center gap-1.5 rounded-lg border border-amber-400 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-900 hover:bg-amber-100 disabled:opacity-50 cursor-pointer"
+          >
+            <RotateCw className={`h-3.5 w-3.5 ${running ? 'animate-spin' : ''}`} />
+            Chấm lại các câu đã sửa ({pendingReview})
+          </button>
+        )}
         {onRerunReview && (
           <button
             type="button"
@@ -39,6 +53,7 @@ export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({ report, review
             {running ? 'Đang phản biện…' : 'Chạy lại kiểm mức'}
           </button>
         )}
+        </div>
       </div>
       <div className="grid gap-2 md:grid-cols-2">
         {report.results.map((r) => (

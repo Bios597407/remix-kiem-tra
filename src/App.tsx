@@ -40,7 +40,7 @@ import { reviewQuestionLevels } from './services/levelReviewer';
 import { expectedTrueFalseItems } from './utils/answerIntegrity';
 import { examReleaseError, ReleaseContext } from './utils/releaseGate';
 import { sourceGateError } from './utils/sourceMatcher';
-import { questionContentHash } from './utils/examPrinciples';
+import { questionContentHash, questionsNeedingReview } from './utils/examPrinciples';
 import { ReleaseGateContext } from './components/ReleaseGate';
 import { generateCauAllocation } from './utils/cv7991Engine';
 import { buildManualAssessmentPlan } from './utils/manualAssessmentPlan';
@@ -762,21 +762,30 @@ export default function App() {
    * Lượt phản biện độc lập mức nhận thức (nguyên tắc 6): gọi Gemini riêng, chấm mù (không thấy mức ma trận).
    * Kết quả chỉ gắn vào câu còn nguyên nội dung lúc gửi; lỗi mạng → trạng thái "failed" (vẫn khóa xuất).
    */
-  const runLevelReview = async (grade: string, questionsArg?: QuestionItem[]) => {
+  const runLevelReview = async (grade: string, questionsArg?: QuestionItem[], onlyChanged = false) => {
     const tab = latestTabs.current[grade];
-    const questions = questionsArg ?? tab?.generatedQuestions ?? [];
+    const all = questionsArg ?? tab?.generatedQuestions ?? [];
+    // "Chấm lại các câu đã sửa": chỉ gửi câu chưa có kết quả hợp lệ
+    const questions = onlyChanged ? questionsNeedingReview(all) : all;
     if (!tab || !questions.length) return;
+    const runId = `rv_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     const setReview = (patch: Partial<GradeTabState>) => setTabStates((prev) => {
       const t = prev[grade];
       return t ? { ...prev, [grade]: { ...t, ...patch } } : prev;
     });
-    setReview({ principleReview: { status: 'running' } });
+    setReview({ principleReview: { status: 'running', runId } });
+    const isCurrent = (t?: GradeTabState) => t?.principleReview?.runId === runId;
     try {
       const reviewed = await reviewQuestionLevels(questions, { subject: tab.subject, grade }, apiKey);
       const byId = new Map(reviewed.map((q) => [q.id, q.levelReview]));
+      let stale = false;
       setTabStates((prev) => {
         const t = prev[grade];
-        if (!t) return prev;
+        // Lượt cũ / đề cũ trả về muộn → bỏ kết quả
+        if (!t || !isCurrent(t)) {
+          stale = true;
+          return prev;
+        }
         const generatedQuestions = t.generatedQuestions.map((q) => {
           const r = byId.get(q.id);
           return r && r.hash === questionContentHash(q) ? { ...q, levelReview: r } : q;
@@ -787,14 +796,18 @@ export default function App() {
             ...t,
             generatedQuestions,
             shuffledCodes: reshuffleCodes(t, generatedQuestions, grade),
-            principleReview: { status: 'done', at: Date.now() },
+            principleReview: { status: 'done', at: Date.now(), runId },
           },
         };
       });
-      toast.info('Đã chạy phản biện độc lập mức nhận thức. Xem bảng "Kiểm định 6 nguyên tắc".');
+      if (!stale) toast.info(`Đã chạy phản biện độc lập mức nhận thức (${questions.length} câu). Xem bảng "Kiểm định 6 nguyên tắc".`);
     } catch (err) {
       const message = translateErrorToVietnamese(err instanceof Error ? err.message : String(err));
-      setReview({ principleReview: { status: 'failed', error: message, at: Date.now() } });
+      setTabStates((prev) => {
+        const t = prev[grade];
+        if (!t || !isCurrent(t)) return prev;
+        return { ...prev, [grade]: { ...t, principleReview: { status: 'failed', error: message, at: Date.now(), runId } } };
+      });
       toast.error(`Phản biện mức nhận thức lỗi: ${message}. Đề vẫn bị khóa xuất; bấm "Chạy lại kiểm mức".`);
     }
   };
@@ -1020,6 +1033,7 @@ export default function App() {
               }}
               onConfirmLevel={handleConfirmLevel}
               onRerunReview={currentTabState.generatedQuestions.length ? () => runLevelReview(activeGrade) : undefined}
+              onReviewChanged={currentTabState.generatedQuestions.length ? () => runLevelReview(activeGrade, undefined, true) : undefined}
               activeExamCode={currentTabState.activeExamCode || '101'}
               onSelectExamCode={(code) => {
                 updateCurrentTabState((prev) => ({
