@@ -5,8 +5,8 @@ import ConfigPanel from './components/ConfigPanel';
 import Workspace from './components/Workspace';
 import GenerationStepper from './components/GenerationStepper';
 import ApiKeyModal from './components/ApiKeyModal';
-import QuestionBankModal from './components/QuestionBankModal';
 import ExamHistoryModal from './components/ExamHistoryModal';
+import ConfirmModal from './components/ConfirmModal';
 import PrintPreviewModal from './components/PrintPreviewModal';
 import StandardExamExporterModal from './components/StandardExamExporterModal';
 import { useToast } from './components/Toast';
@@ -22,7 +22,18 @@ import {
   CauItem,
   GradeTabState,
   ShuffleOptions,
+  ExamHistoryItem,
 } from './types/exam';
+import {
+  clearWorkspace,
+  HISTORY_LIMIT,
+  loadHistory,
+  loadWorkspace,
+  sanitizeHistory,
+  saveHistory,
+  saveWorkspace,
+  WorkspaceTab,
+} from './utils/workspaceStorage';
 
 import { generateExamQuestions } from './services/aiGenerator';
 import { essayReleaseError } from './utils/essayAssessment';
@@ -182,15 +193,21 @@ export default function App() {
     initializeAndClearModelCache();
   }, []);
 
+  // Trạng thái làm việc đã lưu (nạp một lần khi mở app; hỏng/khác phiên bản → dùng mặc định)
+  const [boot] = useState(loadWorkspace);
+  const restored = boot.data;
+
   // Multi-Grade Parallel Tabs State (Isolated State per Tab)
-  const [gradeLevel, setGradeLevel] = useState<GradeLevel>('THPT');
-  const [activeGrade, setActiveGrade] = useState<string>('12');
-  const [activeTabs, setActiveTabs] = useState<string[]>(['12']);
+  const [gradeLevel, setGradeLevel] = useState<GradeLevel>(restored?.gradeLevel ?? 'THPT');
+  const [activeGrade, setActiveGrade] = useState<string>(restored?.activeGrade ?? '12');
+  const [activeTabs, setActiveTabs] = useState<string[]>(restored?.activeTabs ?? ['12']);
 
   // Grade Tab States Map
-  const [tabStates, setTabStates] = useState<Record<string, GradeTabState>>(() => ({
+  const [tabStates, setTabStates] = useState<Record<string, GradeTabState>>(() => restored?.tabStates ?? {
     '12': createDefaultTabState('12'),
-  }));
+  });
+  // Khi khôi phục, giữ nguyên bảng vị trí câu đã lưu (không phân bổ lại ở lần chạy đầu)
+  const skipInitialAllocation = useRef(!!restored);
   const latestTabs = useRef(tabStates);
   const latestGrade = useRef(activeGrade);
   useLayoutEffect(() => {
@@ -215,6 +232,13 @@ export default function App() {
       textbook: currentTabState.textbook,
       examTitle: currentTabState.examTitle,
       durationMinutes: currentTabState.durationMinutes,
+      // Thông tin trình bày đề của tab (trước đây bị bỏ qua → ô Tên trường không có tác dụng)
+      schoolName: currentTabState.schoolName ?? DEFAULT_CONFIG.schoolName,
+      departmentName: currentTabState.departmentName ?? DEFAULT_CONFIG.departmentName,
+      academicYear: currentTabState.academicYear || DEFAULT_CONFIG.academicYear,
+      showOfficialBadge: currentTabState.showOfficialBadge ?? DEFAULT_CONFIG.showOfficialBadge,
+      pageSize: currentTabState.pageSize,
+      manualPageCount: currentTabState.manualPageCount,
       appUiScale: currentTabState.appUiScale || 'standard',
       topicTitle: currentTabState.topicTitle,
       chapter: currentTabState.chapter,
@@ -404,6 +428,10 @@ export default function App() {
 
   // Auto-generate or update "cau" allocation when chuDeList or luat changes
   useEffect(() => {
+    if (skipInitialAllocation.current) {
+      skipInitialAllocation.current = false;
+      return;
+    }
     if (!currentTabState.manualPlan && currentTabState.chuDeList.length > 0) {
       const alloc = generateCauAllocation(currentTabState.chuDeList, currentTabState.luat || DEFAULT_LUAT);
       updateCurrentTabState((prev) => ({
@@ -435,14 +463,111 @@ export default function App() {
 
   // Modals state
   const [showApiKeyModal, setShowApiKeyModal] = useState(false);
-  const [showBankModal, setShowBankModal] = useState(false);
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showPrintModal, setShowPrintModal] = useState(false);
   const [showStandardExporterModal, setShowStandardExporterModal] = useState(false);
   const [printDocType, setPrintDocType] = useState<'exam' | 'answers' | 'matrix' | 'spec' | 'study_guide' | 'full'>('exam');
-  const [workspaceTab, setWorkspaceTab] = useState<'exam' | 'answers' | 'rubric' | 'matrix' | 'spec' | 'study_guide' | 'comparison'>('matrix');
+  const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(restored?.workspaceTab ?? 'matrix');
+  const [showResetConfirm, setShowResetConfirm] = useState(false);
+  const [history, setHistory] = useState<ExamHistoryItem[]>(loadHistory);
 
   const toast = useToast();
+
+  // Báo nhẹ nếu dữ liệu đã lưu không dùng được
+  useEffect(() => {
+    if (boot.error) toast.info(boot.error);
+  }, []);
+
+  // Tự lưu trạng thái làm việc (debounce); vượt dung lượng → báo một lần, không làm hỏng app
+  const storageWarned = useRef(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      const result = saveWorkspace({ gradeLevel, activeGrade, activeTabs, workspaceTab, tabStates });
+      if (result !== 'ok' && !storageWarned.current) {
+        storageWarned.current = true;
+        toast.info(result === 'trimmed'
+          ? 'Bộ nhớ trình duyệt gần đầy: đã lưu công việc nhưng không kèm tệp tài liệu đã nạp (nội dung ngữ liệu vẫn giữ).'
+          : 'Không lưu được công việc vào trình duyệt (hết dung lượng hoặc bị chặn). Dữ liệu sẽ mất khi tải lại trang.');
+      }
+      if (result === 'ok') storageWarned.current = false;
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [gradeLevel, activeGrade, activeTabs, workspaceTab, tabStates]);
+
+  // Làm mới: xóa dữ liệu đã lưu và đưa app về trạng thái mặc định (giữ khóa API và lịch sử)
+  const handleResetSavedData = () => {
+    clearWorkspace();
+    releaseCachedFile();
+    setGradeLevel('THPT');
+    setActiveTabs(['12']);
+    setActiveGrade('12');
+    setTabStates({ '12': createDefaultTabState('12') });
+    setWorkspaceTab('matrix');
+    toast.success('Đã xóa dữ liệu làm việc đã lưu và bắt đầu lại với đề mẫu mặc định.');
+  };
+
+  // ===== Lịch sử đề (localStorage, tối đa HISTORY_LIMIT bản) =====
+  const persistHistory = (items: ExamHistoryItem[]) => {
+    const { saved, dropped } = saveHistory(items);
+    setHistory(saved);
+    if (dropped > 0 && items.length <= HISTORY_LIMIT) {
+      toast.info('Bộ nhớ trình duyệt đầy: đã bỏ bớt các đề cũ nhất trong lịch sử.');
+    }
+    return saved;
+  };
+
+  const addToHistory = (tab: GradeTabState, level: GradeLevel) => {
+    if (!tab.generatedQuestions.length) return false;
+    const now = Date.now();
+    const item: ExamHistoryItem = {
+      id: `h_${now}_${Math.random().toString(36).slice(2, 7)}`,
+      timestamp: now,
+      dateStr: new Date(now).toLocaleString('vi-VN'),
+      examTitle: tab.examTitle,
+      subject: tab.subject,
+      grade: tab.grade,
+      gradeLevel: level,
+      totalQuestions: tab.generatedQuestions.length,
+      totalScore: Math.round(tab.generatedQuestions.reduce((sum, q) => sum + (q.score || 0) * 100, 0)) / 100,
+      config: { ...DEFAULT_CONFIG, grade: tab.grade, subject: tab.subject, examTitle: tab.examTitle, topicTitle: tab.topicTitle, uploadedDocs: [] },
+      questions: tab.generatedQuestions,
+      // Không lưu tệp tài liệu nạp vào lịch sử để tiết kiệm dung lượng
+      tabState: { ...tab, uploadedDocs: [] },
+    };
+    const saved = persistHistory([item, ...history]);
+    return saved.some((h) => h.id === item.id);
+  };
+
+  const handleRestoreHistory = (item: ExamHistoryItem) => {
+    const saved = item.tabState;
+    if (!saved) {
+      toast.error('Bản lưu này không còn đủ dữ liệu để mở lại.');
+      return;
+    }
+    const grade = saved.grade;
+    setTabStates((prev) => {
+      const current = prev[grade];
+      // Số hiệu phiên bản mới để không lẫn với lượt tạo đề đang chạy; giữ trạng thái đã duyệt ma trận/đặc tả
+      const revision = Math.max(current?.examRevision ?? 0, saved.examRevision) + 1;
+      return {
+        ...prev,
+        [grade]: {
+          ...saved,
+          uploadedDocs: current?.uploadedDocs ?? [],
+          examRevision: revision,
+          approvedMatrixRevision: saved.approvedMatrixRevision === saved.examRevision ? revision : undefined,
+          approvedSpecRevision: saved.approvedSpecRevision === saved.examRevision ? revision : undefined,
+        },
+      };
+    });
+    const levelChanged = (item.gradeLevel === 'THPT' || item.gradeLevel === 'THCS') && item.gradeLevel !== gradeLevel;
+    if (levelChanged) setGradeLevel(item.gradeLevel as GradeLevel);
+    // Đổi cấp học thì chỉ giữ tab của đề vừa mở, không lẫn tab của cấp học cũ
+    setActiveTabs((tabs) => (levelChanged ? [grade] : tabs.includes(grade) ? tabs : [...tabs, grade]));
+    setActiveGrade(grade);
+    setWorkspaceTab('exam');
+    toast.success(`Đã mở lại đề "${item.examTitle}" (${item.dateStr}).`);
+  };
 
   // Clear all files & old exams (1 Click Reset)
   const handleClearAllContent = () => {
@@ -473,7 +598,14 @@ export default function App() {
     if (activeGrade !== '12' || currentTabState.subject !== 'Toán học') return;
     setTabStates((prev) => ({
       ...prev,
-      '12': { ...createDefaultTabState('12'), examRevision: prev['12'].examRevision + 1 },
+      '12': {
+        ...createDefaultTabState('12'),
+        examRevision: prev['12'].examRevision + 1,
+        schoolName: prev['12'].schoolName,
+        departmentName: prev['12'].departmentName,
+        academicYear: prev['12'].academicYear,
+        showOfficialBadge: prev['12'].showOfficialBadge,
+      },
     }));
     setWorkspaceTab('exam');
     toast.success('🎉 Đã nạp thành công Bộ đề mẫu chuẩn CV 7991 (gồm 4 mã đề 101, 102, 103, 104 & Bảng đối chiếu)!');
@@ -578,6 +710,18 @@ export default function App() {
         };
       });
 
+      const baseTab = latestTabs.current[activeGrade];
+      if (baseTab) {
+        addToHistory({
+          ...baseTab,
+          examOrigin: { grade: config.grade, subject: config.subject },
+          examNeedsRegeneration: false,
+          generatedQuestions: generated,
+          shuffledCodes: autoCodes,
+          shuffleOptions: AUTO_SHUFFLE_OPTIONS,
+          activeExamCode: '101',
+        }, gradeLevel);
+      }
       if (latestGrade.current === activeGrade) setWorkspaceTab('exam');
       toast.success(`🎉 Đã sinh thành công ${generated.length} câu hỏi và tự động tạo 4 mã đề (101, 102, 103, 104) chuẩn CV 7991!`);
     } catch (err: any) {
@@ -635,14 +779,12 @@ export default function App() {
           config={config}
           hasApiKey={!!apiKey}
           onOpenApiKey={() => setShowApiKeyModal(true)}
-          onOpenQuestionBank={() => setShowBankModal(true)}
           onOpenHistory={() => setShowHistoryModal(true)}
-          onResetDefaults={handleClearAllContent}
+          onResetDefaults={() => setShowResetConfirm(true)}
           onDownloadStandalone={() => downloadStandaloneSingleFileHtml()}
           onOpenStandardExporter={openStandardExporter}
           onClearOldContent={handleClearAllContent}
-          savedBankCount={0}
-          historyCount={0}
+          historyCount={history.length}
           onConfigChange={(newCfg) => {
             updateCurrentTabState((prev) => ({
               ...prev,
@@ -845,13 +987,62 @@ export default function App() {
           shuffledCodes={currentTabState.shuffledCodes || []}
           initialExamCode={currentTabState.activeExamCode || '101'}
           onChangeConfig={(updated) => {
+            // Ghi lại thông tin trình bày đã sửa trong hộp xuất (không đổi thời gian làm bài ở đây
+            // vì thời gian là đầu vào tạo đề — đổi sẽ buộc tạo lại đề)
             updateCurrentTabState((prev) => ({
               ...prev,
+              schoolName: updated.schoolName,
+              departmentName: updated.departmentName,
+              academicYear: updated.academicYear,
+              examTitle: updated.examTitle || prev.examTitle,
+              showOfficialBadge: updated.showOfficialBadge,
               pageSize: updated.pageSize,
+              manualPageCount: updated.manualPageCount,
               appUiScale: updated.appUiScale !== undefined ? updated.appUiScale : prev.appUiScale,
             }));
           }}
         />}
+
+        {/* Lịch sử đề đã sinh/đã lưu */}
+        {showHistoryModal && (
+          <ExamHistoryModal
+            isOpen
+            onClose={() => setShowHistoryModal(false)}
+            history={history}
+            onRestore={handleRestoreHistory}
+            onDeleteHistoryItem={(id) => persistHistory(history.filter((h) => h.id !== id))}
+            onClearAllHistory={() => persistHistory([])}
+            onImportHistory={(items) => {
+              const valid = sanitizeHistory(items);
+              if (!valid.length) {
+                toast.error('Tệp sao lưu không có đề hợp lệ.');
+                return;
+              }
+              const ids = new Set(valid.map((h) => h.id));
+              persistHistory(sanitizeHistory([...valid, ...history.filter((h) => !ids.has(h.id))]));
+              toast.success(`Đã nạp ${valid.length} đề từ tệp sao lưu.`);
+            }}
+            canSaveCurrent={currentTabState.generatedQuestions.length > 0}
+            onSaveCurrent={() => {
+              if (addToHistory(currentTabState, gradeLevel)) toast.success('Đã lưu đề hiện tại vào lịch sử.');
+              else toast.error('Không lưu được đề vào lịch sử (bộ nhớ trình duyệt đầy).');
+            }}
+          />
+        )}
+
+        <ConfirmModal
+          isOpen={showResetConfirm}
+          title="Làm mới và xóa dữ liệu đã lưu?"
+          message="Toàn bộ cấu hình, ma trận, đặc tả, đề và mã đề đang làm ở mọi khối lớp sẽ bị xóa khỏi trình duyệt và app trở về đề mẫu mặc định. Khóa API và Lịch sử đề vẫn được giữ."
+          confirmLabel="Xóa và làm mới"
+          cancelLabel="Hủy"
+          isDestructive
+          onConfirm={() => {
+            setShowResetConfirm(false);
+            handleResetSavedData();
+          }}
+          onClose={() => setShowResetConfirm(false)}
+        />
 
         {/* Mobile Fixed Bottom Dock for 1-Tap Touch Navigation */}
         <div className="fixed bottom-0 left-0 right-0 z-40 bg-slate-900/95 text-white backdrop-blur-md border-t border-slate-800 px-3 py-2 flex justify-around items-center md:hidden shadow-2xl no-print">

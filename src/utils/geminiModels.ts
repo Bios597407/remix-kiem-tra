@@ -25,6 +25,8 @@ export function initializeAndClearModelCache(): void {
     for (let i = 0; i < localStorage.length; i++) {
       const key = localStorage.key(i);
       if (!key) continue;
+      // Dữ liệu làm việc/lịch sử đề do giáo viên soạn: không tự sửa nội dung
+      if (key.startsWith('exam_ai_workspace') || key.startsWith('exam_ai_history')) continue;
       
       const stored = localStorage.getItem(key);
       if (stored && (

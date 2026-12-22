@@ -157,6 +157,8 @@ export interface ExamHistoryItem {
   totalScore: number;
   config: ExamConfig;
   questions: QuestionItem[];
+  /** Toàn bộ trạng thái tab khối lớp lúc lưu (để mở lại đúng ma trận, đề, mã đề). */
+  tabState?: GradeTabState;
 }
 
 export interface StudyGuideFormula {
@@ -302,6 +304,13 @@ export interface GradeTabState {
   textbook: string;
   examTitle: string;
   durationMinutes: number;
+  /** Thông tin trình bày đề (không ảnh hưởng nội dung đề/ma trận). */
+  schoolName?: string;
+  departmentName?: string;
+  academicYear?: string;
+  showOfficialBadge?: boolean;
+  pageSize?: 'A4' | 'Letter';
+  manualPageCount?: number | string;
   topicTitle?: string;
   chapter?: string;
   knowledgeScope?: string;
