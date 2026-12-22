@@ -450,6 +450,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           grade={config.grade}
           subject={config.subject}
           examOrigin={examOrigin ?? null}
+          config={config}
           onUpdateCauList={onUpdateCauList}
           showSpecTab={false}
           defaultTab="matrix"
