@@ -62,10 +62,17 @@ export function viScore2(n: number): string {
 }
 
 // ───────────────────────── Chữ: LaTeX → Unicode, HTML an toàn → đoạn chữ có định dạng ─────────────────────────
+/** Ký tự không hợp lệ trong XML 1.0 (ký tự điều khiển, U+FFFE/U+FFFF, nửa cặp surrogate lẻ) → bỏ, để docx luôn mở được. */
+const XML_INVALID = /[\x00-\x08\x0B\x0C\x0E-\x1F\uFFFE\uFFFF]|[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g;
+
+export function stripXmlInvalid(text: string): string {
+  return text ? String(text).replace(XML_INVALID, '') : '';
+}
+
 /** Như formatLatexToUnicode của docxExporter: LaTeX → Unicode, bỏ ** * markdown, gộp khoảng trắng. */
 export function toWordText(text: string): string {
   if (!text) return '';
-  let cleaned = latexTextToUnicode(String(text));
+  let cleaned = latexTextToUnicode(stripXmlInvalid(String(text)));
   cleaned = cleaned.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1');
   return cleaned.replace(/[ \t]+/g, ' ').replace(/ *\n */g, '\n').trim();
 }
@@ -107,7 +114,7 @@ export function inlineRuns(raw: string, base: Omit<InlineRun, 'text' | 'breakBef
   const depth = { b: 0, i: 0, u: 0, sub: 0, sup: 0 };
   let pendingBreak = false;
   const push = (chunk: string) => {
-    const lines = decodeEntities(chunk).split('\n');
+    const lines = stripXmlInvalid(decodeEntities(chunk)).split('\n');
     lines.forEach((line, idx) => {
       if (idx > 0) pendingBreak = true;
       if (!line) return;

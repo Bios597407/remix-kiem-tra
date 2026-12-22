@@ -17,6 +17,7 @@ import { QuestionItem, ExamConfig, SubStatement } from '../types/exam';
 import { answerOrMissing, assertAnswerIntegrity, trueFalseMark } from './answerIntegrity';
 import { latexTextToUnicode } from './latexToUnicode';
 import { buildExamTemplateDocx } from './examTemplateDocx';
+import { stripXmlInvalid } from './examTemplate';
 
 /**
  * Clean LaTeX / Markdown math into clean readable Unicode text for Word
@@ -25,7 +26,8 @@ export function formatLatexToUnicode(text: string): string {
   if (!text) return '';
 
   // Công thức ($...$, $$...$$, \(...\), \[...\]) và lệnh LaTeX → Unicode, đọc theo lệnh nguyên vẹn
-  let cleaned = latexTextToUnicode(text);
+  // (bỏ ký tự không hợp lệ XML trước để file .docx luôn mở được)
+  let cleaned = latexTextToUnicode(stripXmlInvalid(text));
 
   // Strip markdown bold / italic markers
   cleaned = cleaned.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1');

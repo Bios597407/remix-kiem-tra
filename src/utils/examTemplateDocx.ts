@@ -36,6 +36,7 @@ import {
   contentWidth,
   inlineRuns,
   optionLayout,
+  stripXmlInvalid,
   viScore,
 } from './examTemplate';
 
@@ -59,7 +60,7 @@ interface RunStyle {
 
 function run(text: string, style: RunStyle = {}, breakBefore = false): TextRun {
   return new TextRun({
-    text,
+    text: stripXmlInvalid(text),
     ...(style.bold ? { bold: true } : {}),
     ...(style.italics ? { italics: true } : {}),
     ...(style.size ? { size: style.size } : {}),
