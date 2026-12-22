@@ -8,6 +8,7 @@ import {
   QuestionType,
   CognitiveLevel,
 } from '../types/exam';
+import { buildMatrixRefLines } from './matrixTemplate';
 
 /**
  * Default preset values for CV 7991 reference templates
@@ -625,6 +626,7 @@ export interface MatrixCellData {
   displayStr: string;        // e.g. "4 (Câu 1, 2, 3, 4)" or "2 (Câu 1: ý a, b)"
   questionNumbersStr: string;// e.g. "Câu 1, 2, 3, 4"
   score: number;             // Total score in this cell
+  refLines: string[];        // Ký hiệu câu theo form ma trận chuẩn, e.g. ["C1,2"], ["C2: a,b", "C4: a"], ["C2a"]
 }
 
 export interface UnifiedRowData {
@@ -713,10 +715,10 @@ export function getUnifiedMatrixSpecData(
     };
 
     const matrixCells: Record<QuestionType, Record<CognitiveLevel, MatrixCellData>> = {
-      NLC: { Biet: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 }, Hieu: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 }, VanDung: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 } },
-      DS: { Biet: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 }, Hieu: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 }, VanDung: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 } },
-      TLN: { Biet: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 }, Hieu: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 }, VanDung: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 } },
-      TL: { Biet: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 }, Hieu: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 }, VanDung: { count: 0, displayStr: '', questionNumbersStr: '', score: 0 } },
+      NLC: { Biet: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] }, Hieu: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] }, VanDung: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] } },
+      DS: { Biet: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] }, Hieu: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] }, VanDung: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] } },
+      TLN: { Biet: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] }, Hieu: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] }, VanDung: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] } },
+      TL: { Biet: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] }, Hieu: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] }, VanDung: { count: 0, displayStr: '', questionNumbersStr: '', score: 0, refLines: [] } },
     };
 
     let rowTotalCount = 0;
@@ -771,6 +773,7 @@ export function getUnifiedMatrixSpecData(
             displayStr,
             questionNumbersStr,
             score: Number(score.toFixed(2)),
+            refLines: buildMatrixRefLines(type, matchingCau),
           };
         }
       });

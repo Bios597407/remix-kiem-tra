@@ -422,6 +422,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   cauList={cauList}
                   luat={activeLuat}
                   activeCompetencies={config.nangLuc}
+                  config={config}
                 />
               </div>
             )}
