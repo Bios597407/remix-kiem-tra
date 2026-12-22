@@ -74,12 +74,39 @@ export function tokenize(text: string): string[] {
   return norm ? norm.split(' ') : [];
 }
 
-/** Chuẩn hóa chặt cho dò trích dẫn: chỉ bỏ khác biệt trình bày, giữ dấu thanh. */
+/**
+ * Vị trí dấu thanh kiểu mới (òa, úy…) quy về kiểu cũ (oà, uý…) để "hóa"/"hoá", "tỏa"/"toả", "thủy"/"thuỷ" là một.
+ * Dấu thanh vẫn được GIỮ (bỏ dấu là khác chữ).
+ */
+const TONE_PAIRS: Array<[string, string]> = [
+  ['òa', 'oà'], ['óa', 'oá'], ['ỏa', 'oả'], ['õa', 'oã'], ['ọa', 'oạ'],
+  ['òe', 'oè'], ['óe', 'oé'], ['ỏe', 'oẻ'], ['õe', 'oẽ'], ['ọe', 'oẹ'],
+  ['ùy', 'uỳ'], ['úy', 'uý'], ['ủy', 'uỷ'], ['ũy', 'uỹ'], ['ụy', 'uỵ'],
+];
+const TONE_RE = new RegExp(TONE_PAIRS.map(([a]) => a).join('|'), 'g');
+const TONE_MAP = new Map(TONE_PAIRS);
+
+/** Gạch nối ngắt dòng ("nhiệt-\nđộ"): không biết là nối hay tách → dò cả hai cách. */
+const HYPHEN_BREAK = /-[ \t]*\r?\n\s*/g;
+
+export function hyphenVariants(text: string): string[] {
+  const t = String(text ?? '');
+  HYPHEN_BREAK.lastIndex = 0;
+  if (!HYPHEN_BREAK.test(t)) return [t];
+  return [t.replace(HYPHEN_BREAK, ' '), t.replace(HYPHEN_BREAK, '')];
+}
+
+/**
+ * Chuẩn hóa chặt cho dò trích dẫn: chỉ bỏ khác biệt trình bày, giữ dấu thanh.
+ * NFKC (H₂O→H2O, cm³→cm3, ℃→°C), hoa/thường, vị trí dấu thanh cũ/mới; gạch nối ngắt dòng tách thành 2 từ
+ * (cách nối liền được dò thêm qua hyphenVariants).
+ */
 export function normalizeStrict(text: string): string {
   return String(text ?? '')
-    .normalize('NFC')
+    .normalize('NFKC')
     .toLowerCase()
-    .replace(/-\s*\n\s*/g, '')
+    .normalize('NFC')
+    .replace(TONE_RE, (m) => TONE_MAP.get(m) ?? m)
     .replace(/[^\p{L}\p{N}]+/gu, ' ')
     .trim();
 }
@@ -162,7 +189,7 @@ function bestWindowDistance(quote: number[], quoteEditable: boolean[], corpus: I
 const editableCache = new WeakMap<PreparedCorpus, Uint8Array>();
 
 /** Đoạn trích có nằm nguyên văn (chỉ khác trình bày, lệch ≤ 1 từ chức năng) trong văn bản không. */
-export function quoteFoundIn(quote: string, content: string): boolean {
+function quoteFoundInOne(quote: string, content: string): boolean {
   const qTokens = strictTokens(quote);
   if (!qTokens.length) return false;
   const key = `${content.length}:${content.slice(0, 64)}|${qTokens.join(' ')}`;
@@ -189,6 +216,16 @@ export function quoteFoundIn(quote: string, content: string): boolean {
   if (resultCache.size > 2000) resultCache.clear();
   resultCache.set(key, found);
   return found;
+}
+
+/** Đoạn trích có nằm nguyên văn (chỉ khác trình bày, lệch ≤ 1 từ chức năng) trong văn bản không — thử cả hai cách đọc gạch nối ngắt dòng. */
+export function quoteFoundIn(quote: string, content: string): boolean {
+  for (const c of hyphenVariants(content)) {
+    for (const q of hyphenVariants(quote)) {
+      if (quoteFoundInOne(q, c)) return true;
+    }
+  }
+  return false;
 }
 
 export interface QuoteCheck {

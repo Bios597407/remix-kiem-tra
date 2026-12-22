@@ -875,6 +875,20 @@ export function runSourceQuoteTests(): TestGroupResult {
   check('Thiếu 1 từ chức năng → đạt; thiếu 2 → KHÔNG đạt', found('nhiệt độ sôi nước là 100 °C và không đổi trong suốt quá trình sôi')
     && !found('nhiệt độ sôi nước 100 °C và không đổi trong suốt quá trình sôi'));
   check('Tên tệp chỉ là chuỗi con → KHÔNG đạt', !checkQuote('nhiệt độ sôi của nước là 100 °C và không đổi', 'Bai5', docs).ok);
+  // NFKC, vị trí dấu thanh cũ/mới, gạch nối ngắt dòng
+  const HOA = 'Bài 2. Phản ứng hoá học. Trong phản ứng hoá học, các nguyên tử được bảo toàn. Khi đốt cháy khí hydrogen trong oxygen thu được nước có công thức H2O và toả nhiều nhiệt. '
+    + 'Thể tích khối gỗ là 125 cm3 và khối lượng riêng hoà tan được ghi trong bảng. Nhiệt-\nđộ của nước tăng dần khi đun trên bếp điện. Thuỷ ngân là kim loại lỏng ở nhiệt độ thường trong phòng thí nghiệm.';
+  const hdocs = readableDocs([{ name: 'HoaHoc.docx', content: HOA }]);
+  const hf = (q: string) => checkQuote(q, undefined, hdocs).ok;
+  check('"hóa học" (dấu kiểu mới) khớp SGK "hoá học"; "tỏa"/"toả"; "hòa"/"hoà"; "thủy"/"thuỷ" → đạt',
+    hf('Trong phản ứng hóa học, các nguyên tử được bảo toàn') && hf('thu được nước có công thức H2O và tỏa nhiều nhiệt')
+    && hf('khối lượng riêng hòa tan được ghi trong bảng') && hf('Thủy ngân là kim loại lỏng ở nhiệt độ thường'));
+  check('"H₂O" khớp "H2O", "cm³" khớp "cm3" (NFKC) → đạt', hf('thu được nước có công thức H₂O và toả nhiều nhiệt') && hf('Thể tích khối gỗ là 125 cm³ và khối lượng riêng'));
+  check('Gạch nối ngắt dòng: "Nhiệt độ" và "Nhiệtđộ" đều dò được', hf('Nhiệt độ của nước tăng dần khi đun trên bếp điện') && hf('Nhiệtđộ của nước tăng dần khi đun trên bếp điện'));
+  check('Phải chặn: bỏ dấu, H2O→H3O (kể cả H₃O), 125→152 cm³, tăng→giảm',
+    !hf('Trong phan ung hoa hoc, cac nguyen tu duoc bao toan') && !hf('thu được nước có công thức H3O và toả nhiều nhiệt')
+    && !hf('thu được nước có công thức H₃O và toả nhiều nhiệt') && !hf('Thể tích khối gỗ là 152 cm³ và khối lượng riêng')
+    && !hf('Nhiệt độ của nước giảm dần khi đun trên bếp điện'));
   const p5 = (question: string) => wordingIssues({ id: 'x', part: 'part1', type: 'mcq_single', level: 'Biết', topic: '', question, options: ['a', 'b', 'c', 'd'], correctAnswer: 'A', explanation: '', score: 0.25 });
   check('P5: "Phát biểu nào sau đây không đúng?" (chữ thường) → chặn', p5('Phát biểu nào sau đây không đúng?').length > 0);
   check('P5: "không" mô tả điều kiện → không chặn', p5('Nước sôi ở bao nhiêu độ C khi áp suất không thay đổi?').length === 0
