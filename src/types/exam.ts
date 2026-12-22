@@ -112,7 +112,7 @@ export interface SubStatement {
   id: string;
   label: 'a' | 'b' | 'c' | 'd';
   statement: string;
-  isCorrect: boolean;
+  isCorrect?: boolean; // undefined = chưa có đáp án (không được tự đoán)
   explanation?: string;
 }
 

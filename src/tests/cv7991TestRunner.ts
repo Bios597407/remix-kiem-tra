@@ -397,7 +397,8 @@ export function runBoundaryTests(): TestGroupResult {
  * KỲ VỌNG:
  * LỖI: K1 (tổng 9,0), K2 (trắc nghiệm 6,0), K3 (Đúng–Sai 12 ý = 3 câu, cần 4).
  * K4: ĐẠT (3,0 = 12 ý × 0,25).
- * CẢNH BÁO: K5 (Biết 4,0, Hiểu 3,0, Vận dụng 2,0), K8 (câu tự luận Vận dụng ở ND1 vượt mức tối đa Hiểu).
+ * LỖI: K8 (câu tự luận Vận dụng ở ND1 vượt mức tối đa Hiểu) — nâng từ CẢNH BÁO lên LỖI để chặn duyệt/xuất.
+ * CẢNH BÁO: K5 (Biết 4,0, Hiểu 3,0, Vận dụng 2,0).
  * Nút xuất file bị khóa.
  */
 export function runRegressionTest(): TestGroupResult {
@@ -486,7 +487,8 @@ export function runRegressionTest(): TestGroupResult {
   const failedK3 = !audit.checks.find((c) => c.id === 'K3')?.passed; // Đúng-Sai 12 ý khác 16 ý (3 câu khác 4 câu)
   const passedK4 = !!audit.checks.find((c) => c.id === 'K4')?.passed; // ĐẠT: 3,0đ = 12 ý × 0,25đ
   const failedK5 = !audit.checks.find((c) => c.id === 'K5')?.passed; // CẢNH BÁO: Biết 4,0đ, Hiểu 3,0đ, Vận dụng 2,0đ
-  const failedK8 = !audit.checks.find((c) => c.id === 'K8')?.passed; // CẢNH BÁO: TL Vận dụng ở ND1 vượt mức tối đa Hiểu
+  const k8 = audit.checks.find((c) => c.id === 'K8');
+  const failedK8 = !!k8 && !k8.passed && k8.type === 'ERROR'; // LỖI: TL Vận dụng ở ND1 vượt mức tối đa Hiểu
 
   const passed =
     failedK1 &&
@@ -503,12 +505,12 @@ export function runRegressionTest(): TestGroupResult {
   logs.push(`- K3 (Số lượng câu): ${failedK3 ? 'PHÁT HIỆN LỖI 12/16 Ý ĐÚNG-SAI (ĐÚNG KỲ VỌNG)' : 'SAI'}`);
   logs.push(`- K4 (Điểm = SL × Đơn giá): ${passedK4 ? 'ĐẠT (3,0đ = 12 ý × 0,25đ - ĐÚNG KỲ VỌNG)' : 'SAI'}`);
   logs.push(`- K5 (Tỉ lệ nhận thức): ${failedK5 ? 'CẢNH BÁO (Biết 4,0 - Hiểu 3,0 - VD 2,0 - ĐÚNG KỲ VỌNG)' : 'SAI'}`);
-  logs.push(`- K8 (Vượt mức YCCĐ): ${failedK8 ? 'CẢNH BÁO (TL Vận dụng tại ND1 vượt mức Hiểu - ĐÚNG KỲ VỌNG)' : 'SAI'}`);
+  logs.push(`- K8 (Vượt mức YCCĐ): ${failedK8 ? 'LỖI (TL Vận dụng tại ND1 vượt mức Hiểu - ĐÚNG KỲ VỌNG)' : 'SAI'}`);
   logs.push(`=> Khóa nút xuất file: ${!audit.passed ? 'ĐÃ KHÓA THÀNH CÔNG (passed = false)' : 'CHƯA KHÓA (LỖI)'}`);
 
   return {
     groupName: '5. Regression Test (Fixture 7b chuẩn)',
-    description: 'Kiểm tra phát hiện chính xác K1, K2, K3 LỖI; K4 ĐẠT; K5, K8 CẢNH BÁO; Khóa xuất file.',
+    description: 'Kiểm tra phát hiện chính xác K1, K2, K3, K8 LỖI; K4 ĐẠT; K5 CẢNH BÁO; Khóa xuất file.',
     passed,
     totalRun: 1,
     passedRun: passed ? 1 : 0,

@@ -1,4 +1,5 @@
 import JSZip from 'jszip';
+import { answerIntegrityError } from './answerIntegrity';
 import {
   Document,
   Paragraph,
@@ -303,6 +304,10 @@ export async function downloadAllExamCodesZip(
   shuffledCodes: ShuffledExamCode[],
   options: { mode: 'full' | 'examOnly' } = { mode: 'full' }
 ): Promise<void> {
+  for (const variant of shuffledCodes) {
+    const error = answerIntegrityError(variant.questions);
+    if (error) throw new Error(`Mã ${variant.code}: ${error}`);
+  }
   const zip = new JSZip();
   const rawSubject = (config.customSubject || config.subject || 'MonHoc').trim().replace(/\s+/g, '_');
   const gradeSlug = config.grade || '12';

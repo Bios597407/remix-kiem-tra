@@ -47,6 +47,7 @@ import {
 import { exportMatrixSpecDocx } from '../utils/matrixSpecDocx';
 import { downloadStandardExamDocx } from '../utils/docxExporter';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
+import { answerOrMissing, trueFalseMark } from '../utils/answerIntegrity';
 import { generateShuffledCodes } from '../utils/examShuffler';
 import { AzotaExportModal } from './AzotaExportModal';
 import { ShuffleModal } from './ShuffleModal';
@@ -72,6 +73,7 @@ interface WorkspaceProps {
     specApproved: boolean;
     canApprove: boolean;
     errors: string[];
+    unsolvableReason?: string;
     approveMatrix: () => void;
     approveSpec: () => void;
   };
@@ -203,7 +205,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       toast.success(`🎉 Đã tải trọn bộ file ZIP chứa ${targetCodes.length} mã đề và Bảng đối chiếu!`);
     } catch (err: unknown) {
       console.error('Zip export error:', err);
-      toast.error('Lỗi khi tải file ZIP trọn bộ mã đề');
+      toast.error(`Lỗi khi tải file ZIP trọn bộ mã đề: ${err instanceof Error ? err.message : String(err)}`);
     } finally {
       setIsExportingZip(false);
     }
@@ -418,6 +420,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           </div>
         </div>
       </div>
+
+      {(activeTab === 'matrix' || activeTab === 'spec') && planReview.unsolvableReason && (
+        <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm font-semibold text-red-800">
+          Chưa lập được ma trận: {planReview.unsolvableReason}
+        </div>
+      )}
 
       {(activeTab === 'matrix' || activeTab === 'spec') && cauList.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white p-3 text-sm">
@@ -910,7 +918,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                       <MathRenderer text={q.question} />
                                     </td>
                                     <td className="p-2 text-center font-black text-emerald-700 bg-emerald-50/30">
-                                      {String(q.correctAnswer || 'A').toUpperCase()}
+                                      {answerOrMissing(q.correctAnswer).toUpperCase()}
                                     </td>
                                     <td className="p-2 text-center font-bold text-blue-700">{q.score || 0.25}đ</td>
                                   </tr>
@@ -951,7 +959,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                 }
 
                                 const subs = q.subItems && q.subItems.length > 0 ? q.subItems : [];
-                                const displayAns = subs.map((s) => `${s.label}: ${s.isCorrect ? 'Đ' : 'S'}`).join(' | ');
+                                const displayAns = subs.map((s) => `${s.label}: ${trueFalseMark(s.isCorrect)}`).join(' | ');
 
                                 return (
                                   <tr key={q.id || idx} className="hover:bg-slate-50 border-b border-slate-200">
@@ -1017,7 +1025,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                       <MathRenderer text={q.question} />
                                     </td>
                                     <td className="p-2 text-center font-black text-purple-700 bg-purple-50/30">
-                                      {String(q.correctAnswer || '')}
+                                      {answerOrMissing(q.correctAnswer)}
                                     </td>
                                     <td className="p-2 text-center font-bold text-blue-700">{q.score || 0.5}đ</td>
                                   </tr>

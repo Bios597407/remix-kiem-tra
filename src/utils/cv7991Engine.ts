@@ -393,15 +393,11 @@ export function generateCauAllocation(
   // Sum Hiểu = 1.0 + 2.0 + 0.0 = 3.0đ
   // Sum Vận dụng = 0.0 + 1.0 + 2.0 = 3.0đ
 
-  // Verify whether content items have available YCCĐs for each level (with automatic fallback to all topics)
-  const hasBiet = allNoiDung.some((nd) => getAvailableLevelsForNoiDung(nd.noiDung).Biet);
-  const hasHieu = allNoiDung.some((nd) => getAvailableLevelsForNoiDung(nd.noiDung).Hieu);
-  const hasVD = allNoiDung.some((nd) => getAvailableLevelsForNoiDung(nd.noiDung).VanDung);
-
+  // Mức có thể xếp câu: chỉ những nội dung có YCCĐ đạt mức tối đa ≥ mức của câu (Biết < Hiểu < Vận dụng)
   const levelAvailability = {
-    Biet: true,
-    Hieu: true,
-    VanDung: true,
+    Biet: allNoiDung.some((nd) => getAvailableLevelsForNoiDung(nd.noiDung).Biet),
+    Hieu: allNoiDung.some((nd) => getAvailableLevelsForNoiDung(nd.noiDung).Hieu),
+    VanDung: allNoiDung.some((nd) => getAvailableLevelsForNoiDung(nd.noiDung).VanDung),
   };
 
   // Solve integer partition (dang × muc) satisfying luat and targets
@@ -423,15 +419,38 @@ export function generateCauAllocation(
 
   const { nlcDist, dsDist, tlnDist, tlDist } = solvedDist;
 
-  const getFilteredOrAll = (level: 'Biet' | 'Hieu' | 'VanDung') => {
-    const filtered = allNoiDung.filter((nd) => getAvailableLevelsForNoiDung(nd.noiDung)[level]);
-    return filtered.length > 0 ? filtered : allNoiDung;
-  };
+  // Không được xếp câu mức L vào nội dung có YCCĐ thấp hơn L: nếu cấu hình cần câu mức L
+  // mà không nội dung nào đạt mức L thì báo vô nghiệm thay vì xếp vượt mức.
+  const LEVEL_NAME: Record<CognitiveLevel, string> = { Biet: 'Biết', Hieu: 'Hiểu', VanDung: 'Vận dụng' };
+  const TARGET: Record<CognitiveLevel, number> = { Biet: luat.bietTarget, Hieu: luat.hieuTarget, VanDung: luat.vanDungTarget };
+  const blockedLevels = (['Biet', 'Hieu', 'VanDung'] as CognitiveLevel[]).filter((lvl) => !levelAvailability[lvl]);
+  const fmtScore = (value: number) => (Number(value) || 0).toFixed(1).replace('.', ',');
+  const unplaceable = blockedLevels.map((lvl) => {
+    const parts = [
+      nlcDist[lvl] > 0 ? `${nlcDist[lvl]} câu nhiều lựa chọn` : '',
+      dsDist[lvl] > 0 ? `${dsDist[lvl]} câu Đúng–Sai` : '',
+      luat.tlnCount > 0 && tlnDist[lvl] > 0 ? `${tlnDist[lvl]} câu trả lời ngắn` : '',
+      tlDist[lvl] > 0 ? `${tlDist[lvl]} câu tự luận` : '',
+    ].filter(Boolean);
+    if (!parts.length && !(TARGET[lvl] > 0)) return '';
+    return TARGET[lvl] > 0
+      ? `Không có nội dung nào có YCCĐ mức ${LEVEL_NAME[lvl]} để xếp ${fmtScore(TARGET[lvl])} điểm câu hỏi mức ${LEVEL_NAME[lvl]} theo cấu hình`
+      : `Không có nội dung nào có YCCĐ mức ${LEVEL_NAME[lvl]} để xếp ${parts.join(', ')} mức ${LEVEL_NAME[lvl]}`;
+  }).filter(Boolean);
+  if (unplaceable.length) {
+    return {
+      cauList: [],
+      unsolvableReason: `${unplaceable.join('; ')}. Hãy bổ sung YCCĐ đạt mức này hoặc chỉnh mục tiêu điểm theo mức trước khi lập ma trận.`,
+    };
+  }
+
+  const contentReachingLevel = (level: 'Biet' | 'Hieu' | 'VanDung') =>
+    allNoiDung.filter((nd) => getAvailableLevelsForNoiDung(nd.noiDung)[level]);
 
   const levelContentMap = {
-    Biet: getFilteredOrAll('Biet'),
-    Hieu: getFilteredOrAll('Hieu'),
-    VanDung: getFilteredOrAll('VanDung'),
+    Biet: contentReachingLevel('Biet'),
+    Hieu: contentReachingLevel('Hieu'),
+    VanDung: contentReachingLevel('VanDung'),
   };
 
   // Now, distribute each (type, level) across allNoiDung using Largest Remainder Method

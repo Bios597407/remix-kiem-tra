@@ -164,13 +164,17 @@ export function safeJsonParse(rawText: string): any {
       cleaned = cleaned.replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/i, '').trim();
     }
 
+    // LaTeX một dấu "\" (\frac, \times, \beta, \neq...) phải được nhân đôi trước khi parse,
+    // nếu không JSON.parse âm thầm biến \f, \t, \b, \n, \r thành ký tự điều khiển.
+    cleaned = escapeLatexBackslashes(cleaned);
+
     // Direct JSON parse attempt
     try {
       return JSON.parse(cleaned);
     } catch { /* proceed */ }
 
-    // Strip JS-style comments
-    cleaned = cleaned.replace(/\/\*[\s\S]*?\*\/|\/\/.*/g, '');
+    // Strip JS-style comments (bỏ qua nội dung trong chuỗi, ví dụ "https://...")
+    cleaned = stripJsonComments(cleaned);
 
     // Extract JSON object or array bounds
     const firstBrace = cleaned.indexOf('{');
@@ -272,6 +276,117 @@ function autoCloseJson(str: string): string {
   return result;
 }
 
+/**
+ * Lệnh LaTeX bắt đầu bằng n, r, t, b, f — trùng với escape JSON hợp lệ (\n \r \t \b \f).
+ * Chỉ những lệnh này mới được hiểu là LaTeX; "\nB." hay "\nTiếp" vẫn là xuống dòng.
+ */
+const LATEX_COMMANDS_CLASHING_WITH_JSON = new Set([
+  // n
+  'neq', 'ne', 'nu', 'not', 'notin', 'neg', 'nabla', 'newline', 'nolimits', 'nexists', 'nmid',
+  'ngeq', 'nleq', 'ngtr', 'nless', 'nsubseteq', 'nparallel', 'nRightarrow', 'nLeftrightarrow',
+  'nrightarrow', 'nleftarrow', 'normalsize', 'natural', 'nearrow', 'nwarrow', 'neqslant',
+  // (không đưa \ni vào: "\ni) ..." thường là xuống dòng + "i)")
+  // r
+  'rho', 'right', 'rightarrow', 'Rightarrow', 'rangle', 'rfloor', 'rceil', 'rm', 'rbrace', 'rbrack',
+  'rVert', 'rvert', 'rightleftharpoons', 'rightharpoonup', 'restriction', 'ref', 'raisebox', 'root',
+  // t
+  'times', 'to', 'tan', 'tanh', 'theta', 'text', 'textbf', 'textit', 'textrm', 'textsf', 'texttt',
+  'textstyle', 'tfrac', 'tau', 'top', 'triangle', 'triangleq', 'tilde', 'therefore', 'tbinom',
+  'textcolor', 'textup', 'textnormal', 'thinspace', 'tg', 'tiny', 'trianglelefteq', 'trianglerighteq',
+  // b
+  'beta', 'bar', 'begin', 'binom', 'bigcup', 'bigcap', 'bot', 'boxed', 'because', 'bf', 'big', 'Big',
+  'bigg', 'Bigg', 'bigl', 'bigr', 'Bigl', 'Bigr', 'backslash', 'bullet', 'bmod', 'bmatrix', 'bold',
+  'boldsymbol', 'breve', 'bigoplus', 'bigotimes', 'bigvee', 'bigwedge', 'blacktriangle', 'boxtimes',
+  // f
+  'frac', 'forall', 'flat', 'frown', 'footnotesize', 'fbox', 'fcolorbox',
+]);
+
+/**
+ * Nhân đôi dấu "\" của lệnh LaTeX trong các chuỗi JSON thô; giữ nguyên \" \\ \/ \uXXXX và
+ * \n \t \r \b \f khi không phải lệnh LaTeX. Phần ngoài chuỗi giữ nguyên.
+ */
+export function escapeLatexBackslashes(str: string): string {
+  let result = '';
+  let inString = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (!inString) {
+      if (ch === '"') inString = true;
+      result += ch;
+      continue;
+    }
+    if (ch === '"') {
+      inString = false;
+      result += ch;
+      continue;
+    }
+    if (ch !== '\\') {
+      result += ch;
+      continue;
+    }
+    const next = str[i + 1] ?? '';
+    if (next === '\\' || next === '"' || next === '/') {
+      result += ch + next;
+      i++;
+      continue;
+    }
+    if (next === 'u' && /^[0-9a-fA-F]{4}$/.test(str.slice(i + 2, i + 6))) {
+      result += str.slice(i, i + 6);
+      i += 5;
+      continue;
+    }
+    // Lấy cả chữ có dấu: "\nuống" là xuống dòng + "uống", không phải lệnh \nu
+    const word = /^\p{L}+/u.exec(str.slice(i + 1))?.[0] ?? '';
+    const isLatex = next === 'b' || next === 'f'
+      ? /^[A-Za-z]{2,}$/.test(word) // \b, \f thật gần như không xuất hiện trong văn bản đề
+      : LATEX_COMMANDS_CLASHING_WITH_JSON.has(word);
+    if (next !== '' && 'nrtbf'.includes(next) && !isLatex) {
+      result += ch + next; // escape JSON thật: \n xuống dòng, \t tab...
+      i++;
+      continue;
+    }
+    // Lệnh LaTeX (\frac, \alpha...) hoặc escape không hợp lệ (\(, \{, \%...) → giữ "\" literal
+    result += '\\\\';
+  }
+  return result;
+}
+
+/** Xóa chú thích // và /* *\/ nằm ngoài chuỗi JSON. */
+function stripJsonComments(str: string): string {
+  let result = '';
+  let inString = false;
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (inString) {
+      result += ch;
+      if (ch === '\\') {
+        result += str[i + 1] ?? '';
+        i++;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      result += ch;
+      continue;
+    }
+    if (ch === '/' && str[i + 1] === '/') {
+      while (i < str.length && str[i] !== '\n') i++;
+      result += '\n';
+      continue;
+    }
+    if (ch === '/' && str[i + 1] === '*') {
+      const end = str.indexOf('*/', i + 2);
+      i = end === -1 ? str.length : end + 1;
+      continue;
+    }
+    result += ch;
+  }
+  return result;
+}
+
 function sanitizeJsonStringLiterals(str: string): string {
   let result = '';
   let inString = false;
@@ -293,6 +408,12 @@ function sanitizeJsonStringLiterals(str: string): string {
     }
     if (char === '\n') {
       result += '\\n';
+      i++;
+      continue;
+    }
+    if (char < ' ') {
+      // Ký tự điều khiển thô trong chuỗi làm JSON.parse lỗi → escape dạng \uXXXX
+      result += `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`;
       i++;
       continue;
     }

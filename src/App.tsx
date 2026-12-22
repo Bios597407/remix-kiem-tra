@@ -25,6 +25,7 @@ import {
 
 import { generateExamQuestions } from './services/aiGenerator';
 import { essayReleaseError } from './utils/essayAssessment';
+import { answerIntegrityError, expectedTrueFalseItems } from './utils/answerIntegrity';
 import { generateCauAllocation } from './utils/cv7991Engine';
 import { buildManualAssessmentPlan } from './utils/manualAssessmentPlan';
 import { runCv7991Audit } from './utils/cv7991Audit';
@@ -571,9 +572,15 @@ export default function App() {
     }
   };
 
+  const trueFalseItems = expectedTrueFalseItems(currentTabState.cauList, currentTabState.luat?.dsSubItems);
   const essayError = currentTabState.generatedQuestions.length
     ? essayReleaseError(currentTabState.generatedQuestions, currentTabState.cauList)
       || currentTabState.shuffledCodes?.map((code) => essayReleaseError(code.questions, currentTabState.cauList)).find(Boolean)
+      || answerIntegrityError(currentTabState.generatedQuestions, trueFalseItems)
+      || currentTabState.shuffledCodes?.map((code) => {
+        const error = answerIntegrityError(code.questions, trueFalseItems);
+        return error && `Mã ${code.code}: ${error}`;
+      }).find(Boolean)
     : undefined;
   const releaseBlocked = !!essayError || currentTabState.generatedQuestions.length === 0
     || currentTabState.examOrigin?.grade !== config.grade
@@ -738,6 +745,7 @@ export default function App() {
                 specApproved,
                 canApprove: canApprovePlan,
                 errors: planErrors.map((check) => check.id),
+                unsolvableReason: currentTabState.unsolvableReason,
                 approveMatrix,
                 approveSpec,
               }}

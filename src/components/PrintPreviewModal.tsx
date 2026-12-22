@@ -21,6 +21,7 @@ import {
 } from '../types/exam';
 import MathRenderer from '../utils/mathRenderer';
 import { downloadStandardFormDocx } from '../utils/docxExporter';
+import { trueFalseMark } from '../utils/answerIntegrity';
 import { useToast } from './Toast';
 import OfficialExamHeader from './OfficialExamHeader';
 import OfficialMatrixTable from './OfficialMatrixTable';
@@ -157,7 +158,8 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           <button
             type="button"
             disabled={!!releaseMessage}
-            onClick={() => downloadStandardFormDocx(config, questions, { mode: 'full', examCode })}
+            onClick={() => downloadStandardFormDocx(config, questions, { mode: 'full', examCode })
+              .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)))}
             className="px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-lg transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
             title="Tải ngay file Word (.docx) theo đúng Form Trình Bày Chuẩn 100%"
           >
@@ -346,7 +348,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                         <tbody>
                           {p2.map((q, idx) => {
                             const subs = q.subItems && q.subItems.length > 0 ? q.subItems : [];
-                            const ansStr = subs.map((s) => `${s.label}: ${s.isCorrect ? 'Đ' : 'S'}`).join(' | ');
+                            const ansStr = subs.map((s) => `${s.label}: ${trueFalseMark(s.isCorrect)}`).join(' | ');
                             return (
                               <tr key={idx} className="border-b border-slate-200">
                                 <td className="p-2 border border-slate-300 text-center font-bold">Câu {idx + 1}</td>

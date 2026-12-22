@@ -1,0 +1,104 @@
+import { CauItem, QuestionItem } from '../types/exam';
+
+/**
+ * Kiểm tra đáp án trước khi phát hành đề: không có chỗ nào được tự điền đáp án.
+ * Trả về danh sách lỗi (rỗng = hợp lệ).
+ */
+export interface AnswerIntegrityIssue {
+  questionId: string;
+  part: string;
+  number: number;
+  message: string;
+}
+
+const PART_LABEL: Record<string, string> = { part1: 'I', part2: 'II', part3: 'III', part4: 'IV' };
+const MCQ_LETTERS = ['A', 'B', 'C', 'D'];
+
+function partOf(q: QuestionItem): string {
+  if (q.part && PART_LABEL[q.part]) return q.part;
+  if (q.type === 'true_false_group') return 'part2';
+  if (q.type === 'short_answer') return 'part3';
+  if (q.type === 'essay') return 'part4';
+  return 'part1';
+}
+
+/** Ký hiệu hiển thị cho ý Đúng/Sai; "?" khi chưa có đáp án (không đoán). */
+export function trueFalseMark(value: unknown, yes = 'Đ', no = 'S'): string {
+  return value === true ? yes : value === false ? no : '?';
+}
+
+/** Đáp án hiển thị; "?" khi trống (không tự điền "A"). */
+export function answerOrMissing(value: unknown): string {
+  const text = value === undefined || value === null ? '' : String(value).trim();
+  return text || '?';
+}
+
+/** Số ý Đúng/Sai cần có: lấy từ danh sách vị trí câu (nếu đồng nhất), nếu không thì từ cấu hình. */
+export function expectedTrueFalseItems(cauList?: CauItem[], dsSubItems?: number): number {
+  const counts = new Map<number, number>();
+  // Chỉ đếm khi danh sách vị trí ghi từng ý (có nhãn y); dòng ĐS không ghi ý là cả câu
+  (cauList ?? []).filter((c) => c.dang === 'DS' && c.y).forEach((c) => {
+    const key = c.cauSo ?? 1;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
+  });
+  const distinct = new Set(counts.values());
+  if (distinct.size === 1) return [...distinct][0];
+  return dsSubItems && dsSubItems > 0 ? dsSubItems : 4;
+}
+
+export function checkAnswerIntegrity(
+  questions: QuestionItem[] = [],
+  options: { trueFalseItems?: number } = {}
+): AnswerIntegrityIssue[] {
+  // trueFalseItems không truyền → chỉ kiểm đáp án, không kiểm số ý
+  const expectedItems = options.trueFalseItems;
+  const issues: AnswerIntegrityIssue[] = [];
+  const counters: Record<string, number> = { part1: 0, part2: 0, part3: 0, part4: 0 };
+
+  for (const q of questions) {
+    if (!q) continue;
+    const part = partOf(q);
+    const number = ++counters[part];
+    const push = (message: string) => issues.push({ questionId: q.id, part, number, message });
+
+    if (part === 'part1') {
+      const answer = typeof q.correctAnswer === 'string' ? q.correctAnswer.trim().toUpperCase() : '';
+      if (!MCQ_LETTERS.includes(answer)) push('thiếu đáp án hợp lệ (A, B, C hoặc D)');
+      const filled = (q.options ?? []).filter((o) => typeof o === 'string' && o.replace(/^\s*[A-D][.:)]\s*/u, '').trim());
+      if (!Array.isArray(q.options) || q.options.length !== 4 || filled.length !== 4) {
+        push(`không đủ 4 phương án (có ${filled.length})`);
+      }
+    } else if (part === 'part2') {
+      const items = q.subItems ?? [];
+      if (!items.length) push('chưa có ý Đúng/Sai nào');
+      else if (expectedItems !== undefined && items.length !== expectedItems) {
+        push(`có ${items.length} ý, cấu hình cần ${expectedItems} ý`);
+      }
+      const missing = items.filter((s) => typeof s?.isCorrect !== 'boolean').map((s, i) => s?.label || 'abcd'[i]);
+      if (missing.length) push(`thiếu đáp án Đúng/Sai ở ý ${missing.join(', ')}`);
+    } else if (part === 'part3') {
+      const answer = q.correctAnswer === undefined || q.correctAnswer === null ? '' : String(q.correctAnswer).trim();
+      if (!answer) push('thiếu đáp án');
+    }
+  }
+  return issues;
+}
+
+export function formatAnswerIntegrityIssues(issues: AnswerIntegrityIssue[], limit = 5): string | undefined {
+  if (!issues.length) return undefined;
+  const shown = issues.slice(0, limit)
+    .map((issue) => `Câu ${issue.number} (Phần ${PART_LABEL[issue.part]}) ${issue.message}`);
+  const more = issues.length > limit ? `; và ${issues.length - limit} lỗi khác` : '';
+  return `${shown.join('; ')}${more}. Hãy sửa đáp án hoặc tạo lại đề trước khi xuất.`;
+}
+
+/** Thông báo chặn xuất/phát hành; undefined khi mọi câu đủ đáp án. */
+export function answerIntegrityError(questions: QuestionItem[] = [], trueFalseItems?: number): string | undefined {
+  return formatAnswerIntegrityIssues(checkAnswerIntegrity(questions, { trueFalseItems }));
+}
+
+/** Dùng trong hàm xuất file: ném lỗi thay vì xuất ra đáp án bịa. */
+export function assertAnswerIntegrity(questions: QuestionItem[] = [], trueFalseItems?: number): void {
+  const message = answerIntegrityError(questions, trueFalseItems);
+  if (message) throw new Error(message);
+}
