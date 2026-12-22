@@ -17,16 +17,38 @@ export function groupedEssayPositions(plan: CauItem[] = []): CauItem[][] {
 
 const cents = (point: number) => Math.round(point * 100);
 
+/**
+ * Khớp tổng barem với điểm câu mà không phá tỉ lệ barem gốc:
+ * - tổng barem (làm tròn cent) đã bằng điểm câu → giữ nguyên;
+ * - lệch → chia lại theo tỉ lệ barem gốc bằng phương pháp phần dư lớn nhất (Hamilton), đơn vị 0,25
+ *   khi điểm câu là bội 0,25 (nếu không thì 0,01): mỗi bước nhận phần nguyên, các đơn vị còn dư
+ *   lần lượt cho bước có phần lẻ lớn nhất (bằng nhau thì bước đứng trước);
+ * - barem không có điểm → chia đều (cùng cách làm tròn).
+ * Tổng luôn đúng bằng điểm câu, không bước nào âm.
+ */
 export function balanceRubric(question: QuestionItem): void {
   if (!question.rubric?.length) return;
   const total = cents(question.score);
-  const count = question.rubric.length;
-  const each = Math.floor(total / count);
-  const remainder = total % count;
-  question.rubric = question.rubric.map((step, index) => ({
-    ...step,
-    point: (each + (index >= count - remainder ? 1 : 0)) / 100,
-  }));
+  const original = question.rubric.map((step) =>
+    Number.isFinite(step.point) && step.point > 0 ? cents(step.point) : 0);
+  const originalTotal = original.reduce((sum, point) => sum + point, 0);
+  if (originalTotal === total) {
+    question.rubric = question.rubric.map((step, index) => ({ ...step, point: original[index] / 100 }));
+    return;
+  }
+  const unit = total % 25 === 0 ? 25 : 1;
+  const units = Math.max(0, Math.round(total / unit));
+  const weights = originalTotal > 0 ? original : original.map(() => 1);
+  const weightTotal = weights.reduce((sum, w) => sum + w, 0);
+  const quotas = weights.map((w) => (units * w) / weightTotal);
+  const allocated = quotas.map((q) => Math.floor(q + 1e-9));
+  const remainder = units - allocated.reduce((sum, u) => sum + u, 0);
+  quotas
+    .map((q, index) => ({ index, fraction: q - allocated[index] }))
+    .sort((x, y) => y.fraction - x.fraction || x.index - y.index)
+    .slice(0, remainder)
+    .forEach(({ index }) => { allocated[index]++; });
+  question.rubric = question.rubric.map((step, index) => ({ ...step, point: (allocated[index] * unit) / 100 }));
 }
 
 export function applyEssayPlan(questions: QuestionItem[], groups: CauItem[][]): void {

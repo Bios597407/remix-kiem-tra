@@ -205,7 +205,7 @@ export function runCv7991Audit(
       : `CẢNH BÁO: Có ${emptyNoiDung.length} nội dung chưa được phân bổ câu hỏi (${emptyNoiDung.map((e) => e.noiDung.ten).join(', ')}).`,
   });
 
-  // --- K8 [WARNING]: Mức độ câu hỏi vượt quá Mức tối đa của YCCĐ ---
+  // --- K8 [ERROR]: Mức độ câu hỏi vượt quá Mức tối đa của YCCĐ (chặn duyệt/xuất) ---
   let k8Passed = true;
   const invalidLevels: string[] = [];
 
@@ -223,7 +223,7 @@ export function runCv7991Audit(
   checks.push({
     id: 'K8',
     ten: 'Mức độ nhận thức của câu hỏi không vượt quá Mức tối đa của YCCĐ',
-    type: 'WARNING',
+    type: 'ERROR',
     passed: k8Passed,
     cauTrucNhap: 'Mức câu ≤ Mức tối đa YCCĐ',
     demDuoc: k8Passed ? 'Không có câu vượt mức' : `${invalidLevels.length} câu vi phạm`,
@@ -232,7 +232,7 @@ export function runCv7991Audit(
     calcMethod: 'Code tính',
     details: k8Passed
       ? 'ĐẠT: Mức độ nhận thức của tất cả các câu hỏi hoàn toàn phù hợp với Mức tối đa YCCĐ.'
-      : `CẢNH BÁO: Phát hiện câu hỏi có mức nhận thức vượt quá YCCĐ tương ứng: ${invalidLevels.join('; ')}.`,
+      : `LỖI: Phát hiện câu hỏi có mức nhận thức vượt quá YCCĐ tương ứng: ${invalidLevels.join('; ')}.`,
   });
 
   // --- K9 [WARNING]: YCCĐ chưa có câu hỏi đo lường ---

@@ -6,6 +6,7 @@ import {
   MasterComparisonRow,
   ExamCodeMappingItem,
 } from '../types/exam';
+import { answerOrMissing, trueFalseMark } from './answerIntegrity';
 
 export const DEFAULT_SHUFFLE_OPTIONS: ShuffleOptions = {
   variantCount: 4,
@@ -291,16 +292,16 @@ function getPermutation(arr: number[], permIndex: number): number[] {
  */
 export function formatAnswerToString(q: QuestionItem): string {
   if (q.type === 'mcq_single' || q.part === 'part1') {
-    return String(q.correctAnswer || 'A').trim().toUpperCase();
+    return answerOrMissing(q.correctAnswer).toUpperCase();
   }
   if (q.type === 'true_false_group' || q.part === 'part2') {
     if (q.subItems && q.subItems.length > 0) {
-      return q.subItems.map((sub) => `${sub.label}: ${sub.isCorrect ? 'Đ' : 'S'}`).join(' | ');
+      return q.subItems.map((sub) => `${sub.label}: ${trueFalseMark(sub.isCorrect)}`).join(' | ');
     }
     return 'Xem HD chấm';
   }
   if (q.type === 'short_answer' || q.part === 'part3') {
-    return String(q.correctAnswer || '').trim();
+    return answerOrMissing(q.correctAnswer);
   }
   return 'Tự luận (Xem HD chấm)';
 }

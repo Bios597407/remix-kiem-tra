@@ -1,4 +1,5 @@
 import { QuestionItem, ExamConfig } from '../types/exam';
+import { trueFalseMark } from './answerIntegrity';
 
 /**
  * Xuất đề kiểm tra sang cú pháp chuẩn Azota
@@ -49,7 +50,7 @@ export function exportToAzotaFormat(questions: QuestionItem[], config: ExamConfi
       output += `Câu ${qNum++}: ${tag} ${q.question}\n`;
       if (q.subItems) {
         q.subItems.forEach((sub) => {
-          output += `${sub.label}) ${sub.statement} [${sub.isCorrect ? 'ĐÚNG' : 'SAI'}]\n`;
+          output += `${sub.label}) ${sub.statement} [${trueFalseMark(sub.isCorrect, 'ĐÚNG', 'SAI')}]\n`;
         });
       }
       output += `Lời giải: ${q.explanation || ''}\n\n`;
@@ -106,7 +107,7 @@ export function exportToK12OnlineTSV(questions: QuestionItem[]): string {
 
     let ans = String(q.correctAnswer || '');
     if (q.type === 'true_false_group' && q.subItems) {
-      ans = q.subItems.map((s) => `${s.label}:${s.isCorrect ? 'Đ' : 'S'}`).join(';');
+      ans = q.subItems.map((s) => `${s.label}:${trueFalseMark(s.isCorrect)}`).join(';');
     }
 
     // Escape tabs and line breaks for TSV
@@ -143,7 +144,7 @@ export function exportToGoogleFormsFormat(questions: QuestionItem[]): string {
       output += `Đáp án: ${q.correctAnswer}\n\n`;
     } else if (q.subItems) {
       q.subItems.forEach((s) => {
-        output += `  ${s.label}) ${s.statement} -> ${s.isCorrect ? 'Đúng' : 'Sai'}\n`;
+        output += `  ${s.label}) ${s.statement} -> ${trueFalseMark(s.isCorrect, 'Đúng', 'Sai')}\n`;
       });
       output += '\n';
     } else {

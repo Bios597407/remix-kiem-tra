@@ -13,7 +13,9 @@ import {
   VerticalAlign,
   Packer,
 } from 'docx';
-import { QuestionItem, ExamConfig } from '../types/exam';
+import { QuestionItem, ExamConfig, SubStatement } from '../types/exam';
+import { answerOrMissing, assertAnswerIntegrity, trueFalseMark } from './answerIntegrity';
+import { latexTextToUnicode } from './latexToUnicode';
 
 /**
  * Clean LaTeX / Markdown math into clean readable Unicode text for Word
@@ -21,80 +23,8 @@ import { QuestionItem, ExamConfig } from '../types/exam';
 export function formatLatexToUnicode(text: string): string {
   if (!text) return '';
 
-  let cleaned = text
-    .replace(/\\textbf\{([^}]+)\}/g, '$1')
-    .replace(/\\textit\{([^}]+)\}/g, '$1')
-    .replace(/\\mathbf\{([^}]+)\}/g, '$1')
-    .replace(/\\mathrm\{([^}]+)\}/g, '$1')
-    .replace(/\\text\{([^}]+)\}/g, '$1');
-
-  // Fractions: \frac{a}{b} -> (a)/(b) or a/b
-  cleaned = cleaned.replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '($1)/($2)');
-
-  // Square roots: \sqrt{x} -> √(x)
-  cleaned = cleaned.replace(/\\sqrt\[(.*?)\]\{([^}]+)\}/g, '$1√($2)');
-  cleaned = cleaned.replace(/\\sqrt\{([^}]+)\}/g, '√($1)');
-
-  // Superscripts
-  const superscripts: Record<string, string> = {
-    '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
-    '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
-    '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾',
-    'n': 'ⁿ', 'x': 'ˣ', 'y': 'ʸ'
-  };
-  cleaned = cleaned.replace(/\^\{([0-9+\-nxy]+)\}/g, (_, p) =>
-    p.split('').map((c: string) => superscripts[c] || c).join('')
-  );
-  cleaned = cleaned.replace(/\^([0-9nxy])/g, (_, p) => superscripts[p] || p);
-
-  // Subscripts
-  const subscripts: Record<string, string> = {
-    '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
-    '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
-    '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎',
-    'a': 'ₐ', 'e': 'ₑ', 'o': 'ₒ', 'x': 'ₓ', 'h': 'ₕ',
-    'k': 'ₖ', 'l': 'ₗ', 'm': 'ₘ', 'n': 'ₙ', 'p': 'ₚ', 's': 'ₛ', 't': 'ₜ'
-  };
-  cleaned = cleaned.replace(/_\{([0-9a-z+\-]+)\}/g, (_, p) =>
-    p.split('').map((c: string) => subscripts[c] || c).join('')
-  );
-  cleaned = cleaned.replace(/_([0-9a-z])/g, (_, p) => subscripts[p] || p);
-
-  // Math symbols
-  cleaned = cleaned
-    .replace(/\\times/g, '×')
-    .replace(/\\cdot/g, '·')
-    .replace(/\\div/g, '÷')
-    .replace(/\\pm/g, '±')
-    .replace(/\\mp/g, '∓')
-    .replace(/\\le|\\leq/g, '≤')
-    .replace(/\\ge|\\geq/g, '≥')
-    .replace(/\\neq/g, '≠')
-    .replace(/\\approx/g, '≈')
-    .replace(/\\sim/g, '~')
-    .replace(/\\infty/g, '∞')
-    .replace(/\\degree|\\circ/g, '°')
-    .replace(/\\rightarrow|\\to/g, '→')
-    .replace(/\\leftarrow/g, '←')
-    .replace(/\\leftrightarrow/g, '↔')
-    .replace(/\\Rightarrow/g, '⇒')
-    .replace(/\\Leftrightarrow/g, '⇔')
-    .replace(/\\alpha/g, 'α')
-    .replace(/\\beta/g, 'β')
-    .replace(/\\gamma/g, 'γ')
-    .replace(/\\Delta|\\delta/g, 'Δ')
-    .replace(/\\lambda/g, 'λ')
-    .replace(/\\mu/g, 'μ')
-    .replace(/\\pi/g, 'π')
-    .replace(/\\rho/g, 'ρ')
-    .replace(/\\sigma/g, 'σ')
-    .replace(/\\tau/g, 'τ')
-    .replace(/\\omega/g, 'ω')
-    .replace(/\\Omega/g, 'Ω')
-    .replace(/\\theta/g, 'θ');
-
-  // Strip dollar signs
-  cleaned = cleaned.replace(/\$\$(.*?)\$\$/gs, ' $1 ').replace(/\$(.*?)\$/g, ' $1 ');
+  // Công thức ($...$, $$...$$, \(...\), \[...\]) và lệnh LaTeX → Unicode, đọc theo lệnh nguyên vẹn
+  let cleaned = latexTextToUnicode(text);
 
   // Strip markdown bold / italic markers
   cleaned = cleaned.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1');
@@ -968,7 +898,7 @@ export function buildStandardExamDocx(
         for (let j = 0; j < chunk.length; j++) {
           const q = chunk[j];
           const qNumberStr = `${currentIdx + j}`;
-          const ansStr = String(q.correctAnswer || 'A').toUpperCase().trim();
+          const ansStr = answerOrMissing(q.correctAnswer).toUpperCase();
 
           qNumCells.push(
             new TableCell({
@@ -1123,17 +1053,14 @@ export function buildStandardExamDocx(
 
       for (const q of p2Questions) {
         const qNum = tfQCounter++;
-        const subItems = q.subItems && q.subItems.length >= 4 ? q.subItems.slice(0, 4) : [
-          { id: 'a', label: 'a', statement: '', isCorrect: true, explanation: '' },
-          { id: 'b', label: 'b', statement: '', isCorrect: false, explanation: '' },
-          { id: 'c', label: 'c', statement: '', isCorrect: true, explanation: '' },
-          { id: 'd', label: 'd', statement: '', isCorrect: false, explanation: '' },
-        ];
+        // Không tự điền Đ/S khi thiếu ý: ý thiếu hiển thị "?"
+        const subItems = (['a', 'b', 'c', 'd'] as const).map((label, i) =>
+          q.subItems?.[i] ?? { id: label, label, statement: '', isCorrect: undefined, explanation: '' });
 
         for (let sIdx = 0; sIdx < 4; sIdx++) {
           const sub = subItems[sIdx];
           const isCorrect = sub.isCorrect;
-          const ansText = isCorrect ? 'ĐÚNG' : 'SAI';
+          const ansText = trueFalseMark(isCorrect, 'ĐÚNG', 'SAI');
           const expText = formatLatexToUnicode(sub.explanation || q.explanation || 'Áp dụng định luật và tính chất theo chuẩn kiến thức.');
 
           const cells: TableCell[] = [];
@@ -2241,7 +2168,7 @@ export function buildStandardFormDocx(
         for (let j = 0; j < chunk.length; j++) {
           const q = chunk[j];
           const qNumStr = `${currentIdx + j}`;
-          const ansStr = String(q.correctAnswer || 'A').toUpperCase().trim();
+          const ansStr = answerOrMissing(q.correctAnswer).toUpperCase();
 
           qNumCells.push(
             new TableCell({
@@ -2398,18 +2325,15 @@ export function buildStandardFormDocx(
       p2Questions.forEach((q) => {
         const qNumStr = `Câu ${p2Counter++}`;
         const qScoreStr = `(${fmtScore(q.score || 1.0)} điểm)`;
-        const subs = q.subItems && q.subItems.length > 0 ? q.subItems : [
-          { id: '1', label: 'a' as const, statement: '', isCorrect: true },
-          { id: '2', label: 'b' as const, statement: '', isCorrect: false },
-          { id: '3', label: 'c' as const, statement: '', isCorrect: true },
-          { id: '4', label: 'd' as const, statement: '', isCorrect: true },
-        ];
+        // Không tự điền Đ/S khi câu chưa có ý: hiển thị "?"
+        const subs = q.subItems && q.subItems.length > 0 ? q.subItems : (['a', 'b', 'c', 'd'] as const)
+          .map((label): SubStatement => ({ id: label, label, statement: '', isCorrect: undefined }));
 
         subs.forEach((sub, sIdx) => {
           const isFirstSub = sIdx === 0;
           const isTrue = sub.isCorrect;
-          const ansText = isTrue ? 'ĐÚNG' : 'SAI';
-          const ansColor = isTrue ? '008000' : 'C80000';
+          const ansText = trueFalseMark(isTrue, 'ĐÚNG', 'SAI');
+          const ansColor = isTrue === true ? '008000' : isTrue === false ? 'C80000' : '000000';
 
           tfRows.push(
             new TableRow({
@@ -2725,6 +2649,7 @@ export async function downloadStandardFormDocx(
   questions: QuestionItem[],
   options: DocxExportOptions = {}
 ): Promise<void> {
+  assertAnswerIntegrity(questions);
   const doc = buildStandardFormDocx(config, questions, options);
   const blob = await Packer.toBlob(doc);
 

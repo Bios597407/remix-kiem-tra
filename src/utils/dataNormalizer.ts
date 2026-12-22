@@ -14,6 +14,29 @@ export function safeString(val: any): string {
   }
 }
 
+const TRUE_WORDS = new Set(['true', 'đúng', 'đ', 'd', 't', '1', 'dung']);
+const FALSE_WORDS = new Set(['false', 'sai', 's', 'f', '0']);
+
+/**
+ * Đọc giá trị Đúng/Sai một cách tường minh. Giá trị không nhận ra trả về undefined
+ * (không đoán), để bước kiểm tra đáp án chặn lại thay vì tự gán Đúng/Sai.
+ */
+export function parseTrueFalse(value: unknown): boolean | undefined {
+  if (typeof value === 'boolean') return value;
+  if (typeof value === 'number') return value === 1 ? true : value === 0 ? false : undefined;
+  if (typeof value !== 'string') return undefined;
+  const key = value.normalize('NFC').trim().toLowerCase().replace(/[.!]+$/u, '');
+  if (TRUE_WORDS.has(key)) return true;
+  if (FALSE_WORDS.has(key)) return false;
+  return undefined;
+}
+
+/** "b", " C. ", "D)" → "B"/"C"/"D"; mọi giá trị khác giữ nguyên (không tự điền). */
+function normalizeAnswerLetter(answer: string): string {
+  const match = answer.match(/^\s*([A-Da-d])\s*[.:)]?\s*$/);
+  return match ? match[1].toUpperCase() : answer;
+}
+
 /**
  * Normalizes a list of questions from raw AI output to strict QuestionItem format.
  * Prevents "Objects are not valid as a React child" and "cannot read map of undefined".
@@ -25,7 +48,9 @@ export function normalizeExamQuestions(rawQuestions: any[]): QuestionItem[] {
     // 0. Handle Vietnamese Field Aliases (Common when AI is prompted in Vietnamese)
     const questionText = safeString(q.question || q.content || q.cauHoi || q.cau_hoi || q.text || q.prompt || '');
     const optionsRaw = q.options || q.choices || q.luaChon || q.lua_chon || q.answers || q.optionsList || [];
-    const answerRaw = q.correctAnswer || q.answer || q.dapAn || q.dap_an || q.key || '';
+    // Giữ cả đáp án số 0 (không dùng ||, vì 0 là đáp án hợp lệ của câu trả lời ngắn)
+    const answerRaw = [q.correctAnswer, q.answer, q.dapAn, q.dap_an, q.key]
+      .find((v) => v !== undefined && v !== null && v !== '') ?? '';
     const explanationText = safeString(q.explanation || q.giaithich || q.giai_thich || q.huongdan || q.guide || '');
     const levelVal = safeString(q.level || q.mucDo || q.muc_do || q.complexity || 'Nhận biết');
     const topicVal = safeString(q.topic || q.chuDe || q.chu_de || q.knowledge || '');
@@ -53,7 +78,7 @@ export function normalizeExamQuestions(rawQuestions: any[]): QuestionItem[] {
         id: s.id || `sub_${sIdx}`,
         label: (s.label || s.kyHieu || ['a', 'b', 'c', 'd'][sIdx] || 'a') as any,
         statement: safeString(s.statement || s.noiDung || s.text || ''),
-        isCorrect: s.isCorrect !== undefined ? !!s.isCorrect : (String(s.answer || s.dapAn).toLowerCase().includes('đ') || String(s.answer || s.dapAn).toLowerCase().includes('t')),
+        isCorrect: parseTrueFalse(s.isCorrect) ?? parseTrueFalse(s.answer ?? s.dapAn ?? s.dap_an),
         explanation: safeString(s.explanation || s.giaiThich || '')
       }));
     }
@@ -79,7 +104,8 @@ export function normalizeExamQuestions(rawQuestions: any[]): QuestionItem[] {
       question: questionText,
       options: normalizedOptions,
       subItems: normalizedSubItems.length > 0 ? normalizedSubItems : undefined,
-      correctAnswer: typeof answerRaw === 'object' ? safeString(answerRaw) : safeString(answerRaw),
+      correctAnswer: partVal === 'part1' || typeVal === 'mcq_single'
+        ? normalizeAnswerLetter(safeString(answerRaw)) : safeString(answerRaw),
       explanation: explanationText,
       rubric: normalizedRubric.length > 0 ? normalizedRubric : undefined,
       score: Number(q.score || q.diem) || 0.25,

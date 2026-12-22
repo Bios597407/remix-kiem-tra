@@ -3,7 +3,9 @@ import { FileText, Download, Printer, X, FileCheck, Sliders, ChevronDown, Chevro
 import { QuestionItem, ExamConfig, ShuffledExamCode } from '../types/exam';
 import { downloadStandardFormDocx } from '../utils/docxExporter';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
+import { answerOrMissing, trueFalseMark } from '../utils/answerIntegrity';
 import MathRenderer from '../utils/mathRenderer';
+import { useToast } from './Toast';
 
 interface StandardExamExporterModalProps {
   isOpen: boolean;
@@ -55,6 +57,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
     (config.appUiScale as any) || 'standard'
   );
 
+  const toast = useToast();
   const effectiveCodes = shuffledCodes;
   const activeQuestions = effectiveCodes.find((code) => code.code === examCode)?.questions || questions;
 
@@ -132,7 +135,8 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
   const handleDownloadDocx = () => {
     const updated = getUpdatedConfig();
     if (onChangeConfig) onChangeConfig(updated);
-    downloadStandardFormDocx(updated, activeQuestions, { mode: 'full', examCode });
+    downloadStandardFormDocx(updated, activeQuestions, { mode: 'full', examCode })
+      .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
   };
 
   const handleDownloadZip = () => {
@@ -140,7 +144,8 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
     if (targetCodes && targetCodes.length > 0) {
       const updated = getUpdatedConfig();
       if (onChangeConfig) onChangeConfig(updated);
-      downloadAllExamCodesZip(updated, targetCodes, { mode: 'full' });
+      downloadAllExamCodesZip(updated, targetCodes, { mode: 'full' })
+        .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
     }
   };
 
@@ -614,7 +619,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                       <tr className="font-bold text-[#B40000]">
                         <td className="p-1.5 border border-[#CCCCCC]">Đáp án</td>
                         {p1Questions.slice(0, 8).map((q, i) => (
-                          <td key={i} className="p-1.5 border border-[#CCCCCC]">{String(q.correctAnswer || 'A').toUpperCase()}</td>
+                          <td key={i} className="p-1.5 border border-[#CCCCCC]">{answerOrMissing(q.correctAnswer).toUpperCase()}</td>
                         ))}
                       </tr>
                       {p1Questions.length > 8 && (
@@ -628,7 +633,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                           <tr className="font-bold text-[#B40000]">
                             <td className="p-1.5 border border-[#CCCCCC]">Đáp án</td>
                             {p1Questions.slice(8, 16).map((q, i) => (
-                              <td key={i} className="p-1.5 border border-[#CCCCCC]">{String(q.correctAnswer || 'A').toUpperCase()}</td>
+                              <td key={i} className="p-1.5 border border-[#CCCCCC]">{answerOrMissing(q.correctAnswer).toUpperCase()}</td>
                             ))}
                           </tr>
                         </>
@@ -683,7 +688,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                             )}
                             <td className="p-1.5 border border-[#CCCCCC] text-center font-bold">{sub.label})</td>
                             <td className={`p-1.5 border border-[#CCCCCC] text-center font-bold ${sub.isCorrect ? 'text-[#008000]' : 'text-[#C80000]'}`}>
-                              {sub.isCorrect ? 'ĐÚNG' : 'SAI'}
+                              {trueFalseMark(sub.isCorrect, 'ĐÚNG', 'SAI')}
                             </td>
                             <td className="p-1.5 border border-[#CCCCCC] text-left">
                               <MathRenderer text={sub.explanation || q.explanation || 'Hướng dẫn giải chi tiết'} />

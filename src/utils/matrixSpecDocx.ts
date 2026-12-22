@@ -4,28 +4,10 @@ import {
 } from 'docx';
 import type { CauItem, ChuDeItem, ExamConfig, LuatConfig } from '../types/exam';
 import { getUnifiedMatrixSpecData } from './cv7991Engine';
+import { buildSpecTemplateModel, type SpecTemplateModel, type SpecTemplateRow } from './specTemplate';
 import {
   buildMatrixTemplateModel, MATRIX_LEVEL_LABELS, MATRIX_LEVELS, MATRIX_TYPES, type MatrixTemplateModel,
 } from './matrixTemplate';
-
-const levels = ['Biet', 'Hieu', 'VanDung'] as const;
-const levelLabels = ['Biết', 'Hiểu', 'Vận dụng'];
-const typeLabels = { NLC: 'Nhiều lựa chọn', DS: 'Đúng/Sai', TLN: 'Trả lời ngắn', TL: 'Tự luận' };
-const score = (value: number) => value.toFixed(2).replace('.', ',');
-const tableWidth = 15300;
-
-function cell(text: string, width: number, options: { header?: boolean; span?: number; alignLeft?: boolean } = {}) {
-  return new TableCell({
-    width: { size: width, type: WidthType.DXA },
-    columnSpan: options.span,
-    shading: options.header ? { fill: 'E2E8F0' } : undefined,
-    children: text.split('\n').map((line) => new Paragraph({
-      alignment: options.alignLeft ? AlignmentType.LEFT : AlignmentType.CENTER,
-      spacing: { after: 45 },
-      children: [new TextRun({ text: line, bold: options.header, size: 19 })],
-    })),
-  });
-}
 
 /* ------------------------------------------------------------------ */
 /* A. Ma trận theo form chuẩn (A4 ngang, 19 cột, Times New Roman)       */
@@ -42,29 +24,44 @@ const thinBorder = { style: BorderStyle.SINGLE, size: 4, color: '000000' };
 const cellBorders = { top: thinBorder, bottom: thinBorder, left: thinBorder, right: thinBorder };
 
 type RunSpec = { text: string; bold?: boolean; italics?: boolean; size?: number; superScript?: boolean };
-type ParaSpec = { runs: RunSpec[]; align?: (typeof AlignmentType)[keyof typeof AlignmentType] };
+type ParaSpec = {
+  runs: RunSpec[];
+  align?: (typeof AlignmentType)[keyof typeof AlignmentType];
+  spacing?: { before?: number; after?: number };
+  indent?: { left?: number; hanging?: number };
+};
+type CellBorder = { style: (typeof BorderStyle)[keyof typeof BorderStyle]; size: number; color: string };
+type CellBorders = { top: CellBorder; bottom: CellBorder; left: CellBorder; right: CellBorder };
+type CellOptions = {
+  span?: number; rowSpan?: number; fill?: string;
+  /** null = không ghi căn dọc (ô Yêu cầu cần đạt của mẫu đặc tả). */
+  valign?: (typeof VerticalAlign)[keyof typeof VerticalAlign] | null;
+  borders?: CellBorders;
+};
 
-const spanWidth = (start: number, span = 1) => MATRIX_GRID.slice(start, start + span).reduce((sum, width) => sum + width, 0);
-
-function matrixCell(start: number, paragraphs: ParaSpec[], options: {
-  span?: number; rowSpan?: number; fill?: string; valign?: (typeof VerticalAlign)[keyof typeof VerticalAlign];
-} = {}) {
+function gridCell(grid: number[], start: number, paragraphs: ParaSpec[], options: CellOptions = {}) {
+  const width = grid.slice(start, start + (options.span || 1)).reduce((sum, value) => sum + value, 0);
   return new TableCell({
-    width: { size: spanWidth(start, options.span), type: WidthType.DXA },
+    width: { size: width, type: WidthType.DXA },
     columnSpan: options.span && options.span > 1 ? options.span : undefined,
     rowSpan: options.rowSpan && options.rowSpan > 1 ? options.rowSpan : undefined,
     shading: options.fill ? { type: ShadingType.CLEAR, color: 'auto', fill: options.fill } : undefined,
     margins: CELL_MARGINS,
-    borders: cellBorders,
-    verticalAlign: options.valign || VerticalAlign.CENTER,
+    borders: options.borders || cellBorders,
+    verticalAlign: options.valign === null ? undefined : options.valign || VerticalAlign.CENTER,
     children: (paragraphs.length ? paragraphs : [{ runs: [] }]).map((paragraph) => new Paragraph({
       alignment: paragraph.align === undefined ? AlignmentType.CENTER : paragraph.align,
+      spacing: paragraph.spacing,
+      indent: paragraph.indent,
       children: paragraph.runs.map((run) => new TextRun({
         text: run.text, bold: run.bold, italics: run.italics, size: run.size || 18, superScript: run.superScript,
       })),
     })),
   });
 }
+
+const matrixCell = (start: number, paragraphs: ParaSpec[], options: Omit<CellOptions, 'borders'> = {}) =>
+  gridCell(MATRIX_GRID, start, paragraphs, options);
 
 const boldPara = (text: string, align?: ParaSpec['align']): ParaSpec => ({ runs: text ? [{ text, bold: true }] : [], align });
 const plainPara = (text: string, align?: ParaSpec['align']): ParaSpec => ({ runs: text ? [{ text }] : [], align });
@@ -183,74 +180,151 @@ function buildTemplateMatrixSection(model: MatrixTemplateModel) {
   ];
 }
 
+/* ------------------------------------------------------------------ */
+/* B. Bản đặc tả theo form chuẩn (16 cột, cùng khổ giấy với ma trận)    */
+/* ------------------------------------------------------------------ */
+
+/** Lưới cột (twip) theo mẫu: TT | Chủ đề | Nội dung | Yêu cầu cần đạt | NLC×3 | ĐS×3 | TLN×3 | TL×3. */
+const SPEC_GRID = [400, 1300, 1700, 4538, 650, 650, 650, 800, 800, 800, 500, 500, 500, 550, 550, 550];
+const SPEC_WIDTH = SPEC_GRID.reduce((sum, width) => sum + width, 0);
+const noBorder = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' };
+/** Mẫu "gộp" ô bằng cách ẩn viền trên/dưới (không dùng vMerge). */
+const openBorders = (top: boolean, bottom: boolean): CellBorders => ({
+  top: top ? noBorder : thinBorder, bottom: bottom ? noBorder : thinBorder, left: thinBorder, right: thinBorder,
+});
+
+function buildTemplateSpecTable(model: SpecTemplateModel) {
+  const cell = (start: number, paragraphs: ParaSpec[], options: CellOptions = {}) => gridCell(SPEC_GRID, start, paragraphs, options);
+  const header = (start: number, paragraphs: ParaSpec[], options: CellOptions = {}) => cell(start, paragraphs, { fill: HEADER_FILL, ...options });
+  const typeHeading = (text: string, note?: string): ParaSpec => ({
+    runs: [{ text, bold: true, italics: true }, ...(note ? [{ text: note, bold: true, italics: true, superScript: true }] : [])],
+  });
+  // 4 cột đầu: nhãn ở hàng tiêu đề cuối, các hàng trên để trống và ẩn viền ngang như mẫu.
+  const leadHeaders = (row: number) => ['TT', 'Chủ đề/Chương', 'Nội dung/đơn vị kiến thức', 'Yêu cầu cần đạt'].map((label, index) =>
+    header(index, row === 3 ? [boldPara(label)] : [], { borders: openBorders(row > 0, row < 3) }));
+
+  const headerRows = [
+    new TableRow({ tableHeader: true, children: [
+      ...leadHeaders(0),
+      header(4, [boldPara('Số câu hỏi ở các mức độ đánh giá')], { span: 12 }),
+    ] }),
+    new TableRow({ tableHeader: true, children: [
+      ...leadHeaders(1),
+      header(4, [boldPara('TNKQ')], { span: 9 }),
+      header(13, [boldPara('Tự luận')], { span: 3 }),
+    ] }),
+    new TableRow({ tableHeader: true, children: [
+      ...leadHeaders(2),
+      header(4, [typeHeading('Nhiều lựa chọn')], { span: 3 }),
+      header(7, [typeHeading('“Đúng – Sai”', '2')], { span: 3 }),
+      header(10, [typeHeading('Trả lời ngắn', '3')], { span: 3 }),
+      header(13, [], { span: 3, borders: openBorders(true, true) }),
+    ] }),
+    new TableRow({ tableHeader: true, children: [
+      ...leadHeaders(3),
+      ...[0, 1, 2, 3].flatMap((group) => MATRIX_LEVEL_LABELS.map((label, index) => header(4 + group * 3 + index, [boldPara(label)]))),
+    ] }),
+  ];
+
+  const outcomeParas = (row: SpecTemplateRow): ParaSpec[] => row.outcomes.flatMap((group) => [
+    { runs: [{ text: `${group.label}:`, bold: true, size: 16 }], align: AlignmentType.LEFT, spacing: { after: 20 } },
+    ...group.items.map((item) => ({
+      runs: [{ text: `– ${item}`, size: 16 }], align: AlignmentType.LEFT,
+      indent: { left: 160, hanging: 160 }, spacing: { after: 30 },
+    })),
+  ]);
+
+  const contentRows = model.topics.flatMap((topic) => topic.rows.map((row, rowIndex) => {
+    const first = rowIndex === 0;
+    const last = rowIndex === topic.rows.length - 1;
+    const leadBorders = openBorders(!first, !last);
+    const dataCells = MATRIX_TYPES.flatMap((type, typeIndex) => MATRIX_LEVELS.map((level, levelIndex) => {
+      const value = row.cells[type][level];
+      const start = 4 + typeIndex * 3 + levelIndex;
+      if (!value.count) return cell(start, []);
+      return cell(start, [
+        plainPara(value.countText),
+        ...value.refLines.map((line) => ({ runs: [{ text: line, italics: true, size: 14 }] })),
+      ]);
+    }));
+    return new TableRow({ cantSplit: true, children: [
+      cell(0, [plainPara(first ? String(topic.tt) : '')], { borders: leadBorders }),
+      cell(1, [plainPara(first ? topic.chuDeTen : '', AlignmentType.LEFT)], { borders: leadBorders }),
+      cell(2, [plainPara(row.noiDungTen, AlignmentType.LEFT)]),
+      cell(3, outcomeParas(row), { valign: null }),
+      ...dataCells,
+    ] });
+  }));
+
+  const totalLabel = (text: string) => cell(0, [boldPara(text, AlignmentType.RIGHT)], { span: 4, fill: TOTAL_FILL });
+  const countRow = new TableRow({ children: [
+    totalLabel('Tổng số câu'),
+    ...MATRIX_TYPES.flatMap((type, typeIndex) => model.typeTotals[type].levelCounts.map((value, index) =>
+      cell(4 + typeIndex * 3 + index, [boldPara(value)], { fill: TOTAL_FILL }))),
+  ] });
+  const scoreRow = new TableRow({ children: [
+    totalLabel('Tổng số điểm'),
+    ...MATRIX_TYPES.map((type, typeIndex) => {
+      const total = model.typeTotals[type];
+      return cell(4 + typeIndex * 3, [{
+        runs: [{ text: total.scoreText, bold: true }, ...(total.scoreNote ? [{ text: total.scoreNote, bold: true, superScript: true }] : [])],
+      }], { span: 3, fill: TOTAL_FILL });
+    }),
+  ] });
+  const percentRow = new TableRow({ children: [
+    totalLabel('Tỉ lệ %'),
+    ...MATRIX_TYPES.map((type, typeIndex) => cell(4 + typeIndex * 3, [boldPara(model.typeTotals[type].percentText)], { span: 3, fill: TOTAL_FILL })),
+  ] });
+
+  return new Table({
+    width: { size: SPEC_WIDTH, type: WidthType.DXA },
+    columnWidths: SPEC_GRID,
+    margins: { left: 10, right: 10 },
+    borders: {
+      top: thinBorder, bottom: thinBorder, left: thinBorder, right: thinBorder, insideHorizontal: thinBorder, insideVertical: thinBorder,
+    },
+    rows: [...headerRows, ...contentRows, countRow, scoreRow, percentRow],
+  });
+}
+
+function buildTemplateSpecSection(model: SpecTemplateModel) {
+  const centered = (text: string, run: Omit<RunSpec, 'text'>, pageBreakBefore = false) =>
+    new Paragraph({ pageBreakBefore, alignment: AlignmentType.CENTER, spacing: { after: 30 }, children: [new TextRun({ text, ...run })] });
+  return [
+    centered(model.title, { bold: true, size: 28 }, true),
+    centered(model.infoLine, { size: 20 }),
+    centered(model.basisLine, { italics: true, size: 20 }),
+    new Paragraph({ alignment: AlignmentType.CENTER, spacing: { after: 120 }, children: [] }),
+    buildTemplateSpecTable(model),
+    ...model.footnotes.map((note, index) => new Paragraph({
+      spacing: { before: index === 0 ? 100 : 0, after: 20 },
+      children: [
+        new TextRun({ text: note.mark, size: 18, superScript: true }),
+        new TextRun({ text: ` ${note.text}`, size: 18 }),
+      ],
+    })),
+    new Paragraph({ spacing: { after: 20 }, children: [new TextRun({ text: model.writingNote, italics: true, size: 18 })] }),
+  ];
+}
+
 /** Dựng tài liệu Word ma trận (form chuẩn) + bản đặc tả; tách riêng để kiểm thử được trong Node. */
 export function buildMatrixSpecDocument(
   config: ExamConfig, topics: ChuDeItem[], positions: CauItem[], luat: LuatConfig,
 ) {
   const data = getUnifiedMatrixSpecData(topics, positions, luat);
-  const model = buildMatrixTemplateModel(data, positions, luat, topics, {
+  const info = {
     subject: config.subject, grade: config.grade, textbook: config.textbook,
     durationMinutes: config.durationMinutes, topicTitle: config.topicTitle, totalScore: config.totalScore,
-  });
-  const types = data.showTln ? ['NLC', 'DS', 'TLN', 'TL'] as const : ['NLC', 'DS', 'TL'] as const;
-  const essayCount = new Set(positions.filter((c) => c.dang === 'TL').map((c) => c.cauSo)).size;
-  const essayText = luat.tlUnit === 'y' ? `${essayCount} câu (${data.typeGrandTotals.TL.count} ý)` : `${essayCount} câu`;
-  const dsCount = new Set(positions.filter((c) => c.dang === 'DS').map((c) => c.cauSo)).size;
-
-  const buildTable = (specification: boolean) => {
-    const fixedWidths = specification ? [1700, 2350, 5400] : [2200, 2900];
-    const headings = specification ? ['Chương', 'Nội dung', 'Yêu cầu cần đạt'] : ['Chương', 'Nội dung'];
-    const tailWidths = specification ? [] : [730, 730, 730, 875];
-    const tailLabels = specification ? [] : [...levelLabels, 'Tỉ lệ điểm'];
-    const qWidth = Math.floor((tableWidth - [...fixedWidths, ...tailWidths].reduce((sum, width) => sum + width, 0)) / (types.length * 3));
-    const header = { header: true };
-    const headers = [
-      new TableRow({ tableHeader: true, children: [
-        ...headings.map((label, index) => cell(label, fixedWidths[index], header)),
-        ...types.map((type) => cell(typeLabels[type], qWidth * 3, { ...header, span: 3 })),
-        ...tailLabels.map((label, index) => cell(label, tailWidths[index], header)),
-      ] }),
-      new TableRow({ tableHeader: true, children: [
-        ...fixedWidths.map((width) => cell('', width, header)),
-        ...types.flatMap(() => levelLabels.map((label) => cell(label, qWidth, header))),
-        ...tailWidths.map((width) => cell('', width, header)),
-      ] }),
-    ];
-    const content = data.rows.map((row) => new TableRow({ children: [
-      cell(row.chuDeTen, fixedWidths[0], { alignLeft: true }),
-      cell(row.noiDungTen, fixedWidths[1], { alignLeft: true }),
-      ...(specification ? [cell(levels.flatMap((level, index) => {
-        const outcomes = row.yccdByLevel[level];
-        return outcomes.length ? [levelLabels[index] + ':', ...outcomes.map((outcome) => '• ' + outcome.noiDung)] : [];
-      }).join('\n'), fixedWidths[2], { alignLeft: true })] : []),
-      ...types.flatMap((type) => levels.map((level) => {
-        const value = row.matrixCells[type][level];
-        return cell(value.count ? `${value.count}\n${value.questionNumbersStr}\n${score(value.score)} đ` : '0', qWidth);
-      })),
-      ...(specification ? [] : [
-        ...levels.map((level, index) => cell(score(types.reduce((sum, type) => sum + row.matrixCells[type][level].score, 0)), tailWidths[index])),
-        cell(score(row.rowPercentScore) + '%', tailWidths[3]),
-      ]),
-    ] }));
-    return new Table({
-      width: { size: tableWidth, type: WidthType.DXA },
-      columnWidths: [...fixedWidths, ...types.flatMap(() => [qWidth, qWidth, qWidth]), ...tailWidths],
-      rows: [...headers, ...content],
-    });
   };
-  const title = (text: string, pageBreakBefore = false) =>
-    new Paragraph({ pageBreakBefore, spacing: { after: 180 }, children: [new TextRun({ text, bold: true, size: 32 })] });
-  const paragraph = (text: string) => new Paragraph({ text, spacing: { after: 120 } });
-  const context = `${config.subject} ${config.grade} • ${config.examTitle} • ${config.textbook} • ${config.durationMinutes} phút`;
-  const totals = `${data.typeGrandTotals.NLC.count} câu nhiều lựa chọn • ${dsCount} câu Đúng/Sai (${data.typeGrandTotals.DS.count} ý) • ${data.typeGrandTotals.TLN.count} trả lời ngắn • Tự luận ${essayText} • ${data.grandTotalCount} đơn vị đánh giá.`;
-  const points = `Tổng ${score(data.grandTotalScore)} điểm • ${levels.map((level, i) => levelLabels[i] + ' ' + score(data.levelGrandTotals[level].score)).join(' • ')}`;
+  const model = buildMatrixTemplateModel(data, positions, luat, topics, info);
+  const specModel = buildSpecTemplateModel(data, positions, luat, topics, info);
   return new Document({
     styles: { default: { document: { run: { font: 'Times New Roman', size: 22 } } } },
     sections: [{
       properties: { page: { size: { orientation: PageOrientation.LANDSCAPE, width: 11906, height: 16838 }, margin: { top: 800, bottom: 800, left: 700, right: 700 } } },
       children: [
         ...buildTemplateMatrixSection(model),
-        title('B. BẢN ĐẶC TẢ ĐỀ KIỂM TRA', true), paragraph(context), paragraph(totals), paragraph(points), buildTable(true),
+        ...buildTemplateSpecSection(specModel),
       ],
     }],
   });

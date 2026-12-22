@@ -4,6 +4,7 @@ import { normalizeExamQuestions, safeString } from '../utils/dataNormalizer';
 import { getCachedFileAsBase64 } from '../utils/memoryManager';
 import { getAllNoiDungList } from '../utils/cv7991Engine';
 import { applyEssayPlan, balanceRubric, essayReleaseError, groupedEssayPositions } from '../utils/essayAssessment';
+import { answerIntegrityError, expectedTrueFalseItems } from '../utils/answerIntegrity';
 
 export interface GenerationProgressCallback {
   (step: number, message: string): void;
@@ -83,6 +84,8 @@ export async function generateExamQuestions(
     if (groups.length) applyEssayPlan(generatedQuestions, groups);
     const essayError = essayReleaseError(generatedQuestions, cauList);
     if (essayError) throw new Error(essayError);
+    const answerError = answerIntegrityError(generatedQuestions, expectedTrueFalseItems(cauList, luat?.dsSubItems));
+    if (answerError) throw new Error(`AI trả về đề thiếu đáp án: ${answerError}`);
     const total = generatedQuestions.reduce((sum, q) => sum + Math.round(q.score * 100), 0);
     if (groups.length && total !== Math.round((config.totalScore || 10) * 100)) {
       throw new Error('Đề chưa đúng cấu trúc điểm đã chốt trong đặc tả.');
@@ -100,6 +103,7 @@ export async function generateExamQuestions(
 
 export function translateErrorToVietnamese(errorText: string): string {
   const lower = String(errorText).toLowerCase();
+  if (lower.startsWith('ai trả về đề thiếu đáp án')) return errorText;
 
   if (
     lower.includes('api_key_invalid') ||
