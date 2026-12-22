@@ -9,6 +9,7 @@ import { ExamConfig, QuestionItem } from '../types/exam';
 import { answerOrMissing } from './answerIntegrity';
 import { latexTextToUnicode } from './latexToUnicode';
 import { sanitizeInlineHtml } from './safeHtml';
+import { materialHeightTw } from './materialRender';
 
 // ───────────────────────── Thông số đo từ mẫu (word/document.xml) ─────────────────────────
 /** Đơn vị twip (1/20 pt). Mẫu: lề trên/dưới 1080, trái/phải 1152; Times New Roman 11 pt. */
@@ -462,8 +463,8 @@ function lineTw(sizeHalfPt: number = TPL.size, lineEm: number = WORD_TNR_LINE_EM
 /**
  * Ước lượng số trang PHẦN 1: cộng chiều cao từng đoạn (số dòng × chiều cao dòng) và khoảng cách giữa hai đoạn
  * liền nhau = max(sau đoạn trên, trước đoạn dưới) như Word; xếp trang theo khối (câu dẫn + phương án/ý không
- * bị tách vì keepNext). Học liệu chèn qua móc renderMaterial không đo được → không tính; khi có học liệu
- * nên nhập số trang tay (manualPageCount).
+ * bị tách vì keepNext). Học liệu của câu (bảng/đồ thị/hình) cộng theo ước lượng materialHeightTw
+ * (bảng theo số hàng, đồ thị/hình theo kích thước ảnh chèn) — gần đúng; cần chính xác thì nhập số trang tay.
  */
 export function estimatePart1Pages(model: ExamTemplateModel, lineEm: number = WORD_TNR_LINE_EM, trace?: number[]): number {
   const W = contentWidth(model.pageSize);
@@ -509,6 +510,8 @@ export function estimatePart1Pages(model: ExamTemplateModel, lineEm: number = WO
           sum + linesOf(`${p.label}) (${viScore(p.point ?? 0)} điểm) ${plainText(p.text)}`, W), 0);
         block.push(P(lines, 80, TPL.paraAfter));
       }
+      const mh = materialHeightTw(it.question.material, lineTw(TPL.size, lineEm));
+      if (mh) block.push({ b: 60, h: mh, a: 40 });
       blocks.push(block);
     });
   });

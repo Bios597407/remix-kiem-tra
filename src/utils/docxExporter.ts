@@ -16,7 +16,7 @@ import {
 import { QuestionItem, ExamConfig, SubStatement } from '../types/exam';
 import { answerOrMissing, assertAnswerIntegrity, trueFalseMark } from './answerIntegrity';
 import { latexTextToUnicode } from './latexToUnicode';
-import { materialDocxBlocks, sourceListDocxBlocks } from './materialDocx';
+import { materialDocxBlocks, sourceListDocxBlocks, templateMaterialOptions } from './materialDocx';
 import { assertExamRelease, ReleaseContext } from './releaseGate';
 import { buildExamTemplateDocx } from './examTemplateDocx';
 import { stripXmlInvalid } from './examTemplate';
@@ -2666,7 +2666,7 @@ export async function downloadStandardFormDocx(
   assertExamRelease(release, questions);
   assertAnswerIntegrity(questions);
   // Dựng theo form chuẩn (PHẦN 1 đề + PHẦN 2 đáp án; examOnly = chỉ PHẦN 1) — xem examTemplateDocx.ts
-  const doc = buildExamTemplateDocx(config, questions, options);
+  const doc = buildExamTemplateDocx(config, questions, { ...options, ...templateMaterialOptions });
   const blob = await Packer.toBlob(doc);
 
   const rawSubject = (config.customSubject || config.subject || 'MonHoc').trim();

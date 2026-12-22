@@ -48,6 +48,8 @@ export interface ExamTemplateDocxOptions extends ExamTemplateOptions {
    * Trả về các phần tử docx (vd từ materialDocx.ts). Không truyền → không chèn gì.
    */
   renderMaterial?: (question: QuestionItem, ctx: { pageSize: 'A4' | 'Letter'; contentWidth: number }) => Block[] | undefined;
+  /** Móc thêm khối cuối PHẦN 2 (chỉ bản 'full'), vd bảng nguồn SGK của từng câu cho giáo viên. */
+  part2Appendix?: (questions: QuestionItem[], ctx: { pageSize: 'A4' | 'Letter'; contentWidth: number }) => Block[] | undefined;
 }
 
 // ───────────────────────── tiện ích chữ ─────────────────────────
@@ -196,11 +198,8 @@ function sectionTitle(title: string, notes: string[], first: boolean, noteSize: 
 
 function materialBlocks(it: TemplateItem, opts: ExamTemplateDocxOptions, model: ExamTemplateModel, W: number): Block[] {
   if (!opts.renderMaterial) return [];
-  try {
-    return opts.renderMaterial(it.question, { pageSize: model.pageSize, contentWidth: W }) ?? [];
-  } catch {
-    return [];
-  }
+  // Không nuốt lỗi: học liệu không dựng được (vd hình chưa gắn ảnh thật) thì không xuất Word.
+  return opts.renderMaterial(it.question, { pageSize: model.pageSize, contentWidth: W }) ?? [];
 }
 
 function passageBlock(it: TemplateItem): Block[] {
@@ -450,7 +449,11 @@ export function buildExamTemplateDocxFromModel(model: ExamTemplateModel, opts: E
   const W = contentWidth(model.pageSize);
   const page = TPL.page[model.pageSize];
   const children: Block[] = [...part1Blocks(model, W, opts)];
-  if (model.mode === 'full') children.push(...part2Blocks(model, W));
+  if (model.mode === 'full') {
+    children.push(...part2Blocks(model, W));
+    const questions = model.sections.flatMap((sec) => sec.items.map((it) => it.question));
+    children.push(...(opts.part2Appendix?.(questions, { pageSize: model.pageSize, contentWidth: W }) ?? []));
+  }
   return new Document({
     creator: 'Ra đề kiểm tra CV 7991',
     title: `${model.header.examTitle} - Mã đề ${model.header.examCode}`.trim(),

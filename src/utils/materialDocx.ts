@@ -2,6 +2,7 @@ import {
   AlignmentType,
   BorderStyle,
   ImageRun,
+  LineRuleType,
   Paragraph,
   Table,
   TableCell,
@@ -10,7 +11,8 @@ import {
   WidthType,
 } from 'docx';
 import { MaterialChart, MaterialTable, QuestionItem, QuestionMaterial } from '../types/exam';
-import { dataUrlToBytes, formatTick, imageTypeOf, renderChartPng } from './materialRender';
+import { stripXmlInvalid } from './examTemplate';
+import { dataUrlToBytes, docxImageSize, formatTick, imageTypeOf, renderChartPng } from './materialRender';
 
 /**
  * Dựng học liệu của câu (bảng, đồ thị, hình SGK) thành khối Word — dùng lại được cho mọi bộ dựng đề.
@@ -22,11 +24,9 @@ import { dataUrlToBytes, formatTick, imageTypeOf, renderChartPng } from './mater
 const FONT = 'Times New Roman';
 const BORDER = { style: BorderStyle.SINGLE, size: 4, color: '000000' };
 const CELL_BORDERS = { top: BORDER, bottom: BORDER, left: BORDER, right: BORDER };
-/** Bề rộng tối đa ảnh trong Word (px ở 96 dpi ≈ 15 cm). */
-const MAX_IMAGE_PX = 560;
 
 function run(text: string, opts: { bold?: boolean; italics?: boolean; size?: number } = {}) {
-  return new TextRun({ text, font: FONT, size: opts.size ?? 22, bold: opts.bold, italics: opts.italics });
+  return new TextRun({ text: stripXmlInvalid(text), font: FONT, size: opts.size ?? 22, bold: opts.bold, italics: opts.italics });
 }
 
 export function tableBlock(table: MaterialTable, widthDxa: number): Table {
@@ -36,14 +36,14 @@ export function tableBlock(table: MaterialTable, widthDxa: number): Table {
     borders: CELL_BORDERS,
     width: { size: colW, type: WidthType.DXA },
     margins: { left: 80, right: 80, top: 30, bottom: 30 },
-    children: [new Paragraph({ alignment: AlignmentType.CENTER, children: [run(text, { bold, size: 21 })] })],
+    children: [new Paragraph({ alignment: AlignmentType.CENTER, keepNext: true, children: [run(text, { bold, size: 21 })] })],
   });
   return new Table({
     width: { size: colW * cols, type: WidthType.DXA },
     alignment: AlignmentType.CENTER,
     rows: [
-      new TableRow({ tableHeader: true, children: table.headers.map((h) => cell(h, true)) }),
-      ...table.rows.map((r) => new TableRow({ children: table.headers.map((_, i) => cell(r[i] ?? '')) })),
+      new TableRow({ tableHeader: true, cantSplit: true, children: table.headers.map((h) => cell(h, true)) }),
+      ...table.rows.map((r) => new TableRow({ cantSplit: true, children: table.headers.map((_, i) => cell(r[i] ?? '')) })),
     ],
   });
 }
@@ -61,15 +61,19 @@ export function chartAsTable(chart: MaterialChart): MaterialTable {
 }
 
 function imageParagraph(data: Uint8Array, type: 'png' | 'jpg' | 'gif' | 'bmp', width: number, height: number): Paragraph {
-  const ratio = Math.min(1, MAX_IMAGE_PX / Math.max(1, width));
+  const size = docxImageSize(width, height);
   return new Paragraph({
     alignment: AlignmentType.CENTER,
-    spacing: { before: 60, after: 40 },
+    // Giãn dòng "auto" tường minh để dòng chứa ảnh cao theo ảnh (không bị cắt khi kiểu mặc định có giãn dòng riêng)
+    spacing: { before: 60, after: 40, line: 240, lineRule: LineRuleType.AUTO },
+    // Ảnh đi liền chú thích/phương án phía sau, không bị bỏ lại cuối trang
+    keepNext: true,
+    keepLines: true,
     children: [
       new ImageRun({
         type,
         data,
-        transformation: { width: Math.round(width * ratio), height: Math.round(height * ratio) },
+        transformation: size,
       }),
     ],
   });
@@ -134,7 +138,8 @@ export function sourceListDocxBlocks(questions: QuestionItem[], widthDxa: number
     const s = q.source;
     return [
       `${roman[part] ?? part}.${counters[part]}`,
-      s ? [s.bai, s.muc, s.thamChieu].filter(Boolean).join(' – ') : '(chưa có nguồn)',
+      [s ? [s.bai, s.muc, s.thamChieu].filter(Boolean).join(' – ') : '(chưa có nguồn)',
+        q.material?.sourceNote ? `Học liệu: ${q.material.sourceNote}` : ''].filter(Boolean).join('; '),
       s?.trich ? `“${s.trich}”` : '',
       q.isExtension ? 'Mở rộng' : 'SGK',
     ];
@@ -147,3 +152,12 @@ export function sourceListDocxBlocks(questions: QuestionItem[], widthDxa: number
     tableBlock({ headers: ['Câu', 'Bài – Mục – Hình/Hoạt động', 'Đoạn trích nguyên văn', 'Loại'], rows }, widthDxa),
   ];
 }
+
+/**
+ * Tùy chọn cho bộ dựng Word theo form chuẩn (examTemplateDocx): học liệu chèn sau câu dẫn ở PHẦN 1
+ * (không in căn cứ/nguồn — PHẦN 1 là đề phát cho học sinh), bảng nguồn SGK chỉ ở PHẦN 2 (bản đầy đủ).
+ */
+export const templateMaterialOptions = {
+  renderMaterial: (q: QuestionItem, ctx: { contentWidth: number }) => materialDocxBlocks(q.material, ctx.contentWidth),
+  part2Appendix: (questions: QuestionItem[], ctx: { contentWidth: number }) => sourceListDocxBlocks(questions, ctx.contentWidth),
+};

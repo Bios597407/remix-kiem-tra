@@ -1,6 +1,7 @@
 import JSZip from 'jszip';
 import { answerIntegrityError } from './answerIntegrity';
 import { assertExamRelease, ReleaseContext } from './releaseGate';
+import { templateMaterialOptions } from './materialDocx';
 import {
   Document,
   Paragraph,
@@ -321,6 +322,7 @@ export async function downloadAllExamCodesZip(
     const doc = buildExamTemplateDocx(config, variant.questions, {
       mode: options.mode,
       examCode: variant.code,
+      ...templateMaterialOptions,
     });
     const blob = await Packer.toBlob(doc);
     const codeFileName = `De_Kiem_Tra_${rawSubject}_Khoi${gradeSlug}_MaDe_${variant.code}.docx`;

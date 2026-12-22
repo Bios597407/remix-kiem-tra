@@ -1,4 +1,4 @@
-import { MaterialChart } from '../types/exam';
+import { MaterialChart, QuestionMaterial } from '../types/exam';
 
 /**
  * Hình học đồ thị dùng chung cho SVG (màn hình/in) và canvas (ảnh PNG chèn vào Word).
@@ -72,8 +72,32 @@ export function chartGeometry(chart: MaterialChart, width = 520, height = 300): 
   };
 }
 
+/** Bề rộng tối đa ảnh trong Word (px ở 96 dpi ≈ 15 cm) và kích thước ảnh đồ thị chèn vào Word (px). */
+export const DOCX_MAX_IMAGE_PX = 560;
+export const DOCX_CHART_PX = { width: 520, height: 300 } as const;
+const TWIP_PER_PX = 15;
+
+/** Kích thước (px) ảnh chèn vào Word sau khi thu cho vừa bề rộng tối đa. */
+export function docxImageSize(width: number, height: number): { width: number; height: number } {
+  const ratio = Math.min(1, DOCX_MAX_IMAGE_PX / Math.max(1, width));
+  return { width: Math.round(width * ratio), height: Math.round(height * ratio) };
+}
+
+/**
+ * Ước lượng chiều cao (twip) khối học liệu trong Word để tính số trang:
+ * dòng chú thích + (bảng: số hàng × chiều cao hàng | đồ thị: ảnh 520×300 px | hình: ảnh theo kích thước chèn).
+ */
+export function materialHeightTw(m: QuestionMaterial | undefined, lineTw: number): number {
+  if (!m) return 0;
+  const caption = lineTw + 100;
+  if (m.type === 'bang' && m.table) return caption + (m.table.rows.length + 1) * (lineTw + 60) + 60;
+  if (m.type === 'do_thi' && m.chart) return caption + DOCX_CHART_PX.height * TWIP_PER_PX + 100;
+  if ((m.type === 'hinh' || m.type === 'so_do') && m.image) return caption + docxImageSize(m.image.width, m.image.height).height * TWIP_PER_PX + 100;
+  return caption;
+}
+
 /** Vẽ đồ thị ra PNG (Uint8Array) bằng canvas trình duyệt; môi trường không có canvas → null. */
-export function renderChartPng(chart: MaterialChart, width = 1040, height = 600): { data: Uint8Array; width: number; height: number } | null {
+export function renderChartPng(chart: MaterialChart, width = DOCX_CHART_PX.width * 2, height = DOCX_CHART_PX.height * 2): { data: Uint8Array; width: number; height: number } | null {
   if (typeof document === 'undefined') return null;
   try {
     const scale = 2;
