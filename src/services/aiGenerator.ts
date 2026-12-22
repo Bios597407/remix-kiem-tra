@@ -4,7 +4,12 @@ import { normalizeExamQuestions, safeString } from '../utils/dataNormalizer';
 import { getCachedFileAsBase64 } from '../utils/memoryManager';
 import { getAllNoiDungList } from '../utils/cv7991Engine';
 import { applyEssayPlan, balanceRubric, essayReleaseError, groupedEssayPositions } from '../utils/essayAssessment';
-import { answerIntegrityError, expectedTrueFalseItems } from '../utils/answerIntegrity';
+import {
+  checkAnswerIntegrity,
+  expectedTrueFalseItems,
+  formatAnswerIntegrityIssues,
+  MISSING_RUBRIC_MESSAGE,
+} from '../utils/answerIntegrity';
 
 export interface GenerationProgressCallback {
   (step: number, message: string): void;
@@ -84,7 +89,11 @@ export async function generateExamQuestions(
     if (groups.length) applyEssayPlan(generatedQuestions, groups);
     const essayError = essayReleaseError(generatedQuestions, cauList);
     if (essayError) throw new Error(essayError);
-    const answerError = answerIntegrityError(generatedQuestions, expectedTrueFalseItems(cauList, luat?.dsSubItems));
+    // Barem tự luận rỗng/thiếu không làm hỏng cả lượt sinh: đề vẫn vào app, bị khóa xuất cho tới khi GV bổ sung barem
+    const answerError = formatAnswerIntegrityIssues(
+      checkAnswerIntegrity(generatedQuestions, { trueFalseItems: expectedTrueFalseItems(cauList, luat?.dsSubItems) })
+        .filter((issue) => !(issue.part === 'part4' && issue.message === MISSING_RUBRIC_MESSAGE))
+    );
     if (answerError) throw new Error(`AI trả về đề thiếu đáp án: ${answerError}`);
     const total = generatedQuestions.reduce((sum, q) => sum + Math.round(q.score * 100), 0);
     if (groups.length && total !== Math.round((config.totalScore || 10) * 100)) {

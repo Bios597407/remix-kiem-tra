@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect } from 'react';
+import React, { useState, useMemo, useEffect, useCallback } from 'react';
 import {
   FileText,
   CheckCircle,
@@ -20,6 +20,7 @@ import {
   Table as TableIcon,
   ChevronRight,
   Sliders,
+  Pencil,
 } from 'lucide-react';
 import {
   QuestionItem,
@@ -47,7 +48,9 @@ import {
 import { exportMatrixSpecDocx } from '../utils/matrixSpecDocx';
 import { downloadStandardExamDocx } from '../utils/docxExporter';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
-import { answerOrMissing, trueFalseMark } from '../utils/answerIntegrity';
+import { answerOrMissing, checkAnswerIntegrity, trueFalseMark } from '../utils/answerIntegrity';
+import { essayReleaseError } from '../utils/essayAssessment';
+import EditQuestionModal, { questionKind } from './EditQuestionModal';
 import { generateShuffledCodes } from '../utils/examShuffler';
 import { AzotaExportModal } from './AzotaExportModal';
 import { ShuffleModal } from './ShuffleModal';
@@ -78,10 +81,14 @@ interface WorkspaceProps {
     approveSpec: () => void;
   };
   shuffledCodes?: ShuffledExamCode[];
-  onUpdateShuffledCodes?: (codes: ShuffledExamCode[]) => void;
+  onUpdateShuffledCodes?: (codes: ShuffledExamCode[], options?: ShuffleOptions) => void;
   activeExamCode?: string;
   onSelectExamCode?: (code: string) => void;
   onLoadSampleExam?: () => void;
+  /** Số ý Đúng/Sai cần có (cùng giá trị App dùng để khóa xuất). */
+  trueFalseItems?: number;
+  /** Lưu câu đã sửa tay vào đề gốc (App trộn lại các mã đề). */
+  onUpdateQuestion?: (updated: QuestionItem) => void;
 }
 
 export const Workspace: React.FC<WorkspaceProps> = ({
@@ -105,6 +112,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   activeExamCode: externalActiveCode,
   onSelectExamCode,
   onLoadSampleExam,
+  trueFalseItems,
+  onUpdateQuestion,
 }) => {
   const toast = useToast();
   const [showAzotaModal, setShowAzotaModal] = useState(false);
@@ -136,6 +145,130 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const activeQuestions = activeVariant ? activeVariant.questions : questions;
   const activeCodeDisplay = activeVariant ? activeVariant.code : '101';
 
+  // ===== Sửa tay từng câu (đề gốc) =====
+  const PART_ROMAN: Record<string, string> = { part1: 'I', part2: 'II', part3: 'III', part4: 'IV' };
+  const partKey = (q: QuestionItem) =>
+    ({ mcq: 'part1', tf: 'part2', short: 'part3', essay: 'part4' } as const)[questionKind(q)];
+
+  /** Lỗi theo từng câu, cùng luật với khóa xuất (answerIntegrity + barem tự luận). */
+  const collectIssues = useCallback((list: QuestionItem[]) => {
+    const byId = new Map<string, string[]>();
+    const add = (id: string, message: string) => byId.set(id, [...(byId.get(id) ?? []), message]);
+    checkAnswerIntegrity(list, { trueFalseItems }).forEach((issue) => add(issue.questionId, issue.message));
+    // Barem (rỗng/âm/lệch tổng) đã do answerIntegrity bắt; thêm lỗi khớp đặc tả của tự luận nếu câu chưa bị báo
+    const essays = list.filter((q) => questionKind(q) === 'essay');
+    const essayError = essayReleaseError(list, cauList);
+    const match = essayError?.match(/^Tự luận Câu (\d+) (.*)$/);
+    const target = match ? essays[Number(match[1]) - 1] : undefined;
+    if (target && !byId.has(target.id)) add(target.id, match![2].replace(/\.$/, ''));
+    return byId;
+  }, [trueFalseItems, cauList]);
+
+  const issuesById = useMemo(() => collectIssues(questions), [collectIssues, questions]);
+
+  /** Số thứ tự câu trong đề gốc theo từng phần (để nhảy tới câu lỗi). */
+  const baseNumbers = useMemo(() => {
+    const counters: Record<string, number> = {};
+    const map = new Map<string, { part: string; number: number }>();
+    questions.forEach((q) => {
+      const part = partKey(q);
+      counters[part] = (counters[part] ?? 0) + 1;
+      map.set(q.id, { part, number: counters[part] });
+    });
+    return map;
+  }, [questions]);
+
+  const [editing, setEditing] = useState<{
+    id: string; title: string; note?: string; shownLabels?: { code: string; labels: string[] };
+  } | null>(null);
+  const editingQuestion = editing ? questions.find((q) => q.id === editing.id) : undefined;
+
+  const validateDraft = useCallback(
+    (draft: QuestionItem) => collectIssues(questions.map((q) => (q.id === draft.id ? draft : q))).get(draft.id) ?? [],
+    [collectIssues, questions]
+  );
+
+  const openEditor = (questionId: string, displayNumber?: number) => {
+    const base = baseNumbers.get(questionId);
+    if (!base) return;
+    // displayNumber chỉ có khi mở từ mã đề đang xem; mở từ danh sách lỗi thì theo đề gốc
+    const viewing = displayNumber !== undefined && displayCodes.length > 1 ? activeVariant : undefined;
+    const variant = viewing?.code;
+    const number = displayNumber ?? base.number;
+    const title = `Câu ${number} – Phần ${PART_ROMAN[base.part]}${variant ? ` (Mã ${variant})` : ''}`;
+    const notes: string[] = [];
+    const baseQ = questions.find((q) => q.id === questionId);
+    const shownQ = viewing?.questions.find((q) => q.id === questionId);
+    let shownLabels: { code: string; labels: string[] } | undefined;
+    if (variant && baseQ && shownQ) {
+      if (number !== base.number || !viewing?.isBase) {
+        notes.push(`Câu này là Câu ${base.number} – Phần ${PART_ROMAN[base.part]} của đề gốc.`);
+      }
+      // Ánh xạ nhãn gốc → nhãn ở mã đang xem (phương án A–D hoặc ý a–d)
+      let labels: string[] | undefined;
+      let natural: string[] = [];
+      if (questionKind(baseQ) === 'mcq') {
+        const strip = (o: string) => (o ?? '').replace(/^\s*(?:[A-D][.:)]\s*)+/u, '').trim();
+        const shown = (shownQ.options ?? []).map(strip);
+        natural = ['A', 'B', 'C', 'D'];
+        labels = (baseQ.options ?? []).slice(0, 4).map((o) => {
+          const hits = shown.flatMap((t, i) => (t === strip(o) ? [i] : []));
+          return hits.length === 1 ? natural[hits[0]] : '?';
+        });
+      } else if (questionKind(baseQ) === 'tf') {
+        natural = (baseQ.subItems ?? []).map((sub, i) => sub.label || 'abcd'[i]);
+        labels = (baseQ.subItems ?? []).map((sub) => shownQ.subItems?.find((v) => v.id === sub.id)?.label ?? '?');
+      }
+      if (labels && labels.some((l, i) => l !== natural[i])) {
+        shownLabels = { code: variant, labels };
+        const unit = questionKind(baseQ) === 'mcq' ? 'phương án' : 'ý';
+        const pairs = labels.map((l, i) => `${natural[i]}→${l}`).join(', ');
+        let answerHint = '';
+        if (questionKind(baseQ) === 'mcq') {
+          const baseIdx = natural.indexOf(String(baseQ.correctAnswer ?? '').trim().toUpperCase());
+          if (baseIdx >= 0) answerHint = ` Đáp án hiện tại: ${natural[baseIdx]} ở đề gốc = ${labels[baseIdx]} ở Mã ${variant}.`;
+        }
+        notes.push(`Ở Mã ${variant} đang xem, thứ tự ${unit} khác đề gốc. Hộp thoại dùng thứ tự ${unit} của đề gốc; chữ cái tương ứng ở Mã ${variant}: ${pairs}.${answerHint}`);
+      }
+    }
+    if (displayCodes.length > 1) {
+      notes.push('Sau khi lưu, các mã đề được trộn lại từ đề gốc với cùng cấu hình trộn, nên đáp án ở mọi mã tự trỏ đúng phương án đã chọn.');
+    }
+    setEditing({ id: questionId, title, note: notes.join(' ') || undefined, shownLabels });
+  };
+
+  const questionBoxClass = (q: QuestionItem) =>
+    issuesById.has(q.id)
+      ? 'space-y-2 p-3 rounded-lg transition border-2 border-rose-400 bg-rose-50/40'
+      : 'space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200';
+
+  const renderEditControls = (q: QuestionItem, idx: number) => {
+    if (!onUpdateQuestion || !baseNumbers.has(q.id)) return null;
+    const issues = issuesById.get(q.id);
+    const part = PART_ROMAN[baseNumbers.get(q.id)!.part];
+    return (
+      <div className="no-print flex shrink-0 items-center gap-1.5 pl-2 font-sans">
+        {issues && (
+          <span
+            className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white"
+            title={issues.join('; ')}
+          >
+            {questionKind(q) === 'essay' ? 'Cần sửa barem' : 'Thiếu đáp án'}
+          </span>
+        )}
+        <button
+          type="button"
+          onClick={() => openEditor(q.id, idx + 1)}
+          aria-label={`Sửa Câu ${idx + 1} Phần ${part}`}
+          className="flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:border-blue-400 hover:text-blue-700 cursor-pointer"
+        >
+          <Pencil className="h-3 w-3" />
+          <span>Sửa</span>
+        </button>
+      </div>
+    );
+  };
+
   // Handle Shuffling Execution
   const handleExecuteShuffle = (options: ShuffleOptions) => {
     if (!questions || questions.length === 0) {
@@ -145,7 +278,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
     try {
       const generated = generateShuffledCodes(questions, options, config.grade);
-      onUpdateShuffledCodes?.(generated);
+      onUpdateShuffledCodes?.(generated, options);
       setSelectedSubTab(generated[0]?.code || '101');
       if (onSelectExamCode && generated[0]?.code) {
         onSelectExamCode(generated[0].code);
@@ -243,9 +376,48 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   return (
     <div className="space-y-4">
       {releaseMessage && (
-        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
-          {releaseMessage}
-        </p>
+        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 space-y-2">
+          <p>{releaseMessage}</p>
+          {onUpdateQuestion && issuesById.size > 0 && (
+            <div className="no-print flex flex-wrap items-center gap-1.5 text-xs">
+              <span className="font-semibold">Sửa ngay:</span>
+              {questions.filter((q) => issuesById.has(q.id)).map((q) => {
+                const base = baseNumbers.get(q.id)!;
+                return (
+                  <button
+                    key={q.id}
+                    type="button"
+                    onClick={() => openEditor(q.id)}
+                    title={issuesById.get(q.id)!.join('; ')}
+                    className="flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-2 py-1 font-bold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                  >
+                    <Pencil className="h-3 w-3" />
+                    <span>Câu {base.number} (Phần {PART_ROMAN[base.part]})</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+      {editing && editingQuestion && onUpdateQuestion && (
+        <EditQuestionModal
+          key={editing.id}
+          question={editingQuestion}
+          title={editing.title}
+          note={editing.note}
+          shownLabels={editing.shownLabels}
+          trueFalseItems={trueFalseItems}
+          validate={validateDraft}
+          onClose={() => setEditing(null)}
+          onSave={(updated) => {
+            onUpdateQuestion(updated);
+            setEditing(null);
+            const remaining = validateDraft(updated);
+            if (remaining.length) toast.error(`Đã lưu, nhưng câu này còn thiếu: ${remaining.join('; ')}.`);
+            else toast.success('Đã lưu câu hỏi và cập nhật các mã đề.');
+          }}
+        />
       )}
       {/* Navigation Tabs */}
       <div className="no-print border-b border-slate-200 bg-white rounded-2xl p-2 shadow-xs">
@@ -629,12 +801,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               {p1.map((q, idx) => (
                                 <div
                                   key={q.id || idx}
-                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
+                                  id={`q-${q.id}`}
+                                  className={questionBoxClass(q)}
                                 >
                                   <div className="font-bold flex items-start justify-between">
                                     <div>
                                       Câu {idx + 1} ({q.score || 0.25} điểm): <MathRenderer text={q.question} />
                                     </div>
+                                    {renderEditControls(q, idx)}
                                   </div>
 
                                   {q.passage && (
@@ -678,12 +852,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               {p2.map((q, idx) => (
                                 <div
                                   key={q.id || idx}
-                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
+                                  id={`q-${q.id}`}
+                                  className={questionBoxClass(q)}
                                 >
                                   <div className="font-bold flex items-start justify-between">
                                     <div>
                                       Câu {idx + 1} ({q.score || 1.0} điểm): <MathRenderer text={q.question} />
                                     </div>
+                                    {renderEditControls(q, idx)}
                                   </div>
 
                                   {q.passage && (
@@ -724,12 +900,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               {p3.map((q, idx) => (
                                 <div
                                   key={q.id || idx}
-                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
+                                  id={`q-${q.id}`}
+                                  className={questionBoxClass(q)}
                                 >
                                   <div className="font-bold flex items-start justify-between">
                                     <div>
                                       Câu {idx + 1} ({q.score || 0.5} điểm): <MathRenderer text={q.question} />
                                     </div>
+                                    {renderEditControls(q, idx)}
                                   </div>
                                 </div>
                               ))}
@@ -753,12 +931,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               {p4.map((q, idx) => (
                                 <div
                                   key={q.id || idx}
-                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
+                                  id={`q-${q.id}`}
+                                  className={questionBoxClass(q)}
                                 >
                                   <div className="font-bold flex items-start justify-between">
                                     <div className="whitespace-pre-line">
                                       Câu {idx + 1} ({q.score || 1.0} điểm): <MathRenderer text={q.question} />
                                     </div>
+                                    {renderEditControls(q, idx)}
                                   </div>
                                 </div>
                               ))}
@@ -772,12 +952,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                             {others.map((q, idx) => (
                               <div
                                 key={q.id || idx}
-                                className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
+                                id={`q-${q.id}`}
+                                  className={questionBoxClass(q)}
                               >
                                 <div className="font-bold flex items-start justify-between">
                                   <div>
                                     Câu {idx + 1} ({q.score || 0.25} điểm): <MathRenderer text={q.question} />
                                   </div>
+                                  {renderEditControls(q, idx)}
                                 </div>
                               </div>
                             ))}
