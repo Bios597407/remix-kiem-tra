@@ -21,6 +21,7 @@ import {
   NangLucItem,
   CauItem,
   GradeTabState,
+  ShuffleOptions,
 } from './types/exam';
 
 import { generateExamQuestions } from './services/aiGenerator';
@@ -40,6 +41,25 @@ import {
 import { generateShuffledCodes } from './utils/examShuffler';
 
 const STORAGE_KEY_API_KEY = 'exam_ai_gemini_key_v2';
+
+/** Cấu hình trộn tự động khi tạo đề / nạp đề mẫu. */
+const AUTO_SHUFFLE_OPTIONS: Partial<ShuffleOptions> = { variantCount: 4, namingPreset: '101' };
+
+/**
+ * Sau khi giáo viên sửa tay một câu ở đề gốc: trộn lại các mã đề từ đề gốc mới với đúng cấu hình
+ * trộn đã dùng. Bộ trộn tất định theo vị trí (seed theo thứ tự mã), nên thứ tự câu và hoán vị phương án
+ * của các câu khác giữ nguyên; đáp án ở mọi mã được tính lại từ đề gốc nên luôn trỏ đúng phương án.
+ */
+function reshuffleCodes(tab: GradeTabState, questions: QuestionItem[], grade: string) {
+  const codes = tab.shuffledCodes ?? [];
+  if (!codes.length) return codes;
+  const options: Partial<ShuffleOptions> = tab.shuffleOptions ?? {
+    variantCount: codes.length,
+    namingPreset: 'custom',
+    customCodeList: codes.map((code) => code.code),
+  };
+  return generateShuffledCodes(questions, options, grade);
+}
 
 function getSystemAcademicYear(): string {
   const now = new Date();
@@ -101,7 +121,7 @@ const createDefaultTabState = (grade: string): GradeTabState => {
   const isDefaultDemo = grade === '12';
   const initialQuestions = isDefaultDemo ? SAMPLE_QUESTIONS_CV7991 : [];
   const initialCodes = isDefaultDemo
-    ? generateShuffledCodes(SAMPLE_QUESTIONS_CV7991, { variantCount: 4, namingPreset: '101' }, '12')
+    ? generateShuffledCodes(SAMPLE_QUESTIONS_CV7991, AUTO_SHUFFLE_OPTIONS, '12')
     : [];
 
   return {
@@ -119,6 +139,7 @@ const createDefaultTabState = (grade: string): GradeTabState => {
     examOrigin: isDefaultDemo ? { grade, subject: 'Toán học' } : undefined,
     generatedQuestions: initialQuestions,
     shuffledCodes: initialCodes,
+    shuffleOptions: AUTO_SHUFFLE_OPTIONS,
     activeExamCode: '101',
   };
 };
@@ -534,11 +555,7 @@ export default function App() {
         currentTabState.luat
       );
 
-      const autoCodes = generateShuffledCodes(
-        generated,
-        { variantCount: 4, namingPreset: '101' },
-        activeGrade
-      );
+      const autoCodes = generateShuffledCodes(generated, AUTO_SHUFFLE_OPTIONS, activeGrade);
 
       if (latestTabs.current[activeGrade]?.examRevision !== revision) {
         toast.info('Cấu hình đã thay đổi trong lúc tạo đề. Hãy tạo lại đề theo cấu hình mới.');
@@ -555,6 +572,7 @@ export default function App() {
             examNeedsRegeneration: false,
             generatedQuestions: generated,
             shuffledCodes: autoCodes,
+            shuffleOptions: AUTO_SHUFFLE_OPTIONS,
             activeExamCode: '101',
           },
         };
@@ -588,6 +606,20 @@ export default function App() {
   const releaseMessage = essayError ?? (currentTabState.examNeedsRegeneration
     ? 'Cấu hình đã thay đổi. Hãy tạo lại đề trước khi xuất.'
     : 'Chưa có câu hỏi. Hãy tạo đề trước khi xuất.');
+  // Giáo viên sửa tay một câu: cập nhật đề gốc rồi trộn lại mọi mã đề; không đụng ma trận/đặc tả
+  const handleUpdateQuestion = (updated: QuestionItem) => {
+    const grade = activeGrade;
+    setTabStates((prev) => {
+      const tab = prev[grade];
+      if (!tab || !tab.generatedQuestions.some((q) => q.id === updated.id)) return prev;
+      const generatedQuestions = tab.generatedQuestions.map((q) => (q.id === updated.id ? updated : q));
+      return {
+        ...prev,
+        [grade]: { ...tab, generatedQuestions, shuffledCodes: reshuffleCodes(tab, generatedQuestions, grade) },
+      };
+    });
+  };
+
   const openStandardExporter = () => {
     if (releaseBlocked) {
       toast.error(releaseMessage);
@@ -750,12 +782,15 @@ export default function App() {
                 approveSpec,
               }}
               shuffledCodes={currentTabState.shuffledCodes || []}
-              onUpdateShuffledCodes={(codes) => {
+              onUpdateShuffledCodes={(codes, options) => {
                 updateCurrentTabState((prev) => ({
                   ...prev,
                   shuffledCodes: codes,
+                  shuffleOptions: options ?? prev.shuffleOptions,
                 }));
               }}
+              trueFalseItems={trueFalseItems}
+              onUpdateQuestion={handleUpdateQuestion}
               activeExamCode={currentTabState.activeExamCode || '101'}
               onSelectExamCode={(code) => {
                 updateCurrentTabState((prev) => ({

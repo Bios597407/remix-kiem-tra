@@ -9,6 +9,7 @@ import {
   CauItem,
   LuatConfig,
 } from '../types/exam';
+import { sanitizeInlineHtml } from './safeHtml';
 import { getUnifiedMatrixSpecData, UnifiedTableData, MatrixCellData } from './cv7991Engine';
 import { answerOrMissing, trueFalseMark } from './answerIntegrity';
 import { latexTextToUnicode } from './latexToUnicode';
@@ -63,7 +64,8 @@ const WORD_HEADER_STYLE = `
  */
 export function formatLatexToWordUnicode(text: string): string {
   if (!text) return '';
-  return latexTextToUnicode(text).replace(/\n/g, '<br>');
+  // File .doc dạng HTML: chỉ giữ thẻ định dạng an toàn, escape phần còn lại
+  return sanitizeInlineHtml(latexTextToUnicode(text)).replace(/\n/g, '<br>');
 }
 
 /**

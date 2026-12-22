@@ -11,6 +11,8 @@ export interface AnswerIntegrityIssue {
   message: string;
 }
 
+export const MISSING_RUBRIC_MESSAGE = 'chưa có hướng dẫn chấm (barem)';
+
 const PART_LABEL: Record<string, string> = { part1: 'I', part2: 'II', part3: 'III', part4: 'IV' };
 const MCQ_LETTERS = ['A', 'B', 'C', 'D'];
 
@@ -79,6 +81,17 @@ export function checkAnswerIntegrity(
     } else if (part === 'part3') {
       const answer = q.correctAnswer === undefined || q.correctAnswer === null ? '' : String(q.correctAnswer).trim();
       if (!answer) push('thiếu đáp án');
+    } else if (part === 'part4') {
+      const rubric = Array.isArray(q.rubric) ? q.rubric : [];
+      if (!rubric.length) push(MISSING_RUBRIC_MESSAGE);
+      else if (rubric.some((step) => typeof step?.point !== 'number' || !Number.isFinite(step.point) || step.point < 0)) {
+        push('có điểm barem âm hoặc không hợp lệ');
+      } else {
+        const total = rubric.reduce((sum, step) => sum + Math.round(step.point * 100), 0);
+        if (total !== Math.round((q.score || 0) * 100)) {
+          push(`tổng barem ${(total / 100).toLocaleString('vi-VN')} khác điểm câu ${(q.score || 0).toLocaleString('vi-VN')}`);
+        }
+      }
     }
   }
   return issues;
