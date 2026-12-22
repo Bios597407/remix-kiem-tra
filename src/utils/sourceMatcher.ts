@@ -129,7 +129,8 @@ interface PreparedCorpus {
 }
 
 const corpusCache = new Map<string, PreparedCorpus>();
-const resultCache = new Map<string, boolean>();
+// Kết quả dò theo từng tài liệu (khóa là chính đối tượng tài liệu đã chuẩn hóa, không thể nhầm giữa hai tệp)
+const resultCache = new WeakMap<PreparedCorpus, Map<string, boolean>>();
 
 function prepare(content: string): PreparedCorpus {
   const cached = corpusCache.get(content);
@@ -192,10 +193,15 @@ const editableCache = new WeakMap<PreparedCorpus, Uint8Array>();
 function quoteFoundInOne(quote: string, content: string): boolean {
   const qTokens = strictTokens(quote);
   if (!qTokens.length) return false;
-  const key = `${content.length}:${content.slice(0, 64)}|${qTokens.join(' ')}`;
-  const cached = resultCache.get(key);
-  if (cached !== undefined) return cached;
+  const key = qTokens.join(' ');
   const corpus = prepare(content);
+  let perCorpus = resultCache.get(corpus);
+  if (!perCorpus) {
+    perCorpus = new Map<string, boolean>();
+    resultCache.set(corpus, perCorpus);
+  }
+  const cached = perCorpus.get(key);
+  if (cached !== undefined) return cached;
   let found = corpus.joined.includes(` ${qTokens.join(' ')} `);
   if (!found) {
     // Từ không phải từ chức năng mà không có trong tài liệu → chắc chắn không khớp
@@ -213,8 +219,8 @@ function quoteFoundInOne(quote: string, content: string): boolean {
       found = bestWindowDistance(ids, qTokens.map(isEditable), corpus.ids, editable) <= QUOTE_MAX_FUNCTION_EDITS;
     }
   }
-  if (resultCache.size > 2000) resultCache.clear();
-  resultCache.set(key, found);
+  if (perCorpus.size > 2000) perCorpus.clear();
+  perCorpus.set(key, found);
   return found;
 }
 
