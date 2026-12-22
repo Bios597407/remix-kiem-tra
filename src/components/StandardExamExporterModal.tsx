@@ -3,6 +3,7 @@ import { FileText, Download, Printer, X, FileCheck, Sliders, ChevronDown, Chevro
 import { QuestionItem, ExamConfig, ShuffledExamCode } from '../types/exam';
 import { downloadStandardFormDocx } from '../utils/docxExporter';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
+import { buildExamTemplateModel } from '../utils/examTemplate';
 import { answerOrMissing, trueFalseMark } from '../utils/answerIntegrity';
 import MathRenderer from '../utils/mathRenderer';
 import { useToast } from './Toast';
@@ -77,8 +78,6 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
   };
 
   const rawSubject = (config.customSubject || config.subject || 'Khoa học tự nhiên').trim();
-  const subjectUpper = rawSubject.toUpperCase();
-  const gradeStr = `LỚP ${config.grade || '9'}`;
 
   // Separate question parts
   const p1Questions = activeQuestions.filter((q) => q.part === 'part1' || q.type === 'mcq_single');
@@ -102,12 +101,8 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
       const parsed = parseInt(manualPageInput, 10);
       if (!isNaN(parsed) && parsed > 0) return parsed;
     }
-    const load = 0.25 + 
-      (p1Questions.length * 0.08) + 
-      (p2Questions.length * 0.28) + 
-      (p3Questions.length * 0.12) + 
-      (p4Questions.length * 0.25);
-    return Math.max(1, Math.ceil(load));
+    // Cùng cách ước lượng với file Word theo form chuẩn (examTemplate.ts)
+    return buildExamTemplateModel({ ...config, pageSize, manualPageCount: undefined }, activeQuestions, { examCode }).part1Pages;
   };
 
   const displayPageCount = calcPart1Pages();
@@ -432,8 +427,8 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                     <td className="w-1/2 align-top text-center pl-2">
                       <div className="font-bold text-[11pt] uppercase">{examTitle}</div>
                       <div className="font-bold text-[11pt] uppercase">NĂM HỌC {academicYear}</div>
-                      <div className="font-bold text-[11pt] uppercase pt-0.5">
-                        Môn: {subjectUpper} - {gradeStr}
+                      <div className="font-bold text-[11pt] pt-0.5">
+                        Môn {rawSubject} {config.grade}
                       </div>
                       <div className="italic text-[9.5pt] pt-0.5 font-normal">
                         Thời gian làm bài: {duration} phút (Không kể phát đề)

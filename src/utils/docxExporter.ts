@@ -18,6 +18,8 @@ import { answerOrMissing, assertAnswerIntegrity, trueFalseMark } from './answerI
 import { latexTextToUnicode } from './latexToUnicode';
 import { materialDocxBlocks, sourceListDocxBlocks } from './materialDocx';
 import { assertExamRelease, ReleaseContext } from './releaseGate';
+import { buildExamTemplateDocx } from './examTemplateDocx';
+import { stripXmlInvalid } from './examTemplate';
 
 /**
  * Clean LaTeX / Markdown math into clean readable Unicode text for Word
@@ -26,7 +28,8 @@ export function formatLatexToUnicode(text: string): string {
   if (!text) return '';
 
   // Công thức ($...$, $$...$$, \(...\), \[...\]) và lệnh LaTeX → Unicode, đọc theo lệnh nguyên vẹn
-  let cleaned = latexTextToUnicode(text);
+  // (bỏ ký tự không hợp lệ XML trước để file .docx luôn mở được)
+  let cleaned = latexTextToUnicode(stripXmlInvalid(text));
 
   // Strip markdown bold / italic markers
   cleaned = cleaned.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1');
@@ -2662,7 +2665,8 @@ export async function downloadStandardFormDocx(
 ): Promise<void> {
   assertExamRelease(release, questions);
   assertAnswerIntegrity(questions);
-  const doc = buildStandardFormDocx(config, questions, options);
+  // Dựng theo form chuẩn (PHẦN 1 đề + PHẦN 2 đáp án; examOnly = chỉ PHẦN 1) — xem examTemplateDocx.ts
+  const doc = buildExamTemplateDocx(config, questions, options);
   const blob = await Packer.toBlob(doc);
 
   const rawSubject = (config.customSubject || config.subject || 'MonHoc').trim();

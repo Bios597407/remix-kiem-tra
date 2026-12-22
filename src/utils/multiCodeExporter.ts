@@ -22,11 +22,9 @@ import {
   ShuffledExamCode,
   MasterComparisonMatrix,
 } from '../types/exam';
-import {
-  buildStandardFormDocx,
-  formatLatexToUnicode,
-} from './docxExporter';
+import { formatLatexToUnicode } from './docxExporter';
 import { generateMasterComparisonMatrix } from './examShuffler';
+import { buildExamTemplateDocx } from './examTemplateDocx';
 
 const FONT_FAMILY = 'Times New Roman';
 const THIN_BORDER = { style: BorderStyle.SINGLE, size: 4, color: '808080' };
@@ -320,7 +318,7 @@ export async function downloadAllExamCodesZip(
 
   // 1. Generate .docx for each exam code
   for (const variant of shuffledCodes) {
-    const doc = buildStandardFormDocx(config, variant.questions, {
+    const doc = buildExamTemplateDocx(config, variant.questions, {
       mode: options.mode,
       examCode: variant.code,
     });
@@ -349,7 +347,7 @@ Thời gian làm bài: ${config.durationMinutes} phút
 DANH SÁCH MÃ ĐỀ: ${shuffledCodes.map((c) => c.code).join(', ')}
 
 HƯỚNG DẪN THẦY / CÔ:
-1. Mỗi file .docx trong gói này đã được định dạng chuẩn 100% mẫu quy định của Bộ GD&ĐT (Khổ A4, Times New Roman 12pt, 2 khối tiêu đề nằm ngang cân đối, bảng đáp án và hướng dẫn chấm step-by-step).
+1. Mỗi file .docx trong gói này trình bày theo form chuẩn của đề kiểm tra (khổ ${config.pageSize === 'Letter' ? 'Letter' : 'A4'}, Times New Roman 11pt, lề trên/dưới 1,91 cm, trái/phải 2,03 cm): PHẦN 1 ĐỀ KIỂM TRA và PHẦN 2 ĐÁP ÁN - HƯỚNG DẪN CHẤM (bảng đáp án theo đúng mã đề, quy tắc tính điểm Đúng/Sai, barem tự luận).
 2. File "Bang_Ma_Tran_Dap_An_Doi_Chieu..." cung cấp bảng so sánh đối chiếu đáp án song song giữa các mã đề để chấm bài trắc nghiệm thủ công nhanh chóng và chính xác tuyệt đối.
 ========================================================================`;
   zip.file('Thong_Tin_Bo_De.txt', summaryContent);
