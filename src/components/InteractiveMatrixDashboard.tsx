@@ -129,6 +129,7 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
             cauList={cauList}
             luat={luat}
             activeCompetencies={activeCompetencies}
+            config={config}
           />
         )}
 
