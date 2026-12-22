@@ -2,6 +2,8 @@ import React, { useState } from 'react';
 import { X, Copy, Check, ExternalLink, Sparkles, FileSpreadsheet, Share2 } from 'lucide-react';
 import { QuestionItem, ExamConfig } from '../types/exam';
 import { exportToAzotaFormat, exportToK12OnlineTSV, exportToGoogleFormsFormat } from '../utils/azotaExporter';
+import { useReleaseGate } from './ReleaseGate';
+import { textOnlyExportError } from '../utils/releaseGate';
 
 interface AzotaExportModalProps {
   isOpen: boolean;
@@ -16,10 +18,23 @@ export const AzotaExportModal: React.FC<AzotaExportModalProps> = ({
   questions,
   config,
 }) => {
-  if (!isOpen) return null;
-
   const [activeTab, setActiveTab] = useState<'azota' | 'k12' | 'google'>('azota');
   const [copied, setCopied] = useState(false);
+  const gate = useReleaseGate();
+  if (!isOpen) return null;
+  // Tự chặn (phòng khi nơi gọi quên): đề chưa đạt luật hoặc có học liệu hình/bảng/đồ thị mà định dạng chữ không chở được
+  const blocked = gate.error() || textOnlyExportError(questions);
+  if (blocked) {
+    return (
+      <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4" role="alertdialog">
+        <div className="max-w-lg rounded-2xl bg-white p-6 shadow-2xl border border-rose-200 space-y-3">
+          <p className="font-bold text-rose-800">Không xuất Azota / K12 / Google Forms được</p>
+          <p className="text-sm text-slate-700">{blocked}</p>
+          <button type="button" onClick={onClose} className="rounded-lg bg-slate-800 px-4 py-2 text-xs font-bold text-white cursor-pointer">Đóng</button>
+        </div>
+      </div>
+    );
+  }
 
   const azotaContent = exportToAzotaFormat(questions, config);
   const k12Content = exportToK12OnlineTSV(questions);

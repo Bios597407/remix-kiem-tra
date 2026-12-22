@@ -2,6 +2,7 @@ import React, { useMemo, useState } from 'react';
 import { X, Check, AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import { QuestionItem, SubStatement, RubricStep } from '../types/exam';
 import MathToolbar from './MathToolbar';
+import PrincipleFieldsEditor from './PrincipleFieldsEditor';
 
 const LETTERS = ['A', 'B', 'C', 'D'] as const;
 const SUB_LABELS: SubStatement['label'][] = ['a', 'b', 'c', 'd'];
@@ -471,6 +472,8 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
             </div>
           )}
 
+          <PrincipleFieldsEditor draft={draft} set={set} />
+
           {/* Lời giải */}
           <div>
             <label htmlFor="edit-q-explanation" className="block text-xs font-semibold text-slate-700 mb-1">
@@ -499,7 +502,7 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
             </div>
           ) : (
             <p className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
-              Câu này đã đủ đáp án hợp lệ.
+              Câu này đã đủ đáp án hợp lệ và đạt 6 nguyên tắc ở mức câu.
             </p>
           )}
 

@@ -1,5 +1,6 @@
 import JSZip from 'jszip';
 import { answerIntegrityError } from './answerIntegrity';
+import { assertExamRelease, ReleaseContext } from './releaseGate';
 import {
   Document,
   Paragraph,
@@ -302,8 +303,12 @@ export async function downloadComparisonMatrixDocx(
 export async function downloadAllExamCodesZip(
   config: ExamConfig,
   shuffledCodes: ShuffledExamCode[],
-  options: { mode: 'full' | 'examOnly' } = { mode: 'full' }
+  options: { mode: 'full' | 'examOnly' },
+  /** Cổng phát hành: tính lại toàn bộ luật (đáp án, đặc tả, 6 nguyên tắc) tại lúc xuất. */
+  release: ReleaseContext
 ): Promise<void> {
+  assertExamRelease(release);
+  for (const variant of shuffledCodes) assertExamRelease(release, variant.questions);
   for (const variant of shuffledCodes) {
     const error = answerIntegrityError(variant.questions);
     if (error) throw new Error(`Mã ${variant.code}: ${error}`);

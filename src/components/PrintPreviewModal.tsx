@@ -23,6 +23,8 @@ import MathRenderer from '../utils/mathRenderer';
 import { downloadStandardFormDocx } from '../utils/docxExporter';
 import { trueFalseMark } from '../utils/answerIntegrity';
 import { useToast } from './Toast';
+import { useReleaseGate } from './ReleaseGate';
+import { QuestionMaterialView } from './QuestionMaterialView';
 import OfficialExamHeader from './OfficialExamHeader';
 import OfficialMatrixTable from './OfficialMatrixTable';
 import OfficialSpecificationTable from './OfficialSpecificationTable';
@@ -72,6 +74,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   releaseMessage,
 }) => {
   const toast = useToast();
+  const gate = useReleaseGate();
   const [activeDocType, setActiveDocType] = useState<PrintDocType>(docType);
 
   if (!isOpen) return null;
@@ -79,6 +82,12 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   const activeLuat = luat || config.luat || DEFAULT_LUAT;
 
   const handlePrint = () => {
+    // Cổng phát hành tính lại tại lúc in: chỉ ma trận/đặc tả được in khi đề chưa đạt luật
+    const blocked = activeDocType === 'matrix' || activeDocType === 'spec' ? undefined : gate.error();
+    if (blocked) {
+      toast.error(blocked);
+      return;
+    }
     window.print();
   };
 
@@ -158,8 +167,15 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
           <button
             type="button"
             disabled={!!releaseMessage}
-            onClick={() => downloadStandardFormDocx(config, questions, { mode: 'full', examCode })
-              .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)))}
+            onClick={() => {
+              const blocked = gate.error();
+              if (blocked) {
+                toast.error(blocked);
+                return;
+              }
+              downloadStandardFormDocx(config, questions, { mode: 'full', examCode }, gate.ctx!)
+              .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
+            }}
             className="px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white rounded-lg transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
             title="Tải ngay file Word (.docx) theo đúng Form Trình Bày Chuẩn 100%"
           >
@@ -199,6 +215,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                               <p className="font-bold">
                                 Câu {idx + 1} ({q.score || 0.25} điểm): <MathRenderer text={q.question} />
                               </p>
+                              <QuestionMaterialView material={q.material} />
                               {q.passage && (
                                 <div className="p-2 bg-amber-50 rounded border-l-2 border-amber-400 text-xs italic">
                                   <MathRenderer text={q.passage} />
@@ -235,6 +252,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                               <p className="font-bold">
                                 Câu {idx + 1} ({q.score || 1.0} điểm): <MathRenderer text={q.question} />
                               </p>
+                              <QuestionMaterialView material={q.material} />
                               {q.subItems && q.subItems.length > 0 && (
                                 <div className="pl-4 space-y-1 text-xs">
                                   {q.subItems.map((sub, sIdx) => (
@@ -266,6 +284,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                               <p className="font-bold">
                                 Câu {idx + 1} ({q.score || 0.5} điểm): <MathRenderer text={q.question} />
                               </p>
+                              <QuestionMaterialView material={q.material} />
                             </div>
                           ))}
                         </div>
@@ -287,6 +306,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                               <p className="font-bold">
                                 Câu {idx + 1} ({q.score || 1.0} điểm): <MathRenderer text={q.question} />
                               </p>
+                              <QuestionMaterialView material={q.material} />
                             </div>
                           ))}
                         </div>

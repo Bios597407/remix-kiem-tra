@@ -19,6 +19,7 @@ import {
 import { generateMasterComparisonMatrix } from '../utils/examShuffler';
 import { downloadComparisonMatrixDocx } from '../utils/multiCodeExporter';
 import { useToast } from './Toast';
+import { useReleaseGate } from './ReleaseGate';
 import MathRenderer from '../utils/mathRenderer';
 
 interface MasterComparisonMatrixViewProps {
@@ -33,6 +34,12 @@ export const MasterComparisonMatrixView: React.FC<MasterComparisonMatrixViewProp
   onSelectCode,
 }) => {
   const toast = useToast();
+  const gate = useReleaseGate();
+  const blockedNow = () => {
+    const error = gate.error();
+    if (error) toast.error(error);
+    return !!error;
+  };
   const [copied, setCopied] = useState<boolean>(false);
   const [partFilter, setPartFilter] = useState<'all' | 'part1' | 'part2' | 'part3' | 'part4'>('all');
   const [isExporting, setIsExporting] = useState<boolean>(false);
@@ -47,6 +54,7 @@ export const MasterComparisonMatrixView: React.FC<MasterComparisonMatrixViewProp
   }, [matrix.rows, partFilter]);
 
   const handleExportDocx = async () => {
+    if (blockedNow()) return;
     try {
       setIsExporting(true);
       toast.info('⏳ Đang tạo file Word (.docx) Bảng Ma Trận Đối Chiếu...');
@@ -82,6 +90,7 @@ export const MasterComparisonMatrixView: React.FC<MasterComparisonMatrixViewProp
   };
 
   const handlePrint = () => {
+    if (blockedNow()) return;
     window.print();
   };
 

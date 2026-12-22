@@ -35,9 +35,13 @@ import {
   WorkspaceTab,
 } from './utils/workspaceStorage';
 
-import { generateExamQuestions } from './services/aiGenerator';
-import { essayReleaseError } from './utils/essayAssessment';
-import { answerIntegrityError, expectedTrueFalseItems } from './utils/answerIntegrity';
+import { generateExamQuestions, translateErrorToVietnamese } from './services/aiGenerator';
+import { reviewQuestionLevels } from './services/levelReviewer';
+import { expectedTrueFalseItems } from './utils/answerIntegrity';
+import { examReleaseError, ReleaseContext } from './utils/releaseGate';
+import { sourceGateError } from './utils/sourceMatcher';
+import { questionContentHash } from './utils/examPrinciples';
+import { ReleaseGateContext } from './components/ReleaseGate';
 import { generateCauAllocation } from './utils/cv7991Engine';
 import { buildManualAssessmentPlan } from './utils/manualAssessmentPlan';
 import { runCv7991Audit } from './utils/cv7991Audit';
@@ -203,8 +207,13 @@ export default function App() {
   const [activeTabs, setActiveTabs] = useState<string[]>(restored?.activeTabs ?? ['12']);
 
   // Grade Tab States Map
-  const [tabStates, setTabStates] = useState<Record<string, GradeTabState>>(() => restored?.tabStates ?? {
-    '12': createDefaultTabState('12'),
+  const [tabStates, setTabStates] = useState<Record<string, GradeTabState>>(() => {
+    if (!restored?.tabStates) return { '12': createDefaultTabState('12') };
+    // Lượt phản biện đang chạy khi tải lại trang → coi là lỗi (không bao giờ coi là đạt)
+    return Object.fromEntries(Object.entries(restored.tabStates).map(([g, t]) => [g,
+      t.principleReview?.status === 'running'
+        ? { ...t, principleReview: { status: 'failed' as const, error: 'lượt phản biện bị gián đoạn khi tải lại trang' } }
+        : t]));
   });
   // Khi khôi phục, giữ nguyên bảng vị trí câu đã lưu (không phân bổ lại ở lần chạy đầu)
   const skipInitialAllocation = useRef(!!restored);
@@ -538,6 +547,8 @@ export default function App() {
     return saved.some((h) => h.id === item.id);
   };
 
+  const stripReview = (q: QuestionItem): QuestionItem => ({ ...q, levelReview: undefined, levelConfirmed: undefined });
+
   const handleRestoreHistory = (item: ExamHistoryItem) => {
     const saved = item.tabState;
     if (!saved) {
@@ -553,6 +564,10 @@ export default function App() {
         ...prev,
         [grade]: {
           ...saved,
+          // Bản lưu/tệp sao lưu có thể đã bị sửa tay: không tin kết quả phản biện/xác nhận mức cũ → phải chạy lại kiểm mức
+          generatedQuestions: saved.generatedQuestions.map(stripReview),
+          shuffledCodes: saved.shuffledCodes?.map((c) => ({ ...c, questions: c.questions.map(stripReview) })),
+          principleReview: undefined,
           uploadedDocs: current?.uploadedDocs ?? [],
           examRevision: revision,
           approvedMatrixRevision: saved.approvedMatrixRevision === saved.examRevision ? revision : undefined,
@@ -566,7 +581,7 @@ export default function App() {
     setActiveTabs((tabs) => (levelChanged ? [grade] : tabs.includes(grade) ? tabs : [...tabs, grade]));
     setActiveGrade(grade);
     setWorkspaceTab('exam');
-    toast.success(`Đã mở lại đề "${item.examTitle}" (${item.dateStr}).`);
+    toast.success(`Đã mở lại đề "${item.examTitle}" (${item.dateStr}). Đề được kiểm lại 6 nguyên tắc: cần tài liệu SGK đã tải và chạy lại kiểm mức trước khi xuất.`);
   };
 
   // Clear all files & old exams (1 Click Reset)
@@ -668,6 +683,13 @@ export default function App() {
       return;
     }
 
+    // Luật cứng nguyên tắc 1: bắt buộc có tài liệu SGK có chữ đọc được (không gọi AI nếu thiếu)
+    const docGate = sourceGateError(config.uploadedDocs);
+    if (docGate) {
+      toast.error(docGate);
+      return;
+    }
+
     const revision = currentTabState.examRevision;
     setIsGenerating(true);
     setProgressStep(1);
@@ -703,12 +725,14 @@ export default function App() {
             examOrigin: { grade: config.grade, subject: config.subject },
             examNeedsRegeneration: false,
             generatedQuestions: generated,
+            principleReview: { status: 'running' },
             shuffledCodes: autoCodes,
             shuffleOptions: AUTO_SHUFFLE_OPTIONS,
             activeExamCode: '101',
           },
         };
       });
+      void runLevelReview(activeGrade, generated);
 
       const baseTab = latestTabs.current[activeGrade];
       if (baseTab) {
@@ -734,22 +758,75 @@ export default function App() {
     }
   };
 
+  /**
+   * Lượt phản biện độc lập mức nhận thức (nguyên tắc 6): gọi Gemini riêng, chấm mù (không thấy mức ma trận).
+   * Kết quả chỉ gắn vào câu còn nguyên nội dung lúc gửi; lỗi mạng → trạng thái "failed" (vẫn khóa xuất).
+   */
+  const runLevelReview = async (grade: string, questionsArg?: QuestionItem[]) => {
+    const tab = latestTabs.current[grade];
+    const questions = questionsArg ?? tab?.generatedQuestions ?? [];
+    if (!tab || !questions.length) return;
+    const setReview = (patch: Partial<GradeTabState>) => setTabStates((prev) => {
+      const t = prev[grade];
+      return t ? { ...prev, [grade]: { ...t, ...patch } } : prev;
+    });
+    setReview({ principleReview: { status: 'running' } });
+    try {
+      const reviewed = await reviewQuestionLevels(questions, { subject: tab.subject, grade }, apiKey);
+      const byId = new Map(reviewed.map((q) => [q.id, q.levelReview]));
+      setTabStates((prev) => {
+        const t = prev[grade];
+        if (!t) return prev;
+        const generatedQuestions = t.generatedQuestions.map((q) => {
+          const r = byId.get(q.id);
+          return r && r.hash === questionContentHash(q) ? { ...q, levelReview: r } : q;
+        });
+        return {
+          ...prev,
+          [grade]: {
+            ...t,
+            generatedQuestions,
+            shuffledCodes: reshuffleCodes(t, generatedQuestions, grade),
+            principleReview: { status: 'done', at: Date.now() },
+          },
+        };
+      });
+      toast.info('Đã chạy phản biện độc lập mức nhận thức. Xem bảng "Kiểm định 6 nguyên tắc".');
+    } catch (err) {
+      const message = translateErrorToVietnamese(err instanceof Error ? err.message : String(err));
+      setReview({ principleReview: { status: 'failed', error: message, at: Date.now() } });
+      toast.error(`Phản biện mức nhận thức lỗi: ${message}. Đề vẫn bị khóa xuất; bấm "Chạy lại kiểm mức".`);
+    }
+  };
+
   const trueFalseItems = expectedTrueFalseItems(currentTabState.cauList, currentTabState.luat?.dsSubItems);
-  const essayError = currentTabState.generatedQuestions.length
-    ? essayReleaseError(currentTabState.generatedQuestions, currentTabState.cauList)
-      || currentTabState.shuffledCodes?.map((code) => essayReleaseError(code.questions, currentTabState.cauList)).find(Boolean)
-      || answerIntegrityError(currentTabState.generatedQuestions, trueFalseItems)
-      || currentTabState.shuffledCodes?.map((code) => {
-        const error = answerIntegrityError(code.questions, trueFalseItems);
-        return error && `Mã ${code.code}: ${error}`;
-      }).find(Boolean)
-    : undefined;
-  const releaseBlocked = !!essayError || currentTabState.generatedQuestions.length === 0
-    || currentTabState.examOrigin?.grade !== config.grade
-    || currentTabState.examOrigin?.subject !== config.subject;
-  const releaseMessage = essayError ?? (currentTabState.examNeedsRegeneration
-    ? 'Cấu hình đã thay đổi. Hãy tạo lại đề trước khi xuất.'
-    : 'Chưa có câu hỏi. Hãy tạo đề trước khi xuất.');
+  const stateBlockedReason = currentTabState.generatedQuestions.length === 0
+    ? (currentTabState.examNeedsRegeneration
+      ? 'Cấu hình đã thay đổi. Hãy tạo lại đề trước khi xuất.'
+      : 'Chưa có câu hỏi. Hãy tạo đề trước khi xuất.')
+    : currentTabState.examOrigin?.grade !== config.grade || currentTabState.examOrigin?.subject !== config.subject
+      ? 'Đề đang mở không thuộc khối/môn của cấu hình hiện tại. Hãy tạo lại đề trước khi xuất.'
+      : undefined;
+  /** Dữ liệu cổng phát hành DUY NHẤT (mọi nút xuất/in tính lại lỗi từ đây tại lúc bấm). */
+  const releaseCtx: ReleaseContext = {
+    baseQuestions: currentTabState.generatedQuestions,
+    codes: currentTabState.shuffledCodes ?? [],
+    cauList: currentTabState.cauList,
+    subject: config.subject,
+    docs: config.uploadedDocs,
+    review: currentTabState.principleReview,
+    trueFalseItems,
+    blockedReason: stateBlockedReason,
+  };
+  const releaseError = examReleaseError(releaseCtx);
+  const releaseBlocked = !!releaseError;
+  const releaseMessage = releaseError ?? '';
+  const handleConfirmLevel = (questionId: string) => {
+    const q = currentTabState.generatedQuestions.find((x) => x.id === questionId);
+    if (!q) return;
+    handleUpdateQuestion({ ...q, levelConfirmed: { hash: questionContentHash(q), at: Date.now() } });
+    toast.success('Đã ghi nhận xác nhận mức nhận thức cho câu này (mất hiệu lực nếu câu bị sửa).');
+  };
   // Giáo viên sửa tay một câu: cập nhật đề gốc rồi trộn lại mọi mã đề; không đụng ma trận/đặc tả
   const handleUpdateQuestion = (updated: QuestionItem) => {
     const grade = activeGrade;
@@ -774,6 +851,7 @@ export default function App() {
 
   return (
     <ErrorBoundary>
+      <ReleaseGateContext.Provider value={releaseCtx}>
       <div className="min-h-screen bg-slate-50 text-slate-800 flex flex-col font-sans">
         <Header
           config={config}
@@ -856,6 +934,7 @@ export default function App() {
               onAddTab={handleAddTab}
               onRemoveTab={handleRemoveTab}
               onGenerate={handleGenerateQuestions}
+              generateBlockedReason={sourceGateError(config.uploadedDocs)}
               onBuildMatrixOnly={handleBuildMatrix}
               isGenerating={isGenerating}
               apiKey={apiKey}
@@ -933,6 +1012,14 @@ export default function App() {
               }}
               trueFalseItems={trueFalseItems}
               onUpdateQuestion={handleUpdateQuestion}
+              principleContext={{
+                subject: config.subject,
+                docs: config.uploadedDocs,
+                cauList: currentTabState.cauList,
+                review: currentTabState.principleReview,
+              }}
+              onConfirmLevel={handleConfirmLevel}
+              onRerunReview={currentTabState.generatedQuestions.length ? () => runLevelReview(activeGrade) : undefined}
               activeExamCode={currentTabState.activeExamCode || '101'}
               onSelectExamCode={(code) => {
                 updateCurrentTabState((prev) => ({
@@ -1077,6 +1164,7 @@ export default function App() {
           </button>
         </div>
       </div>
+      </ReleaseGateContext.Provider>
     </ErrorBoundary>
   );
 }

@@ -62,6 +62,8 @@ interface ConfigPanelProps {
   onAddTab: (grade: string) => void;
   onRemoveTab: (grade: string) => void;
   onGenerate: () => void;
+  /** Lí do chặn tạo đề (chưa có tài liệu SGK có chữ). */
+  generateBlockedReason?: string;
   onBuildMatrixOnly: () => void;
   isGenerating: boolean;
   apiKey?: string;
@@ -89,6 +91,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   onAddTab,
   onRemoveTab,
   onGenerate,
+  generateBlockedReason,
   onBuildMatrixOnly,
   isGenerating,
   apiKey,
@@ -585,10 +588,16 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
               <span>🔄 Dựng Ma trận</span>
             </button>
 
+            {generateBlockedReason && (
+              <span role="note" data-testid="generate-blocked" className="max-w-xs text-[11px] font-semibold leading-tight text-rose-700" title={generateBlockedReason}>
+                Cần tải tài liệu SGK có chữ trước khi tạo đề
+              </span>
+            )}
             <button
               type="button"
               onClick={onGenerate}
               disabled={isGenerating}
+              title={generateBlockedReason}
               className="px-4 py-1.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-700 text-white rounded-lg text-xs font-extrabold shadow-md transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               {isGenerating ? (

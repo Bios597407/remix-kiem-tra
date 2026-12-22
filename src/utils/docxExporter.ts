@@ -16,6 +16,8 @@ import {
 import { QuestionItem, ExamConfig, SubStatement } from '../types/exam';
 import { answerOrMissing, assertAnswerIntegrity, trueFalseMark } from './answerIntegrity';
 import { latexTextToUnicode } from './latexToUnicode';
+import { materialDocxBlocks, sourceListDocxBlocks } from './materialDocx';
+import { assertExamRelease, ReleaseContext } from './releaseGate';
 
 /**
  * Clean LaTeX / Markdown math into clean readable Unicode text for Word
@@ -1750,6 +1752,8 @@ export function buildStandardFormDocx(
         })
       );
 
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
+
       // Render 4 options: 2 options per line in borderless 2-column table if short, or 1 per line
       if (q.options && q.options.length >= 4) {
         const rawOpts = q.options.slice(0, 4).map((opt, i) => {
@@ -1907,6 +1911,7 @@ export function buildStandardFormDocx(
         })
       );
 
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
       if (q.subItems && q.subItems.length > 0) {
         q.subItems.forEach((sub) => {
           children.push(
@@ -1981,6 +1986,7 @@ export function buildStandardFormDocx(
           ],
         })
       );
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
     }
   }
 
@@ -2028,6 +2034,7 @@ export function buildStandardFormDocx(
           ],
         })
       );
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
     }
   }
 
@@ -2603,6 +2610,8 @@ export function buildStandardFormDocx(
     }
   }
 
+  if (mode === 'full') children.push(...sourceListDocxBlocks(questions, contentW_dxa));
+
   // Final document assembly
   return new Document({
     styles: {
@@ -2647,8 +2656,11 @@ export function buildStandardFormDocx(
 export async function downloadStandardFormDocx(
   config: ExamConfig,
   questions: QuestionItem[],
-  options: DocxExportOptions = {}
+  options: DocxExportOptions,
+  /** Cổng phát hành: tính lại toàn bộ luật (đáp án, đặc tả, 6 nguyên tắc) tại lúc xuất. */
+  release: ReleaseContext
 ): Promise<void> {
+  assertExamRelease(release, questions);
   assertAnswerIntegrity(questions);
   const doc = buildStandardFormDocx(config, questions, options);
   const blob = await Packer.toBlob(doc);

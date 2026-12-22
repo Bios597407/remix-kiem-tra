@@ -215,46 +215,47 @@ export function getAvailableLevelsForNoiDung(noiDung: NoiDungItem): Record<Cogni
  */
 export function solveTypeLevelDistribution(
   luat: LuatConfig,
-  levelAvailability: { Biet: boolean; Hieu: boolean; VanDung: boolean }
+  levelAvailability: { Biet: boolean; Hieu: boolean; VanDung: boolean },
+  /** Luật P4: mỗi phần có câu phải có ≥ 1 câu/ý mức Vận dụng. */
+  requireVanDungPerPart = true
 ): {
   nlcDist: Record<CognitiveLevel, number>;
   dsDist: Record<CognitiveLevel, number>;
   tlnDist: Record<CognitiveLevel, number>;
   tlDist: Record<CognitiveLevel, number>;
 } | null {
-  // If standard preset and all levels available, use default pedagogical distribution
-  if (luat.presetName === '3-4-3' && levelAvailability.Biet && levelAvailability.Hieu && levelAvailability.VanDung) {
+  // Phân bố sư phạm dựng sẵn cho các mẫu (khi đủ ba mức). Đã chỉnh để thỏa luật P4 (mỗi phần có câu
+  // Vận dụng) mà vẫn đúng 4,0/3,0/3,0 điểm: Phần I đơn giá 0,25 nên số câu Vận dụng phải là bội của 4.
+  // Chỉ dùng khi đơn giá và mục tiêu điểm đúng như mẫu (giáo viên đổi mục tiêu → bộ giải tổng quát)
+  const ref = luat.presetName ? PRESETS[luat.presetName]?.luat : undefined;
+  const all = levelAvailability.Biet && levelAvailability.Hieu && levelAvailability.VanDung && !!ref
+    && (['bietTarget', 'hieuTarget', 'vanDungTarget', 'nlcPrice', 'dsPricePerSub', 'tlnPrice', 'tlPrice', 'dsSubItems'] as const)
+      .every((k) => Number(luat[k]) === Number(ref[k]));
+  if (all && luat.presetName === '3-4-3' && luat.nlcCount === 12 && luat.dsCount === 4 && luat.tlnCount === 0 && luat.tlCount === 3) {
     return {
-      nlcDist: { Biet: 8, Hieu: 4, VanDung: 0 },
-      dsDist: { Biet: 1, Hieu: 2, VanDung: 1 },
+      nlcDist: { Biet: 4, Hieu: 4, VanDung: 4 },
+      dsDist: { Biet: 2, Hieu: 1, VanDung: 1 },
       tlnDist: { Biet: 0, Hieu: 0, VanDung: 0 },
-      tlDist: { Biet: 1, Hieu: 0, VanDung: 2 },
+      tlDist: { Biet: 1, Hieu: 1, VanDung: 1 },
     };
   }
-  if (luat.presetName === '3-2-2-3' && levelAvailability.Biet && levelAvailability.Hieu && levelAvailability.VanDung) {
+  if (all && luat.presetName === '4-3-3' && luat.nlcCount === 16 && luat.dsCount === 3 && luat.tlnCount === 0 && luat.tlCount === 3) {
     return {
-      nlcDist: { Biet: 8, Hieu: 4, VanDung: 0 },
-      dsDist: { Biet: 1, Hieu: 1, VanDung: 0 },
-      tlnDist: { Biet: 0, Hieu: 2, VanDung: 2 },
-      tlDist: { Biet: 1, Hieu: 0, VanDung: 2 },
-    };
-  }
-  if (luat.presetName === '4-3-3' && levelAvailability.Biet && levelAvailability.Hieu && levelAvailability.VanDung) {
-    return {
-      nlcDist: { Biet: 12, Hieu: 4, VanDung: 0 },
+      nlcDist: { Biet: 8, Hieu: 4, VanDung: 4 },
       dsDist: { Biet: 1, Hieu: 1, VanDung: 1 },
       tlnDist: { Biet: 0, Hieu: 0, VanDung: 0 },
-      tlDist: { Biet: 0, Hieu: 1, VanDung: 2 },
+      tlDist: { Biet: 1, Hieu: 1, VanDung: 1 },
     };
   }
-  if (luat.presetName === '5-2-3' && levelAvailability.Biet && levelAvailability.Hieu && levelAvailability.VanDung) {
+  if (all && luat.presetName === '5-2-3' && luat.nlcCount === 20 && luat.dsCount === 2 && luat.tlnCount === 0 && luat.tlCount === 3) {
     return {
-      nlcDist: { Biet: 16, Hieu: 4, VanDung: 0 },
-      dsDist: { Biet: 1, Hieu: 1, VanDung: 0 },
+      nlcDist: { Biet: 12, Hieu: 4, VanDung: 4 },
+      dsDist: { Biet: 1, Hieu: 0, VanDung: 1 },
       tlnDist: { Biet: 0, Hieu: 0, VanDung: 0 },
-      tlDist: { Biet: 0, Hieu: 0, VanDung: 3 },
+      tlDist: { Biet: 1, Hieu: 1, VanDung: 1 },
     };
   }
+  // 3-2-2-3 (và mọi cấu hình khác): để bộ giải tổng quát tìm nghiệm thỏa luật P4
 
   // General Diophantine integer solver for custom or constrained parameters
   const dsSubItems = luat.dsSubItems || 4;
@@ -309,6 +310,10 @@ export function solveTypeLevelDistribution(
               if (nlcH > 0 && !levelAvailability.Hieu) continue;
               if (nlcVD > 0 && !levelAvailability.VanDung) continue;
               if (nlcB + nlcH + nlcVD !== luat.nlcCount) continue;
+              if (requireVanDungPerPart && (
+                (luat.nlcCount > 0 && nlcVD === 0) || (luat.dsCount > 0 && dsVD === 0)
+                || (luat.tlnCount > 0 && tlnVD === 0) || (luat.tlCount > 0 && tlVD === 0)
+              )) continue;
 
               const scoreB = nlcB * luat.nlcPrice + dsB * dsPricePerBig + tlnB * luat.tlnPrice + tlB * luat.tlPrice;
               const scoreH = nlcH * luat.nlcPrice + dsH * dsPricePerBig + tlnH * luat.tlnPrice + tlH * luat.tlPrice;
@@ -326,6 +331,13 @@ export function solveTypeLevelDistribution(
               penalty += nlcVD * 10;
               penalty += tlB * 5;
               penalty += tlnB * 5;
+              // Ưu tiên mỗi phần có đủ mức Hiểu (học sinh khá thể hiện khả năng hiểu ở mọi phần)
+              if (levelAvailability.Hieu) {
+                if (luat.nlcCount > 0 && nlcH === 0) penalty += 3;
+                if (luat.dsCount > 0 && dsH === 0) penalty += 3;
+                if (luat.tlnCount > 0 && tlnH === 0) penalty += 3;
+                if (luat.tlCount > 0 && tlH === 0) penalty += 3;
+              }
 
               if (!bestSolution || penalty < bestSolution.penalty) {
                 bestSolution = {
@@ -401,7 +413,10 @@ export function generateCauAllocation(
   };
 
   // Solve integer partition (dang × muc) satisfying luat and targets
-  let solvedDist = solveTypeLevelDistribution(luat, levelAvailability);
+  // Thử trước nghiệm thỏa luật P4 (mỗi phần có câu Vận dụng); không có thì lấy nghiệm thường —
+  // ma trận vẫn hiện nhưng kiểm định K16 (ERROR) chặn duyệt và nêu cách chỉnh.
+  let solvedDist = solveTypeLevelDistribution(luat, levelAvailability, true)
+    ?? solveTypeLevelDistribution(luat, levelAvailability, false);
 
   if (!solvedDist) {
     // If strict partition fails, build standard 3-4-3 or default distribution

@@ -6,6 +6,8 @@ import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
 import { answerOrMissing, trueFalseMark } from '../utils/answerIntegrity';
 import MathRenderer from '../utils/mathRenderer';
 import { useToast } from './Toast';
+import { useReleaseGate } from './ReleaseGate';
+import { QuestionMaterialView } from './QuestionMaterialView';
 
 interface StandardExamExporterModalProps {
   isOpen: boolean;
@@ -58,6 +60,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
   );
 
   const toast = useToast();
+  const gate = useReleaseGate();
   const effectiveCodes = shuffledCodes;
   const activeQuestions = effectiveCodes.find((code) => code.code === examCode)?.questions || questions;
 
@@ -132,24 +135,34 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
     manualPageCount: manualPageInput.trim() !== '' ? parseInt(manualPageInput, 10) : undefined,
   });
 
+  /** Cổng phát hành tính lại tại lúc bấm (không tin trạng thái lúc mở hộp thoại). */
+  const blockedNow = () => {
+    const blocked = gate.error();
+    if (blocked) toast.error(blocked);
+    return !!blocked;
+  };
+
   const handleDownloadDocx = () => {
+    if (blockedNow()) return;
     const updated = getUpdatedConfig();
     if (onChangeConfig) onChangeConfig(updated);
-    downloadStandardFormDocx(updated, activeQuestions, { mode: 'full', examCode })
+    downloadStandardFormDocx(updated, activeQuestions, { mode: 'full', examCode }, gate.ctx!)
       .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
   };
 
   const handleDownloadZip = () => {
     const targetCodes = effectiveCodes.length > 0 ? effectiveCodes : shuffledCodes;
+    if (blockedNow()) return;
     if (targetCodes && targetCodes.length > 0) {
       const updated = getUpdatedConfig();
       if (onChangeConfig) onChangeConfig(updated);
-      downloadAllExamCodesZip(updated, targetCodes, { mode: 'full' })
+      downloadAllExamCodesZip(updated, targetCodes, { mode: 'full' }, gate.ctx!)
         .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
     }
   };
 
   const handlePrint = () => {
+    if (blockedNow()) return;
     const updated = getUpdatedConfig();
     if (onChangeConfig) onChangeConfig(updated);
     window.print();
@@ -458,6 +471,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                         <strong className="font-bold">Câu {idx + 1}. </strong>
                         <MathRenderer text={q.question} />
                       </p>
+                      <QuestionMaterialView material={q.material} />
 
                       {/* 2 options per line table or 1 per line */}
                       {q.options && q.options.length >= 4 && (
@@ -520,6 +534,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                           <strong className="font-bold">Câu {qNum}. </strong>
                           <MathRenderer text={q.question} />
                         </p>
+                        <QuestionMaterialView material={q.material} />
                         <div className="pl-4 space-y-0.5 text-[11pt]">
                           {subs.map((sub) => (
                             <p key={sub.id}>
@@ -554,6 +569,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                           <strong className="font-bold">Câu {qNum}. </strong>
                           <MathRenderer text={q.question} />
                         </p>
+                        <QuestionMaterialView material={q.material} />
                       </div>
                     );
                   })}
@@ -577,6 +593,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                           <strong className="font-bold">Câu {qNum} ({fmtScore(q.score || 1.0)} điểm). </strong>
                           <MathRenderer text={q.question} />
                         </p>
+                        <QuestionMaterialView material={q.material} />
                       </div>
                     );
                   })}

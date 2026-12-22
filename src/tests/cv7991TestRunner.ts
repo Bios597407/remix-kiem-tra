@@ -559,15 +559,36 @@ export function runAiAndExportIntegrityTests(): TestGroupResult {
     { id: '1', part: 'part1', type: 'mcq_single', level: 'Biết', topic: 'Hàm số', question: 'Câu 1', options: ['A', 'B', 'C', 'D'], correctAnswer: 'A', explanation: '', score: 0.25 },
   ];
 
-  const guaranteedQuestions = ensureExactQuestionCount(rawAiQuestions, dummyConfig, undefined, undefined, dummyConfig.luat);
+  // Cập nhật theo luật 6 nguyên tắc: app KHÔNG còn bịa câu đệm ("Phương án A…") khi AI trả thiếu câu.
+  // (3a) AI trả thiếu câu → phải báo lỗi, không sinh câu bù. (3b) AI trả đủ 12/4/0/3 → điểm do CODE gán, tổng 10,0.
+  let shortageError = '';
+  let paddedCount = 0;
+  try {
+    paddedCount = ensureExactQuestionCount(rawAiQuestions, dummyConfig, undefined, undefined, dummyConfig.luat).length;
+  } catch (err) {
+    shortageError = err instanceof Error ? err.message : String(err);
+  }
+  const mk = (part: QuestionItem['part'], i: number): QuestionItem => ({
+    id: `${part}_${i}`, part, type: part === 'part1' ? 'mcq_single' : part === 'part2' ? 'true_false_group' : 'essay',
+    level: 'Biết', topic: 'Hàm số', question: `Câu ${part} ${i}`, explanation: '', score: 7, correctAnswer: part === 'part1' ? 'A' : '',
+    ...(part === 'part1' ? { options: ['A', 'B', 'C', 'D'] } : {}),
+    ...(part === 'part2' ? { subItems: ['a', 'b', 'c', 'd'].map((label) => ({ id: `${part}_${i}_${label}`, label: label as 'a', statement: 'x', isTrue: true })) } : {}),
+  });
+  const fullRaw = [
+    ...Array.from({ length: 12 }, (_, i) => mk('part1', i)),
+    ...Array.from({ length: 4 }, (_, i) => mk('part2', i)),
+    ...Array.from({ length: 3 }, (_, i) => mk('part4', i)),
+  ];
+  const guaranteedQuestions = ensureExactQuestionCount(fullRaw, dummyConfig, undefined, undefined, dummyConfig.luat);
   const part1Count = guaranteedQuestions.filter(q => q.part === 'part1').length;
   const part2Count = guaranteedQuestions.filter(q => q.part === 'part2').length;
   const part4Count = guaranteedQuestions.filter(q => q.part === 'part4').length;
   const totalScoreCode = Number(guaranteedQuestions.reduce((s, q) => s + (q.score || 0), 0).toFixed(2));
 
-  const codeScoringPassed = part1Count === 12 && part2Count === 4 && part4Count === 3 && totalScoreCode === 10.0;
+  const noPadding = paddedCount === 0 && /cấu trúc/.test(shortageError);
+  const codeScoringPassed = noPadding && part1Count === 12 && part2Count === 4 && part4Count === 3 && totalScoreCode === 10.0;
   if (codeScoringPassed) passedCount++;
-  logs.push(`Test 3 (Ràng buộc số lượng & biểu điểm bằng CODE): ${codeScoringPassed ? `ĐẠT (P1=${part1Count}, P2=${part2Count}, P4=${part4Count}, Tổng=${totalScoreCode}đ cố định 10.0)` : 'THẤT BẠI'}`);
+  logs.push(`Test 3 (Không bịa câu đệm & biểu điểm bằng CODE): ${codeScoringPassed ? `ĐẠT (thiếu câu → lỗi "${shortageError.slice(0, 60)}…"; đủ câu: P1=${part1Count}, P2=${part2Count}, P4=${part4Count}, Tổng=${totalScoreCode}đ)` : `THẤT BẠI (padded=${paddedCount}, lỗi="${shortageError}", tổng=${totalScoreCode})`}`);
 
   // Test 4: Xuất Azota & K12Online cú pháp chuẩn
   const testAzotaQuestions: QuestionItem[] = [
@@ -751,6 +772,84 @@ export function runAiAndExportIntegrityTests(): TestGroupResult {
 }
 
 /**
+ * 7. NGUYÊN TẮC 4 Ở MA TRẬN (K16): mỗi phần có câu đều có câu/ý mức Vận dụng.
+ */
+export function runPrinciple4MatrixTests(): TestGroupResult {
+  const logs: string[] = [];
+  let passed = 0;
+  let total = 0;
+  const check = (label: string, ok: boolean, detail = '') => {
+    total++;
+    if (ok) passed++;
+    logs.push(`${label}: ${ok ? 'ĐẠT' : 'THẤT BẠI'}${detail ? ` (${detail})` : ''}`);
+  };
+  const chuDe: ChuDeItem[] = [{
+    id: 'CD_P4', ten: 'Chủ đề P4',
+    noiDung: [1, 2, 3].map((n) => ({
+      id: `ND${n}`, ten: `Nội dung ${n}`, trongSo: 1,
+      yccd: [
+        { ma: `ND${n}.1`, noiDung: 'Biết', mucToiDa: 'Biet' as const },
+        { ma: `ND${n}.2`, noiDung: 'Hiểu', mucToiDa: 'Hieu' as const },
+        { ma: `ND${n}.3`, noiDung: 'Vận dụng', mucToiDa: 'VanDung' as const },
+      ],
+    })),
+  }];
+  const partsWithoutVd = (cauList: CauItem[]) => (['NLC', 'DS', 'TLN', 'TL'] as const)
+    .filter((d) => cauList.some((c) => c.dang === d) && !cauList.some((c) => c.dang === d && c.muc === 'VanDung'));
+
+  // (1) Cả 4 mẫu ma trận: bộ phân bổ đặt ≥ 1 câu/ý Vận dụng ở mỗi phần, K16 đạt, không còn lỗi chặn duyệt
+  for (const key of Object.keys(PRESETS)) {
+    const luat = PRESETS[key].luat;
+    const alloc = generateCauAllocation(chuDe, luat);
+    const audit = runCv7991Audit(chuDe, alloc.cauList, luat, { grade: '12', subject: 'Toán' });
+    const k16 = audit.checks.find((c) => c.id === 'K16');
+    const blocking = audit.checks.filter((c) => !c.passed && c.id !== 'K12' && (c.type === 'ERROR' || c.id === 'K5'));
+    check(`Mẫu ${key}: mỗi phần có VD & K16 đạt`, !alloc.unsolvableReason && !!k16?.passed && partsWithoutVd(alloc.cauList).length === 0 && blocking.length === 0,
+      alloc.unsolvableReason || blocking.map((c) => c.id).join(',') || `phần thiếu VD: ${partsWithoutVd(alloc.cauList).join(',') || 'không'}`);
+  }
+
+  // (2) Ma trận sửa tay: đổi mọi câu VD của Phần I về Hiểu → K16 LỖI, không duyệt được
+  const luat343 = PRESETS['3-4-3'].luat;
+  const base = generateCauAllocation(chuDe, luat343).cauList;
+  const noVdPart1 = base.map((c) => (c.dang === 'NLC' && c.muc === 'VanDung' ? { ...c, muc: 'Hieu' as const } : c));
+  const auditManual = runCv7991Audit(chuDe, noVdPart1, luat343, { grade: '12', subject: 'Toán' });
+  const k16Manual = auditManual.checks.find((c) => c.id === 'K16');
+  const canApprove = !auditManual.checks.some((c) => !c.passed && c.id !== 'K12' && (c.type === 'ERROR' || c.id === 'K5'));
+  check('Phần I không có câu VD → K16 LỖI, khóa duyệt', !!k16Manual && !k16Manual.passed && k16Manual.type === 'ERROR' && !canApprove,
+    k16Manual?.details?.slice(0, 120));
+
+  // (3) Mục tiêu Vận dụng = 0 → không thể có VD ở mỗi phần → K16 LỖI hoặc báo vô nghiệm
+  const luatNoVd: LuatConfig = { ...luat343, bietTarget: 5, hieuTarget: 5, vanDungTarget: 0 };
+  const allocNoVd = generateCauAllocation(chuDe, luatNoVd);
+  const auditNoVd = runCv7991Audit(chuDe, allocNoVd.cauList, luatNoVd, { grade: '12', subject: 'Toán' });
+  const k16NoVd = auditNoVd.checks.find((c) => c.id === 'K16');
+  check('Mục tiêu VD = 0 → K16 LỖI / vô nghiệm', !!allocNoVd.unsolvableReason || (!!k16NoVd && !k16NoVd.passed));
+
+  // (4) Mọi YCCĐ chỉ tới Hiểu → không được xếp câu VD vượt YCCĐ (K8) → báo vô nghiệm, không lách
+  const chuDeHieu: ChuDeItem[] = [{ id: 'CD_H', ten: 'Chỉ Hiểu', noiDung: [{ id: 'NDH', ten: 'ND', trongSo: 1,
+    yccd: [{ ma: 'H1', noiDung: 'Biết', mucToiDa: 'Biet' }, { ma: 'H2', noiDung: 'Hiểu', mucToiDa: 'Hieu' }] }] }];
+  const allocHieu = generateCauAllocation(chuDeHieu, luat343);
+  const vdAboveYccd = allocHieu.cauList.some((c) => c.muc === 'VanDung');
+  check('YCCĐ tối đa Hiểu → không xếp VD vượt YCCĐ', !vdAboveYccd && (!!allocHieu.unsolvableReason || allocHieu.cauList.length === 0),
+    allocHieu.unsolvableReason?.slice(0, 100));
+
+  // (5) > 2 câu VD trong một phần → chỉ CẢNH BÁO K17, không chặn duyệt
+  const manyVd = base.map((c) => (c.dang === 'NLC' && c.muc === 'Biet' && Number(c.cauSo) <= 2 ? { ...c, muc: 'VanDung' as const } : c));
+  const auditMany = runCv7991Audit(chuDe, manyVd, luat343, { grade: '12', subject: 'Toán' });
+  const k17 = auditMany.checks.find((c) => c.id === 'K17');
+  check('> 2 câu VD/phần → K17 chỉ là CẢNH BÁO', !!k17 && k17.type === 'WARNING');
+
+  return {
+    groupName: '7. Nguyên tắc 4 ở ma trận (K16/K17: mỗi phần có câu Vận dụng)',
+    description: 'Bốn mẫu ma trận có VD ở mọi phần; ma trận thiếu VD một phần bị khóa duyệt; VD vượt YCCĐ không được dùng để lách; >2 câu VD chỉ cảnh báo.',
+    passed: passed === total,
+    totalRun: total,
+    passedRun: passed,
+    logs,
+  };
+}
+
+/**
  * Execute all test groups
  */
 export function runFullCv7991TestSuite(): FullTestSuiteResult {
@@ -760,8 +859,9 @@ export function runFullCv7991TestSuite(): FullTestSuiteResult {
   const g4 = runBoundaryTests();
   const g5 = runRegressionTest();
   const g6 = runAiAndExportIntegrityTests();
+  const g7 = runPrinciple4MatrixTests();
 
-  const groups = [g1, g2, g3, g4, g5, g6];
+  const groups = [g1, g2, g3, g4, g5, g6, g7];
   const passedAll = groups.every((g) => g.passed);
 
   return {

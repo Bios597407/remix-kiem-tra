@@ -122,6 +122,74 @@ export interface RubricStep {
   detail: string;
 }
 
+/** Nguồn SGK của câu hỏi (nguyên tắc 1): bài, mục, hình/hoạt động/thí nghiệm và đoạn trích nguyên văn. */
+export interface QuestionSource {
+  /** Tên tệp tài liệu đã tải chứa đoạn trích (nếu ghi thì chỉ dò trong tệp đó). */
+  taiLieu?: string;
+  bai: string;
+  muc?: string;
+  /** Hình / Hoạt động / Thí nghiệm / Bảng… trong SGK. */
+  thamChieu?: string;
+  /** Đoạn trích nguyên văn (≥ 8 từ) lấy từ tài liệu SGK đã tải. */
+  trich: string;
+}
+
+/** Bối cảnh của câu hỏi (nguyên tắc 2). */
+export type QuestionContext = 'san_xuat' | 'thi_nghiem' | 'hien_tuong' | 'thuc_te' | 'ngu_lieu' | 'ly_thuyet';
+
+export interface MaterialTable {
+  headers: string[];
+  rows: string[][];
+}
+
+export interface MaterialChartSeries {
+  name: string;
+  points: Array<[number, number]>;
+}
+
+export interface MaterialChart {
+  xLabel: string;
+  yLabel: string;
+  series: MaterialChartSeries[];
+}
+
+/** Ảnh do giáo viên gắn vào câu (hình SGK thật), lưu dạng dataURL đã nén. */
+export interface MaterialImage {
+  dataUrl: string;
+  width: number;
+  height: number;
+  name?: string;
+}
+
+/** Học liệu trực quan của câu hỏi (nguyên tắc 3). */
+export interface QuestionMaterial {
+  type: 'bang' | 'do_thi' | 'hinh' | 'so_do';
+  title: string;
+  table?: MaterialTable;
+  chart?: MaterialChart;
+  /** Tên hình/sơ đồ trong SGK cần gắn ảnh thật (VD: "Hình 5.2 SGK"). */
+  figureRef?: string;
+  image?: MaterialImage;
+  /** Căn cứ của học liệu (bảng/số liệu/hình lấy từ đâu). */
+  sourceNote?: string;
+}
+
+/** Kết quả lượt phản biện độc lập (nguyên tắc 6), gắn với nội dung câu tại thời điểm chấm. */
+export interface LevelReview {
+  /** Dấu nội dung câu lúc phản biện; câu bị sửa → kết quả không còn áp dụng. */
+  hash: string;
+  level?: CognitiveLevel;
+  subLevels?: Record<string, CognitiveLevel>;
+  /** Mô tả diễn đạt đánh đố (rỗng = không phát hiện). */
+  trickyWording?: string;
+  /** Mô tả chỗ phi thực tế/hư cấu (rỗng = không phát hiện). */
+  unrealistic?: string;
+  note?: string;
+  /** Phản biện không trả kết quả cho câu này. */
+  missing?: boolean;
+  at: number;
+}
+
 export interface QuestionItem {
   id: string;
   part: 'part1' | 'part2' | 'part3' | 'part4';
@@ -143,6 +211,26 @@ export interface QuestionItem {
   yccdCode?: string;
   sourceDoc?: string;
   needsReview?: boolean;
+  /** Sáu nguyên tắc ra đề */
+  source?: QuestionSource;
+  /** Câu mở rộng ngoài SGK (vẫn phải neo vào kiến thức SGK có trích dẫn). */
+  isExtension?: boolean;
+  context?: QuestionContext;
+  material?: QuestionMaterial;
+  /** Câu vận dụng cao dùng để phân hóa. */
+  highDifferentiation?: boolean;
+  /** Vì sao câu khó ở yêu cầu tư duy (không phải do diễn đạt). */
+  thinkingNote?: string;
+  levelReview?: LevelReview;
+  /** Giáo viên xác nhận "Tôi đã kiểm, mức đúng" cho đúng nội dung câu này (mất khi câu bị sửa). */
+  levelConfirmed?: { hash: string; at: number };
+}
+
+/** Trạng thái lượt phản biện mức nhận thức của đề đang mở. */
+export interface PrincipleReviewState {
+  status: 'running' | 'done' | 'failed';
+  error?: string;
+  at?: number;
 }
 
 export interface ExamHistoryItem {
@@ -325,6 +413,8 @@ export interface GradeTabState {
   unsolvableReason?: string;
   uploadedDocs: Array<{ id: string; name: string; content: string; size: number }>;
   generatedQuestions: QuestionItem[];
+  /** Lượt phản biện độc lập mức nhận thức (nguyên tắc 6) cho đề hiện tại. */
+  principleReview?: PrincipleReviewState;
   shuffledCodes?: ShuffledExamCode[];
   /** Cấu hình trộn đã dùng để sinh shuffledCodes (để trộn lại y hệt sau khi sửa tay một câu). */
   shuffleOptions?: Partial<ShuffleOptions>;

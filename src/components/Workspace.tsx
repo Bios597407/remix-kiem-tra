@@ -55,6 +55,11 @@ import { generateShuffledCodes } from '../utils/examShuffler';
 import { AzotaExportModal } from './AzotaExportModal';
 import { ShuffleModal } from './ShuffleModal';
 import { MasterComparisonMatrixView } from './MasterComparisonMatrixView';
+import { checkExamPrinciples, PrincipleContext, principleIssuesByQuestion } from '../utils/examPrinciples';
+import { textOnlyExportError } from '../utils/releaseGate';
+import PrinciplesPanel from './PrinciplesPanel';
+import { QuestionMaterialView, QuestionSourceNote } from './QuestionMaterialView';
+import { useReleaseGate } from './ReleaseGate';
 
 interface WorkspaceProps {
   config: ExamConfig;
@@ -89,6 +94,10 @@ interface WorkspaceProps {
   trueFalseItems?: number;
   /** Lưu câu đã sửa tay vào đề gốc (App trộn lại các mã đề). */
   onUpdateQuestion?: (updated: QuestionItem) => void;
+  /** Dữ liệu kiểm 6 nguyên tắc (môn, tài liệu SGK, bảng câu, trạng thái phản biện). */
+  principleContext?: PrincipleContext;
+  onConfirmLevel?: (questionId: string) => void;
+  onRerunReview?: () => void;
 }
 
 export const Workspace: React.FC<WorkspaceProps> = ({
@@ -114,8 +123,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   onLoadSampleExam,
   trueFalseItems,
   onUpdateQuestion,
+  principleContext,
+  onConfirmLevel,
+  onRerunReview,
 }) => {
   const toast = useToast();
+  const gate = useReleaseGate();
   const [showAzotaModal, setShowAzotaModal] = useState(false);
   const [showShuffleModal, setShowShuffleModal] = useState(false);
   const [aiStudyGuide, setAiStudyGuide] = useState<StudyGuideData | null>(null);
@@ -161,8 +174,22 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     const match = essayError?.match(/^Tự luận Câu (\d+) (.*)$/);
     const target = match ? essays[Number(match[1]) - 1] : undefined;
     if (target && !byId.has(target.id)) add(target.id, match![2].replace(/\.$/, ''));
+    // Sáu nguyên tắc ra đề (luật cứng) — cùng hàm với cổng phát hành
+    if (principleContext) {
+      principleIssuesByQuestion(checkExamPrinciples(list, principleContext))
+        .forEach((messages, id) => messages.forEach((m) => add(id, m)));
+    }
     return byId;
-  }, [trueFalseItems, cauList]);
+  }, [trueFalseItems, cauList, principleContext]);
+
+  const principleReport = useMemo(
+    () => (principleContext && questions.length ? checkExamPrinciples(questions, principleContext) : undefined),
+    [principleContext, questions]
+  );
+  const levelMismatchIds = useMemo(
+    () => new Set((principleReport?.issues ?? []).filter((i) => i.levelMismatch && i.questionId).map((i) => i.questionId!)),
+    [principleReport]
+  );
 
   const issuesById = useMemo(() => collectIssues(questions), [collectIssues, questions]);
 
@@ -253,8 +280,18 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white"
             title={issues.join('; ')}
           >
-            {questionKind(q) === 'essay' ? 'Cần sửa barem' : 'Thiếu đáp án'}
+            {issues.some((m) => /^\[P\d\]/.test(m)) ? 'Cần sửa (6 nguyên tắc)' : questionKind(q) === 'essay' ? 'Cần sửa barem' : 'Thiếu đáp án'}
           </span>
+        )}
+        {levelMismatchIds.has(q.id) && onConfirmLevel && (
+          <button
+            type="button"
+            onClick={() => onConfirmLevel(q.id)}
+            className="rounded-lg border border-emerald-400 bg-white px-2 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-50 cursor-pointer"
+            title="Xác nhận mức nhận thức của câu này đúng với ma trận (mất hiệu lực khi câu bị sửa)"
+          >
+            Tôi đã kiểm, mức đúng
+          </button>
         )}
         <button
           type="button"
@@ -294,8 +331,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   };
 
   const handleExportDocx = async (mode: 'full' | 'examOnly') => {
-    if (releaseMessage || !activeQuestions || activeQuestions.length === 0) {
-      toast.error(releaseMessage || 'Chưa có câu hỏi đề thi.');
+    const blocked = gate.error();
+    if (blocked || !activeQuestions || activeQuestions.length === 0) {
+      toast.error(blocked || 'Chưa có câu hỏi đề thi.');
       return;
     }
     try {
@@ -306,7 +344,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           ? `⏳ Đang xuất file Word (.docx) Đầy đủ cho Mã đề ${codeLabel}...`
           : `⏳ Đang xuất file Word (.docx) Đề học sinh cho Mã đề ${codeLabel}...`
       );
-      await downloadStandardExamDocx(config, activeQuestions, { mode, examCode: codeLabel });
+      await downloadStandardExamDocx(config, activeQuestions, { mode, examCode: codeLabel }, gate.ctx!);
       toast.success(
         mode === 'full'
           ? `🎉 Đã tải file Word (.docx) Đầy đủ cho Mã ${codeLabel}!`
@@ -322,8 +360,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
   // Download All Variants in a Single ZIP
   const handleDownloadAllZip = async () => {
-    if (releaseMessage) {
-      toast.error(releaseMessage);
+    const blocked = gate.error();
+    if (blocked) {
+      toast.error(blocked);
       return;
     }
     const targetCodes = displayCodes;
@@ -334,7 +373,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     try {
       setIsExportingZip(true);
       toast.info(`⏳ Đang đóng gói trọn bộ ${targetCodes.length} mã đề kèm Bảng ma trận đối chiếu vào file ZIP...`);
-      await downloadAllExamCodesZip(config, targetCodes, { mode: 'full' });
+      await downloadAllExamCodesZip(config, targetCodes, { mode: 'full' }, gate.ctx!);
       toast.success(`🎉 Đã tải trọn bộ file ZIP chứa ${targetCodes.length} mã đề và Bảng đối chiếu!`);
     } catch (err: unknown) {
       console.error('Zip export error:', err);
@@ -572,7 +611,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
             {/* Xuất Azota / K12 */}
             <button
-              onClick={() => releaseMessage ? toast.error(releaseMessage) : setShowAzotaModal(true)}
+              onClick={() => {
+                const blocked = gate.error() || textOnlyExportError(questions);
+                if (blocked) toast.error(blocked);
+                else setShowAzotaModal(true);
+              }}
               className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition shadow-xs bg-orange-600 hover:bg-orange-700 text-white cursor-pointer"
               title="Xuất dạng Azota / K12Online"
             >
@@ -714,6 +757,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             </div>
           </div>
 
+          {principleReport && (
+            <PrinciplesPanel
+              report={principleReport}
+              review={principleContext?.review}
+              onOpenQuestion={onUpdateQuestion ? (id) => openEditor(id) : undefined}
+              onConfirmLevel={onConfirmLevel}
+              onRerunReview={onRerunReview}
+            />
+          )}
+
           {/* If Sub-Tab is Master Comparison Matrix */}
           {selectedSubTab === 'matrix_comparison' ? (
             <MasterComparisonMatrixView
@@ -810,6 +863,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     </div>
                                     {renderEditControls(q, idx)}
                                   </div>
+                                  <QuestionMaterialView material={q.material} teacher />
+                                  <QuestionSourceNote question={q} />
 
                                   {q.passage && (
                                     <div className="p-3 bg-amber-50/50 rounded-lg border-l-4 border-amber-400 text-xs italic text-slate-800">
@@ -861,6 +916,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     </div>
                                     {renderEditControls(q, idx)}
                                   </div>
+                                  <QuestionMaterialView material={q.material} teacher />
+                                  <QuestionSourceNote question={q} />
 
                                   {q.passage && (
                                     <div className="p-3 bg-amber-50/50 rounded-lg border-l-4 border-amber-400 text-xs italic text-slate-800">
@@ -909,6 +966,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     </div>
                                     {renderEditControls(q, idx)}
                                   </div>
+                                  <QuestionMaterialView material={q.material} teacher />
+                                  <QuestionSourceNote question={q} />
                                 </div>
                               ))}
                             </div>
@@ -940,6 +999,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     </div>
                                     {renderEditControls(q, idx)}
                                   </div>
+                                  <QuestionMaterialView material={q.material} teacher />
+                                  <QuestionSourceNote question={q} />
                                 </div>
                               ))}
                             </div>
@@ -1346,7 +1407,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       )}
 
       {/* Modal Xuất Azota & K12Online */}
-      {showAzotaModal && !releaseMessage && (
+      {showAzotaModal && !gate.error() && !textOnlyExportError(questions) && (
         <AzotaExportModal
           isOpen={showAzotaModal}
           onClose={() => setShowAzotaModal(false)}
