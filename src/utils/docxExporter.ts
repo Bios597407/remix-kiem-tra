@@ -16,6 +16,7 @@ import {
 import { QuestionItem, ExamConfig, SubStatement } from '../types/exam';
 import { answerOrMissing, assertAnswerIntegrity, trueFalseMark } from './answerIntegrity';
 import { latexTextToUnicode } from './latexToUnicode';
+import { buildExamTemplateDocx } from './examTemplateDocx';
 
 /**
  * Clean LaTeX / Markdown math into clean readable Unicode text for Word
@@ -2650,7 +2651,8 @@ export async function downloadStandardFormDocx(
   options: DocxExportOptions = {}
 ): Promise<void> {
   assertAnswerIntegrity(questions);
-  const doc = buildStandardFormDocx(config, questions, options);
+  // Dựng theo form chuẩn (PHẦN 1 đề + PHẦN 2 đáp án; examOnly = chỉ PHẦN 1) — xem examTemplateDocx.ts
+  const doc = buildExamTemplateDocx(config, questions, options);
   const blob = await Packer.toBlob(doc);
 
   const rawSubject = (config.customSubject || config.subject || 'MonHoc').trim();

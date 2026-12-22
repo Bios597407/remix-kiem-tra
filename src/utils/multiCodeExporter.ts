@@ -21,11 +21,9 @@ import {
   ShuffledExamCode,
   MasterComparisonMatrix,
 } from '../types/exam';
-import {
-  buildStandardFormDocx,
-  formatLatexToUnicode,
-} from './docxExporter';
+import { formatLatexToUnicode } from './docxExporter';
 import { generateMasterComparisonMatrix } from './examShuffler';
+import { buildExamTemplateDocx } from './examTemplateDocx';
 
 const FONT_FAMILY = 'Times New Roman';
 const THIN_BORDER = { style: BorderStyle.SINGLE, size: 4, color: '808080' };
@@ -315,7 +313,7 @@ export async function downloadAllExamCodesZip(
 
   // 1. Generate .docx for each exam code
   for (const variant of shuffledCodes) {
-    const doc = buildStandardFormDocx(config, variant.questions, {
+    const doc = buildExamTemplateDocx(config, variant.questions, {
       mode: options.mode,
       examCode: variant.code,
     });
