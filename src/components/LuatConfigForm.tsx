@@ -374,16 +374,6 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
           <label className="flex items-center gap-2 cursor-pointer">
             <input
               type="checkbox"
-              checked={!!luat.showQuestionColInSpec}
-              onChange={(e) => onChangeLuat({ ...luat, showQuestionColInSpec: e.target.checked })}
-              className="rounded text-indigo-600"
-            />
-            <span>Hiện cột "Câu" trong Bản đặc tả (Mặc định: Tắt)</span>
-          </label>
-
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
               checked={!!luat.showTlnColumnsIfZero}
               onChange={(e) => onChangeLuat({ ...luat, showTlnColumnsIfZero: e.target.checked })}
               className="rounded text-indigo-600"
