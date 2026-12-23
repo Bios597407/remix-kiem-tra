@@ -14,7 +14,7 @@ import { checkQuote, MIN_QUOTE_WORDS, nearestPassage, normalizeStrict, quoteWord
  * SÁU NGUYÊN TẮC RA ĐỀ — LUẬT CỨNG (khóa xuất, không có nút bỏ qua; giáo viên gỡ bằng cách sửa câu).
  * P1 Bám SGK (trích dẫn dò được trong tài liệu đã tải; câu mở rộng ≤ 30%).
  * P2 Tình huống thực tế theo môn (mọi câu Vận dụng + ≥ 60% toàn đề có bối cảnh hợp môn).
- * P3 Học liệu trực quan có căn cứ (≥ 2 câu; bảng/đồ thị với môn có số liệu; hình SGK phải gắn ảnh thật).
+ * P3 Học liệu trực quan có căn cứ (≥ 2 câu; cứ 3 câu liên tiếp trong mỗi phần có ≥ 1 câu hình vẽ; bảng/đồ thị với môn có số liệu; hình SGK phải gắn ảnh thật).
  * P4 Phân hóa (mỗi phần có câu Vận dụng theo ma trận và 1–2 câu vận dụng cao).
  * P5 Khó ở tư duy, không đánh đố (phủ định kép, từ phủ định chưa nhấn mạnh, câu dẫn quá dài, phương án "tất cả").
  * P6 Trùng lặp + mức nhận thức thực tế (phản biện AI độc lập; lệch mức → khóa tới khi sửa/xác nhận theo câu).
@@ -25,7 +25,7 @@ export type PrincipleId = 'P1' | 'P2' | 'P3' | 'P4' | 'P5' | 'P6';
 export const PRINCIPLE_TITLES: Record<PrincipleId, string> = {
   P1: 'Bám sát SGK (nguồn + đoạn trích dò được; mở rộng có đánh dấu)',
   P2: 'Tình huống thực tế theo môn thay vì học thuộc lý thuyết',
-  P3: 'Khai thác hình ảnh, sơ đồ, bảng, đồ thị có căn cứ',
+  P3: 'Khai thác hình ảnh, sơ đồ, bảng, đồ thị có căn cứ; cứ 3 câu có 1 câu hình vẽ',
   P4: 'Phân hóa: trung bình – khá – giỏi; mỗi phần có câu vận dụng cao',
   P5: 'Khó ở tư duy, không khó do diễn đạt đánh đố',
   P6: 'Kiểm soát trùng lặp và mức nhận thức thực tế',
@@ -35,6 +35,8 @@ export const PRINCIPLE_TITLES: Record<PrincipleId, string> = {
 export const EXTENSION_MAX_RATIO = 0.3;
 export const CONTEXT_MIN_RATIO = 0.6;
 export const MIN_VISUAL_QUESTIONS = 2;
+/** Luật GV: "Cứ 3 câu sẽ có 1 câu hình vẽ" — mỗi cụm 3 câu liên tiếp trong một phần (cụm cuối có thể ít hơn) phải có ≥ 1 câu kèm hình/sơ đồ/đồ thị hợp lệ. */
+export const FIGURE_EVERY_N_QUESTIONS = 3;
 export const MAX_HIGH_DIFF_PER_PART = 2;
 export const MIN_IMAGE_SHORT_EDGE = 300;
 export const DUPLICATE_THRESHOLD = 0.6;
@@ -586,6 +588,26 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
   const visuals = list.filter((q) => materialValid(q.material) || isLiteraryPassage(q));
   if (visuals.length < MIN_VISUAL_QUESTIONS) {
     push('P3', undefined, `Đề mới có ${visuals.length} câu dùng học liệu hợp lệ (hình/sơ đồ/bảng/đồ thị có căn cứ${profile.group === 'van_su' ? ', hoặc ngữ liệu văn bản có nguồn' : ''}); cần ≥ ${MIN_VISUAL_QUESTIONS}.`);
+  }
+  // Luật "cứ 3 câu có 1 câu hình vẽ" (môn Ngữ văn/Lịch sử/GDCD dùng ngữ liệu văn bản nên không áp dụng).
+  if (profile.group !== 'van_su') {
+    const isFigure = (q: QuestionItem) => {
+      const m = q.material;
+      return !!m && (m.type === 'hinh' || m.type === 'so_do' || m.type === 'do_thi') && materialValid(m);
+    };
+    // Đánh số phần theo các phần có mặt trong đề (đề 3 phần: Tự luận là Phần III).
+    const present = (['part1', 'part2', 'part3', 'part4'] as const).filter((pt) => list.some((q) => partOfQuestion(q) === pt));
+    const ROMAN = ['I', 'II', 'III', 'IV'];
+    present.forEach((part, idx) => {
+      const inPart = list.filter((q) => partOfQuestion(q) === part);
+      for (let i = 0; i < inPart.length; i += FIGURE_EVERY_N_QUESTIONS) {
+        const group = inPart.slice(i, i + FIGURE_EVERY_N_QUESTIONS);
+        if (group.some(isFigure)) continue;
+        const first = i + 1;
+        const last = i + group.length;
+        push('P3', undefined, `Phần ${ROMAN[idx]}, ${first === last ? `câu ${first}` : `câu ${first}–${last}`}: chưa có câu nào dùng hình vẽ (hình/sơ đồ/đồ thị có căn cứ, đã gắn ảnh). Luật: cứ ${FIGURE_EVERY_N_QUESTIONS} câu phải có 1 câu hình vẽ, và hình phải là dữ kiện cần dùng để trả lời.`);
+      }
+    });
   }
   if (profile.needsDataVisual && !visuals.some((q) => q.material?.type === 'bang' || q.material?.type === 'do_thi')) {
     push('P3', undefined, `Môn ${profile.label} cần ≥ 1 câu phân tích bảng số liệu hoặc đồ thị (bảng biến thiên) làm minh chứng.`);
