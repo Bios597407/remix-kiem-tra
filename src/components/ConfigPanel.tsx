@@ -63,6 +63,8 @@ interface ConfigPanelProps {
   onSelectGradeLevel: (level: GradeLevel) => void;
   onSelectTab: (grade: string) => void;
   onAddTab: (grade: string) => void;
+  /** Chuyển nội dung tab đang mở sang tab khối khác (tài liệu nhận diện thuộc khối đó). */
+  onMoveToGrade?: (grade: string) => void;
   onRemoveTab: (grade: string) => void;
   onGenerate: () => void;
   /** Lí do chặn tạo đề (chưa có tài liệu SGK có chữ). */
@@ -92,6 +94,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   onSelectGradeLevel,
   onSelectTab,
   onAddTab,
+  onMoveToGrade,
   onRemoveTab,
   onGenerate,
   generateBlockedReason,
@@ -144,7 +147,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       });
 
       if (inferred.grade && inferred.grade !== config.grade) {
-        onAddTab(inferred.grade);
+        (onMoveToGrade ?? onAddTab)(inferred.grade);
       }
     }
 
@@ -369,7 +372,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
         readingPassage: fullTextContent || config.readingPassage || '',
       });
       if (instantInfer.grade && instantInfer.grade !== config.grade) {
-        onAddTab(instantInfer.grade);
+        (onMoveToGrade ?? onAddTab)(instantInfer.grade);
       }
     }
     setUploading(false);
@@ -503,7 +506,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       setShowLessonDetails(true);
 
       if (result.khoi && result.khoi !== config.grade) {
-        onAddTab(result.khoi);
+        (onMoveToGrade ?? onAddTab)(result.khoi);
       }
 
       toast.success(`🎉 AI đã nhận diện thành công: Môn "${result.mon}" • Bộ sách "${result.textbook}"! Đã đồng bộ vào Thông tin kỳ thi.`);
