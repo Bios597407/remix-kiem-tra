@@ -1,12 +1,11 @@
 import mammoth from 'mammoth';
 
-import type { OcrInfo } from '../types/exam';
-import { letterCount, MIN_READABLE_LETTERS, ocrDocContent, SCAN_NEEDS_KEY_MESSAGE } from './sourceMatcher';
-import { loadPdf, pdfTextPages, readScanWithAi, type OcrProgress } from './ocr';
+import { letterCount, MIN_READABLE_LETTERS, SCAN_DOC_LABEL } from './sourceMatcher';
+import { loadPdf, pdfTextPages } from './pdfText';
 
 /**
- * Utility to extract text from files in browser (TXT, DOCX via mammoth, PDF via pdf.js tự phục vụ).
- * Ảnh và PDF scan: CHỈ AI đọc trang (Gemini, cần khóa), qua parseUploadedFile (src/utils/ocr.ts).
+ * Utility to extract text from files in browser (TXT, DOCX via mammoth, PDF có lớp chữ via pdf.js tự phục vụ).
+ * Ảnh và PDF scan: KHÔNG đọc chữ trong app — giữ tệp gốc (cache trong phiên), Gemini tự đọc khi ra đề.
  */
 
 const isImageFile = (file: File) => file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
@@ -14,7 +13,7 @@ const isImageFile = (file: File) => file.type.startsWith('image/') || /\.(png|jp
 /** Số chữ cái tối thiểu để một trang PDF được coi là có lớp chữ. */
 const MIN_PAGE_LETTERS = 30;
 
-/** PDF không có lớp chữ (hoặc quá ít chữ / quá nửa số trang trống chữ) → coi là bản scan, cần AI đọc trang. */
+/** PDF không có lớp chữ (hoặc quá ít chữ / quá nửa số trang trống chữ) → coi là bản scan. */
 export function isScannedPdf(pageTexts: string[]): boolean {
   if (!pageTexts.length) return false;
   const total = pageTexts.reduce((n, t) => n + letterCount(t), 0);
@@ -27,55 +26,41 @@ const joinPdfPages = (pageTexts: string[]) => pageTexts.map((t, i) => `[Trang ${
 export interface ParsedUpload {
   content: string;
   mimeType?: string;
-  ocr?: OcrInfo;
-  /** Ảnh/PDF scan nhưng chưa có khóa Gemini: KHÔNG đọc, tệp không tính là có chữ. */
-  scanNeedsKey?: boolean;
+  /** Ảnh/PDF scan: không đọc chữ, AI đọc trực tiếp tệp gốc khi ra đề. */
+  scan?: boolean;
 }
 
-export interface ParseUploadOptions {
-  onOcrProgress?: (p: OcrProgress) => void;
-  signal?: AbortSignal;
-  /** Khóa Gemini: bắt buộc để đọc ảnh/PDF scan (AI đọc trang). */
-  aiApiKey?: string;
-}
-
-/** Kết quả cho ảnh/PDF scan tải lên khi chưa có khóa Gemini (không đọc, không tính là có chữ). */
-export function unreadScanUpload(fileName: string, mimeType?: string): ParsedUpload {
-  return {
-    content: `[Tài liệu đính kèm: ${fileName} — ${SCAN_NEEDS_KEY_MESSAGE}]`,
-    mimeType,
-    scanNeedsKey: true,
-  };
+/** Kết quả cho ảnh/PDF scan: không đọc chữ, không gọi AI, không cần khóa lúc tải. */
+export function scanUpload(fileName: string, mimeType?: string): ParsedUpload {
+  return { content: `[Tài liệu đính kèm: ${fileName} — ${SCAN_DOC_LABEL}]`, mimeType, scan: true };
 }
 
 /**
- * Đọc một tệp tải lên: Word/TXT/PDF có chữ như cũ; ảnh và PDF scan → AI đọc trang (Gemini, theo trang, hủy được).
- * Không có khóa Gemini → không đọc ảnh/PDF scan (unreadScanUpload). Hủy giữa chừng khi đã đọc được vài trang →
- * ném OcrPartialError (mang kết quả một phần).
+ * Đọc một tệp tải lên: Word/TXT/PDF có lớp chữ → chữ; ảnh và PDF scan → scanUpload (tệp gốc gửi thẳng cho Gemini khi ra đề).
+ * `loadPdfTexts` chỉ để kiểm thử (thay pdf.js).
  */
-export async function parseUploadedFile(file: File, opts: ParseUploadOptions = {}): Promise<ParsedUpload> {
+export async function parseUploadedFile(
+  file: File,
+  opts: { loadPdfTexts?: (data: ArrayBuffer) => Promise<string[]> } = {},
+): Promise<ParsedUpload> {
   const name = file.name.toLowerCase();
   const mimeType = file.type || undefined;
-  const apiKey = opts.aiApiKey?.trim() ?? '';
-  const progress = { onProgress: opts.onOcrProgress, signal: opts.signal, apiKey };
-  if (isImageFile(file)) {
-    if (!apiKey) return unreadScanUpload(file.name, mimeType ?? 'image/png');
-    const ocr = await readScanWithAi({ kind: 'image', file }, file.name, progress);
-    return { content: ocrDocContent(ocr.pages), mimeType: mimeType ?? 'image/png', ocr };
-  }
+  if (isImageFile(file)) return scanUpload(file.name, mimeType ?? 'image/png');
   if (name.endsWith('.pdf')) {
-    const pdf = await loadPdf(await file.arrayBuffer());
-    try {
-      const texts = await pdfTextPages(pdf);
-      if (!isScannedPdf(texts)) return { content: joinPdfPages(texts), mimeType: 'application/pdf' };
-      if (!apiKey) return unreadScanUpload(file.name, 'application/pdf');
-      const ocr = await readScanWithAi({ kind: 'pdf', pdf }, file.name, progress);
-      return { content: ocrDocContent(ocr.pages), mimeType: 'application/pdf', ocr };
-    } finally {
-      void pdf.destroy();
-    }
+    const texts = opts.loadPdfTexts ? await opts.loadPdfTexts(await file.arrayBuffer()) : await readPdfTexts(await file.arrayBuffer());
+    if (isScannedPdf(texts)) return scanUpload(file.name, 'application/pdf');
+    return { content: joinPdfPages(texts), mimeType: 'application/pdf' };
   }
   return { content: await extractTextFromFile(file), mimeType };
+}
+
+async function readPdfTexts(data: ArrayBuffer): Promise<string[]> {
+  const pdf = await loadPdf(data);
+  try {
+    return await pdfTextPages(pdf);
+  } finally {
+    void pdf.destroy();
+  }
 }
 
 export async function extractTextFromFile(file: File): Promise<string> {

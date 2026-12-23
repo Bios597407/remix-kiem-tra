@@ -1,7 +1,9 @@
+import { getCachedFile } from './memoryManager';
+
 /**
  * Đối chiếu đoạn trích của câu hỏi với văn bản tài liệu SGK giáo viên đã tải (nguyên tắc 1).
- * - Chỉ dùng chữ trích được thật từ tệp (DOCX/TXT/PDF có lớp chữ) hoặc chữ đọc từ ảnh/PDF scan (AI đọc trang)
- *   mà giáo viên đã soát — trang chưa soát thì không tính; đọc không ra chữ thì không tính.
+ * - Chỉ dùng chữ trích được thật từ tệp (DOCX/TXT/PDF có lớp chữ). Ảnh/PDF scan không dò tự động
+ *   (AI đọc trực tiếp tệp gốc khi ra đề; giáo viên đối chiếu bằng mắt).
  * - Chỉ bỏ qua khác biệt do trình bày: hoa/thường, dấu câu, khoảng trắng, xuống dòng, gạch nối ngắt dòng,
  *   kiểu viết số 1,5/1.5, kí hiệu độ (°). GIỮ NGUYÊN dấu thanh tiếng Việt.
  * - Mọi từ có chữ số và mọi từ phủ định/đảo nghĩa phải khớp tuyệt đối. Chỉ cho lệch tối đa 1 TỪ CHỨC NĂNG
@@ -37,75 +39,75 @@ export function letterCount(text: string): number {
   return (text.match(/\p{L}/gu) ?? []).length;
 }
 
-/** Lời báo khi tải ảnh/PDF scan mà chưa có khóa Gemini. */
-export const SCAN_NEEDS_KEY_MESSAGE = 'Tệp scan/ảnh cần khóa Gemini để đọc — nhập khóa rồi tải lại tệp';
+/** Nhãn tài liệu ảnh/PDF scan: app không đọc chữ, gửi thẳng tệp gốc cho Gemini khi ra đề. */
+export const SCAN_DOC_LABEL = 'scan — AI đọc trực tiếp khi ra đề';
+/** Lời báo khi tệp gốc của tài liệu scan không còn trong phiên (tải lại trang, mở từ lịch sử). */
+export const SCAN_NEEDS_RELOAD_MESSAGE = 'Tệp scan cần tải lại để AI đọc';
 
-/** Tài liệu tối thiểu cần cho cổng tạo đề (có thể kèm thông tin trang đọc từ ảnh). */
+/** Tài liệu tối thiểu cần cho cổng tạo đề. */
 export interface GateDoc {
+  id?: string;
   name: string;
   content?: string;
+  mimeType?: string;
+  /** Ảnh/PDF scan: AI đọc trực tiếp tệp gốc khi ra đề. */
+  scan?: boolean;
+  /** Dữ liệu cũ (bản AI đọc trang / chưa có khóa): coi là tệp scan, bỏ qua phần chữ cũ. */
   scanNeedsKey?: boolean;
-  ocr?: { pages: ScanPageState[] };
+  ocr?: unknown;
 }
 
-interface ScanPageState {
-  page: number;
-  text?: string;
-  source?: 'ai' | 'ocr';
-  reviewed?: boolean;
-  error?: string;
-  skipped?: boolean;
-}
-
-/** Nguồn chữ của trang scan: 'ai' (Gemini) hoặc 'ocr' (dữ liệu cũ máy đọc, không ghi nguồn). */
-export function ocrPageSource(p: { source?: 'ai' | 'ocr' }): 'ai' | 'ocr' {
-  return p.source === 'ai' ? 'ai' : 'ocr';
+function isBinaryDocName(d: Pick<GateDoc, 'name' | 'mimeType'>): boolean {
+  return /\.(pdf|png|jpe?g|webp)$/i.test(d.name) || !!d.mimeType?.startsWith('image/');
 }
 
 /**
- * Trang scan còn CHẶN tài liệu: chưa được giáo viên soát (mọi nguồn — AI có thể đọc sai/thêm chữ, dữ liệu cũ máy đọc
- * sai nhiều), hoặc trang AI lỗi mà vẫn chưa có chữ. Trang "Bỏ trang này" không chặn.
+ * Tài liệu là ảnh/PDF scan (AI đọc trực tiếp khi ra đề): đánh dấu `scan`, dữ liệu cũ có `ocr`/`scanNeedsKey`,
+ * hoặc ảnh/PDF không có chữ đọc được.
  */
-export function scanPageBlocking(p: ScanPageState): boolean {
-  if (p.skipped) return false;
-  if (!p.reviewed) return true;
-  return !!p.error && !String(p.text ?? '').trim();
+export function isScanDoc(d: GateDoc): boolean {
+  if (d.scan || d.ocr || d.scanNeedsKey) return true;
+  return isBinaryDocName(d) && letterCount(readableText(d.content)) < MIN_READABLE_LETTERS;
 }
 
-/** Số các trang còn chặn tài liệu (chưa soát / lỗi chưa có chữ). */
-export function unreviewedAiPages(doc: Pick<GateDoc, 'ocr'>): number[] {
-  return (doc.ocr?.pages ?? []).filter(scanPageBlocking).map((p) => p.page);
+/**
+ * Dữ liệu cũ đã lưu (bản AI đọc trang: `ocr` pages / `scanNeedsKey`): bỏ phần chữ cũ, coi là tệp scan
+ * (tệp gốc còn trong phiên thì AI đọc trực tiếp; mất thì cổng báo cần tải lại).
+ */
+export function migrateLegacyScanDoc<T extends GateDoc>(d: T): T & { scan?: boolean } {
+  if (!d.ocr && !d.scanNeedsKey) return d;
+  const { ocr: _ocr, scanNeedsKey: _k, ...rest } = d;
+  return { ...rest, scan: true, content: `[Tài liệu đính kèm: ${d.name} — ${SCAN_DOC_LABEL}]` } as T;
 }
 
-/** Tài liệu có chữ đọc được (đủ để đối chiếu trích dẫn). Tệp scan chưa đọc (thiếu khóa) hoặc còn trang chặn: không tính. */
+/** Tài liệu có chữ đọc được (đủ để đối chiếu trích dẫn) — chỉ tài liệu chữ; tệp scan không tính (không dò tự động). */
 export function readableDocs(docs: GateDoc[] = []): SourceDoc[] {
   return docs
-    .filter((d) => !d.scanNeedsKey && !unreviewedAiPages(d).length)
+    .filter((d) => !isScanDoc(d))
     .map((d) => ({ name: d.name, content: readableText(d.content) }))
     .filter((d) => letterCount(d.content) >= MIN_READABLE_LETTERS);
 }
 
+/** Tệp scan không còn tệp gốc trong phiên: không gửi được cho AI đọc. */
+export function scanDocsMissingFile(docs: GateDoc[] = [], hasFile: (id: string) => boolean = (id) => !!getCachedFile(id)): GateDoc[] {
+  return docs.filter((d) => isScanDoc(d) && (!d.id || !hasFile(d.id)));
+}
+
 /**
- * Cổng tạo đề: bắt buộc có tài liệu SGK có chữ; mọi trang do AI đọc từ ảnh phải được giáo viên soát;
- * tệp scan tải lên khi chưa có khóa Gemini phải được tải lại (sau khi nhập khóa) hoặc xóa.
- * Trả về thông báo lỗi (tiếng Việt) hoặc undefined.
+ * Cổng tạo đề: bắt buộc có tài liệu SGK — tài liệu chữ đọc được, hoặc ảnh/PDF scan còn tệp gốc (AI đọc trực tiếp).
+ * Tệp scan mất tệp gốc (tải lại trang) phải tải lại hoặc xóa. Trả về thông báo lỗi (tiếng Việt) hoặc undefined.
  */
-export function sourceGateError(docs: GateDoc[] = []): string | undefined {
+export function sourceGateError(docs: GateDoc[] = [], hasFile?: (id: string) => boolean): string | undefined {
   if (!docs.length) {
-    return 'Chưa tải tài liệu SGK của bài học. Bắt buộc tải tài liệu SGK (Word, TXT, PDF; ảnh chụp/PDF scan thì AI đọc trang (Gemini) để thầy cô soát) trước khi tạo đề để mọi câu hỏi có nguồn trích dẫn kiểm được.';
+    return 'Chưa tải tài liệu SGK của bài học. Bắt buộc tải tài liệu SGK (Word, TXT, PDF, ảnh chụp/PDF scan) trước khi tạo đề để mọi câu hỏi có nguồn trích dẫn.';
   }
-  const noKey = docs.filter((d) => d.scanNeedsKey);
-  if (noKey.length) {
-    return `${SCAN_NEEDS_KEY_MESSAGE}: ${noKey.map((d) => d.name).join(', ')} (hoặc xóa tệp này nếu không dùng).`;
+  const missing = scanDocsMissingFile(docs, hasFile);
+  if (missing.length) {
+    return `${SCAN_NEEDS_RELOAD_MESSAGE}: ${missing.map((d) => d.name).join(', ')} (tệp gốc không còn trong phiên — tải lại tệp, hoặc xóa nếu không dùng).`;
   }
-  const pending = docs.filter((d) => unreviewedAiPages(d).length);
-  if (pending.length) {
-    const list = pending.map((d) => `${d.name} (trang ${unreviewedAiPages(d).join(', ')})`).join('; ');
-    return `Chữ do AI đọc từ ảnh chưa được giáo viên soát: ${list}. Bấm "Xem & soát chữ", so từng trang với ảnh gốc, sửa cho đúng sách rồi bấm "Tôi đã soát trang này"; trang AI đọc lỗi thì "Đọc lại trang này bằng AI", tự dán chữ rồi soát, hoặc "Bỏ trang này" — app chỉ dùng chữ đã soát để tạo đề và dò trích dẫn.`;
-  }
-  if (!readableDocs(docs).length) {
+  if (!docs.some(isScanDoc) && !readableDocs(docs).length) {
     const names = docs.map((d) => d.name).join(', ');
-    return `Tài liệu đã tải (${names}) không có chữ đọc được (ảnh/PDF scan đọc ra quá ít chữ hoặc đã hủy đọc). Cần tài liệu SGK có chữ (Word, TXT, PDF có lớp chữ) hoặc ảnh/PDF scan rõ nét để AI đọc trang và dò được đoạn trích của từng câu.`;
+    return `Tài liệu đã tải (${names}) không có chữ đọc được. Cần tài liệu SGK có chữ (Word, TXT, PDF có lớp chữ) hoặc ảnh/PDF scan.`;
   }
   return undefined;
 }
@@ -293,6 +295,11 @@ export interface QuoteCheck {
 }
 
 /** Dò đoạn trích của một câu trong tài liệu đã tải (theo tệp được ghi nguồn nếu có). */
+/** Tên tệp để so nguồn: bỏ phần mở rộng tệp tài liệu (chỉ đuôi đã biết — giữ "Bai_11.12.13"), hoa/thường, dấu cách/gạch. */
+export function docBaseName(name: string): string {
+  return normalizeStrict(String(name ?? '').trim().replace(/\.(pdf|docx?|txt|md|csv|png|jpe?g|webp)$/i, ''));
+}
+
 export function checkQuote(quote: string | undefined, docName: string | undefined, docs: SourceDoc[]): QuoteCheck {
   const words = quoteWordCount(quote);
   if (!quote || !words) return { ok: false, reason: 'chưa có đoạn trích nguyên văn từ SGK' };
@@ -300,7 +307,7 @@ export function checkQuote(quote: string | undefined, docName: string | undefine
     return { ok: false, reason: `đoạn trích chỉ có ${words} từ (cần ≥ ${MIN_QUOTE_WORDS} từ nguyên văn)` };
   }
   let pool = docs;
-  const base = (name: string) => normalizeStrict(String(name ?? '').trim().replace(/\.[a-z0-9]{1,5}$/i, ''));
+  const base = docBaseName;
   const wanted = base(docName ?? '');
   if (wanted) {
     // Tên tệp phải khớp chính xác (bỏ phần mở rộng, hoa/thường, dấu cách/gạch) — không nhận chuỗi con
@@ -314,87 +321,4 @@ export function checkQuote(quote: string | undefined, docName: string | undefine
       ? `không tìm thấy đoạn trích trong tệp "${docName}"`
       : 'không tìm thấy đoạn trích trong tài liệu SGK đã tải',
   };
-}
-
-// ===================== Chữ đọc từ ảnh (AI đọc trang) =====================
-
-/** Văn bản dùng để dò trích dẫn của tài liệu scan: ghép các trang (đã sửa) kèm mốc trang như PDF có chữ; bỏ trang "Bỏ trang này". */
-export function ocrDocContent(pages: Array<{ page: number; text: string; skipped?: boolean }>): string {
-  return pages.filter((p) => !p.skipped).map((p) => `[Trang ${p.page}]:\n${p.text.trim()}`).join('\n\n');
-}
-
-interface LocTok { strict: string; loose: string; start: number; end: number }
-
-const WORD_RE = /[\p{L}\p{N}]+/gu;
-
-function locTokens(text: string): LocTok[] {
-  const out: LocTok[] = [];
-  const src = String(text ?? '').normalize('NFC');
-  for (const m of src.matchAll(WORD_RE)) {
-    const strict = normalizeStrict(m[0]).replace(/ /g, '');
-    if (!strict) continue;
-    out.push({ strict, loose: normalizeForMatch(m[0]).replace(/ /g, ''), start: m.index!, end: m.index! + m[0].length });
-  }
-  return out;
-}
-
-export interface NearPassage {
-  page: number;
-  /** Đoạn chữ đọc từ ảnh gần giống đoạn trích nhất (nguyên văn trên trang). */
-  text: string;
-  /** Độ giống 0–1 (chỉ để gợi ý; KHÔNG dùng để cho đạt). */
-  similarity: number;
-  /** Các từ (chuẩn hóa chặt) có trong đoạn chữ đọc từ ảnh mà không có trong đoạn trích — gợi ý chỗ AI đọc sai. */
-  differing: string[];
-}
-
-/**
- * Tìm đoạn trong chữ đọc từ ảnh giống đoạn trích nhất (chỉ để GỢI Ý cho giáo viên khi dò không thấy).
- * Căn chỉnh theo từ (Sellers): khớp chặt 0, chỉ khác dấu thanh/dấu mũ 0,25, khác hẳn/thêm/bớt 1.
- * Luật dò (checkQuote) không đổi — kết quả này không bao giờ làm một câu "đạt".
- */
-export function nearestPassage(quote: string | undefined, pages: Array<{ page: number; text: string }>): NearPassage | undefined {
-  const q = locTokens(quote ?? '');
-  const m = q.length;
-  if (!m) return undefined;
-  let best: { cost: number; page: number; text: string; startTok: number; endTok: number; toks: LocTok[] } | undefined;
-  for (const pg of pages) {
-    const toks = locTokens(pg.text);
-    if (!toks.length) continue;
-    // prev[i]: giá nhỏ nhất khớp q[0..i) kết thúc tại vị trí j hiện tại; startPrev[i]: chỉ số từ bắt đầu tương ứng
-    let prev = new Float64Array(m + 1);
-    let cur = new Float64Array(m + 1);
-    let sPrev = new Int32Array(m + 1);
-    let sCur = new Int32Array(m + 1);
-    for (let i = 0; i <= m; i++) { prev[i] = i; sPrev[i] = 0; }
-    const consider = (cost: number, start: number, endTok: number) => {
-      if (!best || cost < best.cost - 1e-9) best = { cost, page: pg.page, text: pg.text, startTok: start, endTok, toks };
-    };
-    for (let j = 1; j <= toks.length; j++) {
-      cur[0] = 0;
-      sCur[0] = j;
-      const t = toks[j - 1];
-      for (let i = 1; i <= m; i++) {
-        const qt = q[i - 1];
-        const subCost = qt.strict === t.strict ? 0 : qt.loose === t.loose ? 0.25 : 1;
-        let v = prev[i - 1] + subCost;
-        let s = sPrev[i - 1];
-        if (cur[i - 1] + 1 < v) { v = cur[i - 1] + 1; s = sCur[i - 1]; }
-        if (prev[i] + 1 < v) { v = prev[i] + 1; s = sPrev[i]; }
-        cur[i] = v;
-        sCur[i] = s;
-      }
-      consider(cur[m], sCur[m], j);
-      [prev, cur] = [cur, prev];
-      [sPrev, sCur] = [sCur, sPrev];
-    }
-  }
-  if (!best) return undefined;
-  const b = best as { cost: number; page: number; text: string; startTok: number; endTok: number; toks: LocTok[] };
-  if (b.endTok <= b.startTok) return undefined;
-  const window = b.toks.slice(b.startTok, b.endTok);
-  const text = b.text.normalize('NFC').slice(window[0].start, window[window.length - 1].end).replace(/\s+/g, ' ').trim();
-  const qSet = new Set(q.map((t) => t.strict));
-  const differing = Array.from(new Set(window.map((t) => t.strict).filter((t) => !qSet.has(t))));
-  return { page: b.page, text, similarity: Math.max(0, 1 - b.cost / m), differing };
 }

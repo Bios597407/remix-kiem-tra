@@ -367,59 +367,20 @@ export interface ExamSpecificationRow {
   score: number;
 }
 
-/**
- * Nguồn chữ của một trang scan: 'ai' = Gemini chép từ ảnh trang (cách duy nhất hiện nay);
- * 'ocr' = dữ liệu cũ do máy đọc chữ cục bộ (đã gỡ) — phải soát lại hoặc đọc lại bằng AI trước khi dùng.
- */
-export type OcrPageSource = 'ai' | 'ocr';
-
-/** Một trang chữ đọc từ ảnh/PDF scan (AI đọc trang). */
-export interface OcrPage {
-  /** Số trang (1-based) trong tệp gốc. */
-  page: number;
-  /** Chữ hiện dùng để dò trích dẫn (đã qua giáo viên sửa nếu có). */
-  text: string;
-  /** Chữ AI đọc được ban đầu (giữ để đối chiếu/khôi phục). */
-  rawText: string;
-  /** Độ tin cậy (chỉ có ở dữ liệu cũ đọc bằng máy; trang AI đọc = 0, không dùng). */
-  confidence: number;
-  /** Giáo viên đã sửa chữ của trang này. */
-  edited?: boolean;
-  /** Nguồn chữ của trang; thiếu = dữ liệu cũ (máy đọc). */
-  source?: OcrPageSource;
-  /** Giáo viên đã so chữ với ảnh gốc và bấm "Tôi đã soát trang này" (BẮT BUỘC với mọi trang). */
-  reviewed?: boolean;
-  /** AI đọc trang lỗi (mạng, bị chặn, từ chối chép...): chữ để trống, ghi lí do cho giáo viên. */
-  error?: string;
-  /** Giáo viên bấm "Bỏ trang này": trang không dùng chữ (trống chủ ý), không chặn tài liệu. */
-  skipped?: boolean;
-}
-
-export interface OcrInfo {
-  /** 'gemini': AI đọc trang. Dữ liệu cũ đã lưu có thể ghi bộ đọc khác (đã gỡ) — trang của nó coi như chưa soát. */
-  engine: string;
-  lang: string;
-  pages: OcrPage[];
-  /** Tổng số trang của tệp gốc (có thể lớn hơn số trang đã đọc khi vượt giới hạn hoặc bị hủy). */
-  totalPages: number;
-  /** Chỉ đọc một phần (vượt giới hạn số trang). */
-  truncated?: boolean;
-  /** Giáo viên hủy giữa chừng — chỉ có các trang đã đọc xong. */
-  cancelled?: boolean;
-  /** Mô hình Gemini đã đọc trang. */
-  aiModel?: string;
-  at: number;
-}
-
 export interface UploadedDocItem {
   id: string;
   name: string;
   content: string;
   size: number;
   mimeType?: string;
-  /** Có khi chữ của tệp được đọc từ ảnh/PDF scan (AI đọc trang); `content` khi đó ghép từ ocr.pages[].text. */
-  ocr?: OcrInfo;
-  /** Ảnh/PDF scan tải lên khi CHƯA có khóa Gemini: không đọc được, tệp không tính là có chữ. */
+  /**
+   * Ảnh/PDF scan: app KHÔNG đọc chữ; tệp gốc (cache trong phiên) được gửi thẳng cho Gemini tự đọc khi ra đề.
+   * Trích dẫn từ tệp này không dò tự động — giáo viên đối chiếu bằng mắt.
+   */
+  scan?: boolean;
+  /** Dữ liệu cũ (bản AI đọc trang): bỏ qua phần chữ cũ, coi là tệp scan. */
+  ocr?: unknown;
+  /** Dữ liệu cũ (bản AI đọc trang, chưa có khóa): coi là tệp scan. */
   scanNeedsKey?: boolean;
 }
 

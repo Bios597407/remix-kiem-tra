@@ -6,6 +6,8 @@ import {
   YccdItem,
   CognitiveLevel,
 } from '../types/exam';
+import { isScanDoc } from '../utils/sourceMatcher';
+import { getCachedFileAsBase64 } from '../utils/memoryManager';
 import {
   fetchGeminiWithFallback,
   extractTextFromGeminiResponse,
@@ -52,7 +54,7 @@ export function inferMucToiDaFromVerb(verb: string, text: string): CognitiveLeve
 }
 
 export async function extractStructuredContentFromDocs(
-  docs: Array<{ id: string; name: string; content: string; size: number; mimeType?: string }>,
+  docs: Array<{ id: string; name: string; content: string; size: number; mimeType?: string; scan?: boolean; ocr?: unknown; scanNeedsKey?: boolean }>,
   config: Partial<ExamConfig>,
   apiKey?: string,
   onProgress?: (msg: string) => void
@@ -129,7 +131,7 @@ NHIỆM VỤ ĐẶC BIỆT: Phân tích toàn diện tài liệu được nạp 
 THÔNG TIN TÀI LIỆU NẠP VÀO:
 - Gợi ý phân tích ban đầu từ heuristic: Môn ${heuristic.subject}, Bộ sách ${heuristic.textbook}${heuristic.grade ? `, Lớp ${heuristic.grade}` : ''}
 - Danh sách tài liệu đính kèm:
-${docs.map((d, i) => `File ${i + 1} (${d.name}): ${(d.content || '').slice(0, 8000)}`).join('\n---\n')}
+${docs.map((d, i) => `File ${i + 1} (${d.name}): ${isScanDoc(d) ? '(ảnh/PDF scan — tệp gốc đính kèm, hãy tự đọc kĩ chữ, sơ đồ, bảng, hình trong tệp)' : (d.content || '').slice(0, 8000)}`).join('\n---\n')}
 
 RÀNG BUỘC NGHIÊM NGẶT SCHEMA JSON:
 TRẢ VỀ DUY NHẤT MỘT JSON OBJECT CÓ CẤU TRÚC:
@@ -173,11 +175,18 @@ TRẢ VỀ DUY NHẤT MỘT JSON OBJECT CÓ CẤU TRÚC:
 
   onProgress?.('Đang gửi yêu cầu trích xuất cấu trúc chuẩn sang Gemini AI...');
 
+  // Ảnh/PDF scan: gửi thẳng tệp gốc cho Gemini tự đọc (app không đọc chữ tệp scan).
+  const parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [{ text: promptText }];
+  for (const d of docs.filter((x) => isScanDoc(x))) {
+    const b64 = await getCachedFileAsBase64(d.id).catch(() => null);
+    if (b64) parts.push({ inlineData: { mimeType: b64.mimeType, data: b64.base64 } });
+  }
+
   try {
     let rawText = '';
     try {
       const { data } = await fetchGeminiWithFallback(
-        { contents: [{ parts: [{ text: promptText }] }] },
+        { contents: [{ parts }] },
         activeApiKey,
         { temperature: 0.1, responseMimeType: 'application/json' }
       );
