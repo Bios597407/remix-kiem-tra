@@ -6,16 +6,22 @@ import {
   QuestionItem,
   ExamConfig,
 } from '../types/exam';
-import { generateCauAllocation, getUnifiedMatrixSpecData, LEGACY_TLN_PRESETS, PRESETS } from '../utils/cv7991Engine';
+import {
+  generateCauAllocation, getUnifiedMatrixSpecData, LEGACY_TLN_PRESETS, PRESETS, DS_SUB_LEVELS,
+} from '../utils/cv7991Engine';
+import { buildMatrixTemplateModel } from '../utils/matrixTemplate';
+import { buildSpecTemplateModel } from '../utils/specTemplate';
+import { buildManualAssessmentPlan } from '../utils/manualAssessmentPlan';
+import { applyReviewResult } from '../services/levelReviewer';
 // Mẫu 3 phần của giáo viên: preset hiển thị không còn Trả lời ngắn; bộ giải vẫn kiểm cấu hình có TLN qua preset cũ (nội bộ)
 const ALL_PRESETS = { ...PRESETS, ...LEGACY_TLN_PRESETS };
 import { runCv7991Audit } from '../utils/cv7991Audit';
-import { ensureExactQuestionCount, applyScoringRules, mergeTfExplanationPatches } from '../services/aiGenerator';
+import { ensureExactQuestionCount, applyScoringRules, mergeTfExplanationPatches, buildDsLevelRulePrompt } from '../services/aiGenerator';
 import { exportToAzotaFormat } from '../utils/azotaExporter';
 import { buildStandardExamDocx } from '../utils/docxExporter';
 import { generateShuffledCodes } from '../utils/examShuffler';
 import { checkQuote, nearestPassage, ocrDocContent, readableDocs, sourceGateError } from '../utils/sourceMatcher';
-import { checkExamPrinciples, wordingIssues } from '../utils/examPrinciples';
+import { checkExamPrinciples, wordingIssues, questionContentHash, questionsNeedingReview } from '../utils/examPrinciples';
 import { isScannedPdf } from '../utils/fileParser';
 import { answerIntegrityError, checkAnswerIntegrity } from '../utils/answerIntegrity';
 import {
@@ -50,7 +56,7 @@ export function runAdaptationTests(): TestGroupResult {
   const testCases = [
     { name: 'THPT Khối 12 Toán (1 Nội dung, Không TLN, Tự luận tính theo câu)', grade: '12', subject: 'Toán học', contentCount: 1, showTln: false },
     { name: 'THPT Khối 11 Vật lý (3 Nội dung, Có TLN, Tự luận tính theo câu)', grade: '11', subject: 'Vật lý', contentCount: 3, showTln: true },
-    { name: 'THPT Khối 10 Hóa học (12 Nội dung, Preset 3-4-3)', grade: '10', subject: 'Hóa học', contentCount: 12, showTln: false },
+    { name: 'THPT Khối 10 Hóa học (12 Nội dung, Preset 4-3-3 mặc định)', grade: '10', subject: 'Hóa học', contentCount: 12, showTln: false },
     { name: 'THCS Khối 9 Sinh học (30 Nội dung biên)', grade: '9', subject: 'Sinh học', contentCount: 30, showTln: false },
     { name: 'THCS Khối 8 Tin học (5 Nội dung, Có bảng năng lực)', grade: '8', subject: 'Tin học', contentCount: 5, showTln: false },
   ];
@@ -74,9 +80,11 @@ export function runAdaptationTests(): TestGroupResult {
       },
     ];
 
+    // Đổi 3-4-3 → 4-3-3 (mẫu mặc định của giáo viên): với luật Đ/S a Biết – b Hiểu – c, d Vận dụng, mẫu 3-4-3
+    // (4 câu Đ/S = 2,0đ VD + Tự luận ≥ 1,0đ VD = 3,0đ) không còn điểm VD cho Phần I → vô nghiệm có lí do (nhóm 12 kiểm).
     const luat: LuatConfig = {
-      ...(tc.showTln ? ALL_PRESETS['3-2-2-3'].luat : PRESETS['3-4-3'].luat),
-      presetName: tc.showTln ? '3-2-2-3' : '3-4-3',
+      ...(tc.showTln ? ALL_PRESETS['3-2-2-3'].luat : PRESETS['4-3-3'].luat),
+      presetName: tc.showTln ? '3-2-2-3' : '4-3-3',
     };
 
     const allocResult = generateCauAllocation(chuDeList, luat);
@@ -109,12 +117,13 @@ export function runAdaptationTests(): TestGroupResult {
 export function runReferenceFixtureTest(): TestGroupResult {
   const logs: string[] = [];
 
-  // Construct Fixture: ND1, ND2, ND3
-  // Fixture spec in prompt:
-  // Unit price 0.25 for all sub-items/questions, essay by sub-item
-  // ND1: NLC Biet 4, NLC VanDung 2; DS Biet 2, DS VanDung 2; TL Biet 2, TL VanDung 2. (Total sub-items = 14 * 0.25 = 3.5đ)
-  // ND2: NLC Biet 4, NLC Hieu 2; DS Biet 2, DS Hieu 2; TL Biet 2, TL Hieu 2. (Total sub-items = 14 * 0.25 = 3.5đ)
-  // ND3: NLC Hieu 2, NLC VanDung 2; DS Hieu 2, DS VanDung 2; TL Hieu 2, TL VanDung 2. (Total sub-items = 12 * 0.25 = 3.0đ)
+  // Construct Fixture: ND1, ND2, ND3 (đơn giá 0,25 cho mọi câu/ý, tự luận tính theo ý)
+  // SỬA THEO LUẬT a Biết – b Hiểu – c, d Vận dụng (K18): bản cũ có 12 ý Đ/S không ghi số câu/nhãn ý và chia mức theo
+  // cặp ý (ND1 B2+VD2, ND2 B2+H2, ND3 H2+VD2) – trái luật mới. ND2 không có YCCĐ Vận dụng nên không chứa được câu Đ/S
+  // (ý c, d Vận dụng, K8). Bố trí lại để GIỮ NGUYÊN mọi kỳ vọng của fixture: 16/12/12 ý, 4,0/3,0/3,0 điểm, 35%/35%/30%, 10,0đ.
+  // ND1: Đ/S câu 1, 2 (ý a B, b H, c-d VD → B2 H2 VD4); NLC B2, VD2; TL VD2. (14 ý = 3,5đ)
+  // ND2: NLC B6, H2; TL B3, H3. (14 ý = 3,5đ)
+  // ND3: Đ/S câu 3 (B1 H1 VD2); NLC B2, H2; TL H2, VD2. (12 ý = 3,0đ)
   
   const chuDeList: ChuDeItem[] = [
     {
@@ -154,39 +163,34 @@ export function runReferenceFixtureTest(): TestGroupResult {
 
   // Construct explicit cauList for Fixture
   const cauList: CauItem[] = [];
+  const ds = (cauSo: number, noiDungId: string, codes: Record<'a' | 'b' | 'c' | 'd', string>) =>
+    (['a', 'b', 'c', 'd'] as const).forEach((y) => cauList.push({
+      id: `DS${cauSo}_${y}`, noiDungId, dang: 'DS', muc: y === 'a' ? 'Biet' : y === 'b' ? 'Hieu' : 'VanDung',
+      cauSo, y, diem: 0.25, maYCCD: [codes[y]],
+    }));
+  const add = (prefix: string, noiDungId: string, dang: CauItem['dang'], muc: CauItem['muc'], n: number, ma: string) => {
+    for (let i = 1; i <= n; i++) cauList.push({ id: `${prefix}_${i}`, noiDungId, dang, muc, diem: 0.25, maYCCD: [ma] });
+  };
 
-  // ND1 (14 ý × 0.25 = 3.5đ):
-  // NLC Biet 4, NLC VanDung 2
-  for (let i = 1; i <= 4; i++) cauList.push({ id: `NLC_ND1_B_${i}`, noiDungId: 'ND1', dang: 'NLC', muc: 'Biet', diem: 0.25, maYCCD: ['ND1.1'] });
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `NLC_ND1_VD_${i}`, noiDungId: 'ND1', dang: 'NLC', muc: 'VanDung', diem: 0.25, maYCCD: ['ND1.2'] });
-  // DS Biet 2, DS VanDung 2
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `DS_ND1_B_${i}`, noiDungId: 'ND1', dang: 'DS', muc: 'Biet', diem: 0.25, maYCCD: ['ND1.1'] });
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `DS_ND1_VD_${i}`, noiDungId: 'ND1', dang: 'DS', muc: 'VanDung', diem: 0.25, maYCCD: ['ND1.2'] });
-  // TL Biet 2, TL VanDung 2
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `TL_ND1_B_${i}`, noiDungId: 'ND1', dang: 'TL', muc: 'Biet', diem: 0.25, maYCCD: ['ND1.1'] });
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `TL_ND1_VD_${i}`, noiDungId: 'ND1', dang: 'TL', muc: 'VanDung', diem: 0.25, maYCCD: ['ND1.2'] });
+  // ND1 (14 ý × 0.25 = 3.5đ) — ý b mức Hiểu đo YCCĐ Vận dụng ND1.2 (mức tối đa cao hơn, hợp lệ K8)
+  ds(1, 'ND1', { a: 'ND1.1', b: 'ND1.2', c: 'ND1.2', d: 'ND1.2' });
+  ds(2, 'ND1', { a: 'ND1.1', b: 'ND1.2', c: 'ND1.2', d: 'ND1.2' });
+  add('NLC_ND1_B', 'ND1', 'NLC', 'Biet', 2, 'ND1.1');
+  add('NLC_ND1_VD', 'ND1', 'NLC', 'VanDung', 2, 'ND1.2');
+  add('TL_ND1_VD', 'ND1', 'TL', 'VanDung', 2, 'ND1.2');
 
-  // ND2 (14 ý × 0.25 = 3.5đ):
-  // NLC Biet 4, NLC Hieu 2
-  for (let i = 1; i <= 4; i++) cauList.push({ id: `NLC_ND2_B_${i}`, noiDungId: 'ND2', dang: 'NLC', muc: 'Biet', diem: 0.25, maYCCD: ['ND2.1'] });
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `NLC_ND2_H_${i}`, noiDungId: 'ND2', dang: 'NLC', muc: 'Hieu', diem: 0.25, maYCCD: ['ND2.2'] });
-  // DS Biet 2, DS Hieu 2
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `DS_ND2_B_${i}`, noiDungId: 'ND2', dang: 'DS', muc: 'Biet', diem: 0.25, maYCCD: ['ND2.1'] });
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `DS_ND2_H_${i}`, noiDungId: 'ND2', dang: 'DS', muc: 'Hieu', diem: 0.25, maYCCD: ['ND2.2'] });
-  // TL Biet 2, TL Hieu 2
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `TL_ND2_B_${i}`, noiDungId: 'ND2', dang: 'TL', muc: 'Biet', diem: 0.25, maYCCD: ['ND2.1'] });
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `TL_ND2_H_${i}`, noiDungId: 'ND2', dang: 'TL', muc: 'Hieu', diem: 0.25, maYCCD: ['ND2.2'] });
+  // ND2 (14 ý × 0.25 = 3.5đ)
+  add('NLC_ND2_B', 'ND2', 'NLC', 'Biet', 6, 'ND2.1');
+  add('NLC_ND2_H', 'ND2', 'NLC', 'Hieu', 2, 'ND2.2');
+  add('TL_ND2_B', 'ND2', 'TL', 'Biet', 3, 'ND2.1');
+  add('TL_ND2_H', 'ND2', 'TL', 'Hieu', 3, 'ND2.2');
 
-  // ND3 (12 ý × 0.25 = 3.0đ):
-  // NLC Hieu 2, NLC VanDung 2
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `NLC_ND3_H_${i}`, noiDungId: 'ND3', dang: 'NLC', muc: 'Hieu', diem: 0.25, maYCCD: ['ND3.1'] });
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `NLC_ND3_VD_${i}`, noiDungId: 'ND3', dang: 'NLC', muc: 'VanDung', diem: 0.25, maYCCD: ['ND3.2'] });
-  // DS Hieu 2, DS VanDung 2
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `DS_ND3_H_${i}`, noiDungId: 'ND3', dang: 'DS', muc: 'Hieu', diem: 0.25, maYCCD: ['ND3.1'] });
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `DS_ND3_VD_${i}`, noiDungId: 'ND3', dang: 'DS', muc: 'VanDung', diem: 0.25, maYCCD: ['ND3.2'] });
-  // TL Hieu 2, TL VanDung 2
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `TL_ND3_H_${i}`, noiDungId: 'ND3', dang: 'TL', muc: 'Hieu', diem: 0.25, maYCCD: ['ND3.1'] });
-  for (let i = 1; i <= 2; i++) cauList.push({ id: `TL_ND3_VD_${i}`, noiDungId: 'ND3', dang: 'TL', muc: 'VanDung', diem: 0.25, maYCCD: ['ND3.2'] });
+  // ND3 (12 ý × 0.25 = 3.0đ) — ý a mức Biết đo YCCĐ Hiểu ND3.1 (ND3 không có YCCĐ Biết)
+  ds(3, 'ND3', { a: 'ND3.1', b: 'ND3.1', c: 'ND3.2', d: 'ND3.2' });
+  add('NLC_ND3_B', 'ND3', 'NLC', 'Biet', 2, 'ND3.1');
+  add('NLC_ND3_H', 'ND3', 'NLC', 'Hieu', 2, 'ND3.1');
+  add('TL_ND3_H', 'ND3', 'TL', 'Hieu', 2, 'ND3.1');
+  add('TL_ND3_VD', 'ND3', 'TL', 'VanDung', 2, 'ND3.2');
 
   const luat: LuatConfig = {
     nlcCount: 16,
@@ -344,8 +348,10 @@ export function runBoundaryTests(): TestGroupResult {
       ],
     }],
   }];
+  // Cấu trúc 4-3-3 (16 NLC + 3 Đ/S + 3 TL) thay cho 12/4/3 cũ: với luật Đ/S a Biết – b Hiểu – c, d Vận dụng,
+  // 12/4/3 với mục tiêu 4/3/3 không còn nghiệm có VD ở Phần I (xem nhóm 12). Không đặt presetName → đi bộ giải tổng quát.
   const luatStandard: LuatConfig = {
-    nlcCount: 12, nlcPrice: 0.25, dsCount: 4, dsSubItems: 4, dsPricePerSub: 0.25,
+    nlcCount: 16, nlcPrice: 0.25, dsCount: 3, dsSubItems: 4, dsPricePerSub: 0.25,
     tlnCount: 0, tlnPrice: 0.5, tlCount: 3, tlUnit: 'cau', tlPrice: 1.0,
     bietTarget: 4.0, hieuTarget: 3.0, vanDungTarget: 3.0, tolerance: 0,
   };
@@ -650,8 +656,9 @@ export function runAiAndExportIntegrityTests(): TestGroupResult {
       }],
     },
   ];
-  const alloc = generateCauAllocation(chuDeDummy, PRESETS['3-4-3'].luat);
-  const unifiedData = getUnifiedMatrixSpecData(chuDeDummy, alloc.cauList, PRESETS['3-4-3'].luat);
+  // Dùng mẫu mặc định 4-3-3: mẫu 3-4-3 vô nghiệm theo luật Đ/S a–b–c,d (nhóm 12).
+  const alloc = generateCauAllocation(chuDeDummy, PRESETS['4-3-3'].luat);
+  const unifiedData = getUnifiedMatrixSpecData(chuDeDummy, alloc.cauList, PRESETS['4-3-3'].luat);
   const wordDataValid = unifiedData.rows.length === 1 && unifiedData.grandTotalScore === 10.0 && unifiedData.levelGrandTotals.Biet.score === 4.0;
   if (wordDataValid) passedCount++;
   logs.push(`Test 5 (Khung Ma trận & Bản đặc tả Unified Table Data): ${wordDataValid ? 'ĐẠT (Khớp 100% Phụ lục CV 7991, 10.0đ)' : 'THẤT BẠI'}`);
@@ -746,7 +753,7 @@ export function runAiAndExportIntegrityTests(): TestGroupResult {
   if (isDocxValid) passedCount++;
   logs.push(`Test 6 (Form chuẩn xuất Đề kiểm tra Word .docx thực sự - A4, TNR 12pt, mốc 7.5cm, 3 cấp học): ${isDocxValid ? 'ĐẠT (Khớp 100% quy định A4, lề 2.5/2.0cm, 12pt, căn 7.5cm, 2 khối đầu trang, đáp án & rubric cho Tiểu học/THCS/THPT)' : 'THẤT BẠI'}`);
 
-  const mismatchedExam = runCv7991Audit(chuDeDummy, alloc.cauList, PRESETS['3-4-3'].luat, {
+  const mismatchedExam = runCv7991Audit(chuDeDummy, alloc.cauList, PRESETS['4-3-3'].luat, {
     grade: '12',
     subject: 'Công nghệ',
     examOrigin: { grade: '12', subject: 'Toán học' },
@@ -813,6 +820,14 @@ export function runPrinciple4MatrixTests(): TestGroupResult {
   for (const key of Object.keys(ALL_PRESETS)) {
     const luat = ALL_PRESETS[key].luat;
     const alloc = generateCauAllocation(chuDe, luat);
+    if (key === '3-4-3') {
+      // Luật Đ/S a Biết – b Hiểu – c, d Vận dụng: 4 câu Đ/S = 2,0đ VD, Tự luận ≥ 1 câu VD = 1,0đ → đủ 3,0đ VD, Phần I
+      // không còn câu VD (trái P4) nếu giữ 4/3/3 điểm. Kỳ vọng: báo vô nghiệm nêu đúng mâu thuẫn, không dựng ma trận lách luật.
+      check('Mẫu 3-4-3: báo vô nghiệm vì mâu thuẫn luật Đ/S a–b–c,d với P4', !!alloc.unsolvableReason && alloc.cauList.length === 0
+        && /mâu thuẫn/.test(alloc.unsolvableReason) && /3,25/.test(alloc.unsolvableReason) && /4-3-3/.test(alloc.unsolvableReason),
+        alloc.unsolvableReason?.slice(0, 120));
+      continue;
+    }
     const audit = runCv7991Audit(chuDe, alloc.cauList, luat, { grade: '12', subject: 'Toán' });
     const k16 = audit.checks.find((c) => c.id === 'K16');
     const blocking = audit.checks.filter((c) => !c.passed && c.id !== 'K12' && (c.type === 'ERROR' || c.id === 'K5'));
@@ -821,7 +836,8 @@ export function runPrinciple4MatrixTests(): TestGroupResult {
   }
 
   // (2) Ma trận sửa tay: đổi mọi câu VD của Phần I về Hiểu → K16 LỖI, không duyệt được
-  const luat343 = PRESETS['3-4-3'].luat;
+  // Dùng mẫu mặc định 4-3-3 (có câu VD ở Phần I); mẫu 3-4-3 vô nghiệm theo luật Đ/S a–b–c,d nên không còn làm nền được.
+  const luat343 = PRESETS['4-3-3'].luat;
   const base = generateCauAllocation(chuDe, luat343).cauList;
   const noVdPart1 = base.map((c) => (c.dang === 'NLC' && c.muc === 'VanDung' ? { ...c, muc: 'Hieu' as const } : c));
   const auditManual = runCv7991Audit(chuDe, noVdPart1, luat343, { grade: '12', subject: 'Toán' });
@@ -1274,6 +1290,189 @@ export function runFigureEveryThreeTests(): TestGroupResult {
 }
 
 /**
+ * 12. LUẬT PHẦN II: mỗi câu Đúng/Sai có ý a Biết, ý b Hiểu, ý c và ý d Vận dụng (K18 – khóa duyệt/xuất).
+ */
+export function runDsSubLevelRuleTests(): TestGroupResult {
+  const logs: string[] = [];
+  let total = 0;
+  let passed = 0;
+  const check = (name: string, ok: boolean, detail = '') => {
+    total++;
+    if (ok) passed++;
+    logs.push(`${ok ? 'ĐẠT' : 'THẤT BẠI'} – ${name}${detail ? ` (${detail})` : ''}`);
+  };
+  const LV = ['Biet', 'Hieu', 'VanDung'] as const;
+  const nd = (n: number, levels: Array<'Biet' | 'Hieu' | 'VanDung'> = ['Biet', 'Hieu', 'VanDung'], trongSo = 1) => ({
+    id: `ND${n}`, ten: `Nội dung ${n}`, trongSo,
+    yccd: levels.map((muc, i) => ({ ma: `ND${n}.${i + 1}`, noiDung: `YCCĐ ${muc} ${n}`, mucToiDa: muc })),
+  });
+  const ctxAudit = { grade: '9', subject: 'Khoa học tự nhiên' };
+  const blocking = (audit: AuditReport) => audit.checks.filter((c) => !c.passed && c.id !== 'K12' && (c.type === 'ERROR' || c.id === 'K5'));
+  const dsGroups = (cauList: CauItem[]) => {
+    const map = new Map<number, CauItem[]>();
+    cauList.filter((c) => c.dang === 'DS').forEach((c) => map.set(c.cauSo!, [...(map.get(c.cauSo!) ?? []), c]));
+    return [...map.entries()].sort(([a], [b]) => a - b);
+  };
+  const followsRule = (cauList: CauItem[]) => dsGroups(cauList).every(([, items]) =>
+    items.map((c) => `${c.y}:${c.muc}`).sort().join(',') === 'a:Biet,b:Hieu,c:VanDung,d:VanDung');
+
+  // (1) Mẫu 4-3-3 mặc định, 3 nội dung đủ ba mức
+  const luat = PRESETS['4-3-3'].luat;
+  const chuDe: ChuDeItem[] = [{ id: 'CD1', ten: 'Chủ đề', noiDung: [nd(1), nd(2), nd(3)] }];
+  const alloc = generateCauAllocation(chuDe, luat);
+  const audit = runCv7991Audit(chuDe, alloc.cauList, luat, ctxAudit);
+  const groups = dsGroups(alloc.cauList);
+  check('4-3-3 (3 nội dung): đủ 3 câu Đ/S, mỗi câu a Biết – b Hiểu – c, d Vận dụng',
+    !alloc.unsolvableReason && groups.length === 3 && groups.every(([, it]) => it.length === 4) && followsRule(alloc.cauList),
+    groups.map(([q, it]) => `C${q}: ${it.map((c) => `${c.y}=${c.muc}`).join(' ')}`).join(' | '));
+  const m = getUnifiedMatrixSpecData(chuDe, alloc.cauList, luat);
+  const lv = LV.map((l) => m.levelGrandTotals[l].score);
+  check('Tổng 10,0 điểm; điểm theo mức đúng mục tiêu 4,0/3,0/3,0', m.grandTotalScore === 10 && lv[0] === 4 && lv[1] === 3 && lv[2] === 3,
+    `tổng ${m.grandTotalScore}; Biết ${lv[0]}, Hiểu ${lv[1]}, VD ${lv[2]}`);
+  const dsLv = LV.map((l) => `${m.typeLevelTotals.DS[l].count} ý/${m.typeLevelTotals.DS[l].score}đ`);
+  check('Phần II đóng góp đúng 3 ý/0,75đ Biết + 3 ý/0,75đ Hiểu + 6 ý/1,5đ Vận dụng',
+    m.typeLevelTotals.DS.Biet.count === 3 && m.typeLevelTotals.DS.Hieu.count === 3 && m.typeLevelTotals.DS.VanDung.count === 6
+    && m.typeLevelTotals.DS.Biet.score === 0.75 && m.typeLevelTotals.DS.Hieu.score === 0.75 && m.typeLevelTotals.DS.VanDung.score === 1.5,
+    dsLv.join(' | '));
+  const k = (id: string) => audit.checks.find((c) => c.id === id);
+  check('K8, K16, K18 đạt; không còn lỗi chặn duyệt (K5 đạt)', !!k('K8')?.passed && !!k('K16')?.passed && !!k('K18')?.passed
+    && k('K18')?.type === 'ERROR' && blocking(audit).length === 0, blocking(audit).map((c) => c.id).join(',') || 'không lỗi');
+  check('K17 không cảnh báo vô nghĩa ở Phần II (ý c, d VD là bắt buộc)', !!k('K17')?.passed && /Phần II/.test(k('K17')?.demDuoc || ''),
+    k('K17')?.demDuoc);
+  check('Nhiều nội dung đạt VD → 3 câu Đ/S rải cho 3 nội dung khác nhau',
+    new Set(groups.map(([, it]) => it[0].noiDungId)).size === 3 && groups.every(([, it]) => new Set(it.map((c) => c.noiDungId)).size === 1),
+    groups.map(([q, it]) => `C${q}→${it[0].noiDungId}`).join(', '));
+
+  // YCCĐ từng ý đúng mức (có YCCĐ đúng mức thì không lấy mức cao hơn; không bao giờ thấp hơn)
+  const yccdLevel = (code: string) => chuDe[0].noiDung.flatMap((n) => n.yccd).find((y) => y.ma === code)?.mucToiDa;
+  const exactYccd = alloc.cauList.filter((c) => c.dang === 'DS').every((c) => c.maYCCD.length === 1 && yccdLevel(c.maYCCD[0]) === c.muc);
+  check('Mỗi ý gán YCCĐ đúng mức của ý (a→YCCĐ Biết, b→Hiểu, c, d→Vận dụng)', exactYccd);
+
+  // Trọng số lệch (10 : 1 : 1) vẫn rải, không dồn hết vào nội dung nặng nhất
+  const chuDeSkew: ChuDeItem[] = [{ id: 'CD1', ten: 'Chủ đề', noiDung: [nd(1, undefined, 10), nd(2), nd(3)] }];
+  const allocSkew = generateCauAllocation(chuDeSkew, luat);
+  check('Trọng số 10:1:1 → Đ/S vẫn rải 3 nội dung', new Set(dsGroups(allocSkew.cauList).map(([, it]) => it[0].noiDungId)).size === 3);
+
+  // Chỉ 1 nội dung đạt VD → cả 3 câu ở nội dung đó; ý a/b dùng YCCĐ cao hơn khi thiếu YCCĐ đúng mức, không thấp hơn
+  const chuDeOne: ChuDeItem[] = [{ id: 'CD1', ten: 'Chủ đề', noiDung: [nd(1, ['Biet', 'Hieu']), nd(2, ['Hieu', 'VanDung']), nd(3, ['Biet'])] }];
+  const allocOne = generateCauAllocation(chuDeOne, luat);
+  const auditOne = runCv7991Audit(chuDeOne, allocOne.cauList, luat, ctxAudit);
+  const rank = { Biet: 1, Hieu: 2, VanDung: 3 } as const;
+  const lvOne = (code: string) => chuDeOne[0].noiDung.flatMap((n) => n.yccd).find((y) => y.ma === code)?.mucToiDa;
+  check('Chỉ ND2 đạt VD → Đ/S đều ở ND2, đúng luật, K8 đạt, ý không nhận YCCĐ thấp hơn mức',
+    !allocOne.unsolvableReason && dsGroups(allocOne.cauList).every(([, it]) => it.every((c) => c.noiDungId === 'ND2'))
+    && followsRule(allocOne.cauList) && !!auditOne.checks.find((c) => c.id === 'K8')?.passed
+    && allocOne.cauList.filter((c) => c.dang === 'DS').every((c) => rank[lvOne(c.maYCCD[0])!] >= rank[c.muc]),
+    allocOne.unsolvableReason || dsGroups(allocOne.cauList).map(([q, it]) => `C${q}: ${it.map((c) => `${c.y}${c.maYCCD[0]}`).join(',')}`).join(' | '));
+
+  // (2) Bảng câu sửa tay sai luật → K18 LỖI, khóa duyệt
+  const wrongA = alloc.cauList.map((c) => (c.id === 'DS1_a' ? { ...c, muc: 'Hieu' as const } : c));
+  const auditA = runCv7991Audit(chuDe, wrongA, luat, ctxAudit);
+  const k18A = auditA.checks.find((c) => c.id === 'K18');
+  check('Sửa tay ý a câu 1 thành Hiểu → K18 LỖI nêu đúng "Câu 1 ý a", khóa duyệt',
+    !!k18A && !k18A.passed && k18A.type === 'ERROR' && /Câu 1 ý a/.test(k18A.details) && !auditA.passed, k18A?.details.slice(0, 110));
+  const wholeQuestion = alloc.cauList.map((c) => (c.dang === 'DS' && c.cauSo === 2 ? { ...c, muc: 'VanDung' as const } : c));
+  const auditW = runCv7991Audit(chuDe, wholeQuestion, luat, ctxAudit);
+  const k18W = auditW.checks.find((c) => c.id === 'K18');
+  check('Cả câu 2 một mức Vận dụng (kiểu cũ) → K18 LỖI ở ý a, b', !!k18W && !k18W.passed && /Câu 2 ý a/.test(k18W.details) && /Câu 2 ý b/.test(k18W.details));
+  const noLabel = alloc.cauList.map((c) => (c.id === 'DS3_d' ? { ...c, y: undefined } : c));
+  const k18N = runCv7991Audit(chuDe, noLabel, luat, ctxAudit).checks.find((c) => c.id === 'K18');
+  check('Ý Đ/S mất nhãn → K18 LỖI (không xác định được mức)', !!k18N && !k18N.passed && /DS3_d/.test(k18N.details) && /Câu 3 thiếu ý d/.test(k18N.details));
+
+  // Ma trận nhập tay theo vị trí câu/ý (buildManualAssessmentPlan)
+  const manualText = (aLevel: string) => [
+    '[Bài 1]',
+    ...Array.from({ length: 16 }, (_, i) => `- (${i < 9 ? 'Biết' : i < 14 ? 'Hiểu' : 'Vận dụng'}) Yêu cầu trắc nghiệm ${i + 1} (I.${i + 1})`),
+    ...[1, 2, 3].flatMap((q) => [
+      `- (${aLevel}) Nhận biết ý a câu ${q} (II.${q}a)`,
+      `- (Hiểu) Giải thích ý b câu ${q} (II.${q}b)`,
+      `- (Vận dụng) Vận dụng ý c câu ${q} (II.${q}c)`,
+      `- (Vận dụng) Vận dụng ý d câu ${q} (II.${q}d)`,
+    ]),
+    '- (Biết) Tự luận 1 (III.1)', '- (Hiểu) Tự luận 2 (III.2)', '- (Vận dụng) Tự luận 3 (III.3)',
+  ].join('\n');
+  const manualRun = (aLevel: string) => {
+    const plan = buildManualAssessmentPlan({ topicTitle: 'Bài 1', learningOutcomes: manualText(aLevel) }, luat);
+    return runCv7991Audit(plan.topics, plan.positions ?? [], luat, ctxAudit).checks.find((c) => c.id === 'K18');
+  };
+  const manualOk = manualRun('Biết');
+  const manualBad = manualRun('Hiểu');
+  check('Ma trận nhập tay: đúng luật → K18 đạt; ý a ghi Hiểu → K18 LỖI ở cả 3 câu',
+    !!manualOk?.passed && !!manualBad && !manualBad.passed && [1, 2, 3].every((q) => manualBad.details.includes(`Câu ${q} ý a`)),
+    manualBad?.details.slice(0, 120));
+
+  // (3) Vô nghiệm có lí do
+  const chuDeNoVd: ChuDeItem[] = [{ id: 'CD1', ten: 'Chủ đề', noiDung: [nd(1, ['Biet', 'Hieu']), nd(2, ['Biet'])] }];
+  const allocNoVd = generateCauAllocation(chuDeNoVd, luat);
+  check('Không nội dung nào đạt VD → vô nghiệm, lí do nêu luật Đ/S và YCCĐ Vận dụng',
+    allocNoVd.cauList.length === 0 && /Đúng\/Sai/.test(allocNoVd.unsolvableReason || '') && /Vận dụng/.test(allocNoVd.unsolvableReason || ''),
+    allocNoVd.unsolvableReason?.slice(0, 120));
+  const alloc343 = generateCauAllocation(chuDe, PRESETS['3-4-3'].luat);
+  check('Mẫu 3-4-3 (mục tiêu 4/3/3) → vô nghiệm nêu mâu thuẫn: Đ/S 2,0đ VD + Tự luận 1,0đ + Phần I 0,25đ > 3,0đ',
+    alloc343.cauList.length === 0 && /2,0 điểm Vận dụng/.test(alloc343.unsolvableReason || '') && /3,25/.test(alloc343.unsolvableReason || ''),
+    alloc343.unsolvableReason?.slice(0, 120));
+
+  // (4) Hiển thị ma trận/đặc tả (web + Word dùng chung mô hình): "C1: a" | "C1: b" | "C1: c,d"
+  const model = buildMatrixTemplateModel(m, alloc.cauList, luat, chuDe);
+  const row1 = model.topics[0].rows[0].cells.DS;
+  const spec = buildSpecTemplateModel(m, alloc.cauList, luat, chuDe);
+  const specRow1 = spec.topics[0].rows[0].cells.DS;
+  const refs = (cells: typeof row1) => LV.map((l) => cells[l].refLines.join(';')).join(' | ');
+  check('Ô Đ/S: Biết "C1: a", Hiểu "C1: b", Vận dụng "C1: c,d" (ma trận và đặc tả)',
+    refs(row1) === 'C1: a | C1: b | C1: c,d' && refs(specRow1) === refs(row1) && row1.VanDung.countText === '2', refs(row1));
+  check('Dòng tổng Đ/S theo mức 3 | 3 | 6 ý; chú thích ghi luật a–b–c,d',
+    model.typeTotals.DS.levelCounts.join('|') === '3|3|6' && model.typeTotals.DS.scoreText === '3,0'
+    && model.footnotes.some((f) => /ý a mức Biết, ý b mức Hiểu, ý c và ý d mức Vận dụng/.test(f.text))
+    && spec.footnotes.some((f) => /ý a mức Biết/.test(f.text)), model.typeTotals.DS.levelCounts.join('|'));
+
+  // (5) Prompt AI có luật cứng; P6 lấy mức kỳ vọng từng ý theo bảng câu
+  const rule = buildDsLevelRulePrompt(luat);
+  check('Prompt AI ghi luật cứng Phần II (a Biết, b Hiểu, c, d Vận dụng); câu 3 ý thì không áp',
+    /Ý a – mức BIẾT/.test(rule) && /Ý b – mức HIỂU/.test(rule) && /Ý c và ý d – mức VẬN DỤNG/.test(rule)
+    && buildDsLevelRulePrompt({ dsSubItems: 3 }) === '');
+  const tfQ = (review: Record<string, 'Biet' | 'Hieu' | 'VanDung'> | undefined): QuestionItem => {
+    const q: QuestionItem = {
+      id: 'tf1', part: 'part2', type: 'true_false_group', level: 'Vận dụng', topic: 'Cơ năng', question: 'Một vật được thả rơi.',
+      subItems: (['a', 'b', 'c', 'd'] as const).map((y) => ({ id: y, label: y, statement: `Nhận định ${y}`, isCorrect: true })),
+      correctAnswer: '', explanation: '', score: 1,
+    };
+    return { ...q, levelReview: { hash: questionContentHash(q), level: 'VanDung', subLevels: review, at: 0 } };
+  };
+  const p6 = (q: QuestionItem) => checkExamPrinciples([q], { subject: 'Vật lí', docs: [], cauList: alloc.cauList, review: { status: 'done' } })
+    .issues.filter((i) => i.principle === 'P6' && i.questionId === 'tf1');
+  const p6Ok = p6(tfQ({ a: 'Biet', b: 'Hieu', c: 'VanDung', d: 'VanDung' }));
+  const p6Bad = p6(tfQ({ a: 'Biet', b: 'Hieu', c: 'Hieu', d: 'VanDung' }));
+  const p6Missing = p6(tfQ(undefined));
+  check('P6: đúng a B, b H, c-d VD → không lệch; ý c phản biện Hiểu → báo "ý c: ma trận Vận dụng"; thiếu mức từng ý → chưa chấm',
+    p6Ok.length === 0 && p6Bad.some((i) => i.levelMismatch && /ý c: ma trận Vận dụng, phản biện Hiểu/.test(i.message))
+    && p6Missing.some((i) => i.needsReview) && questionsNeedingReview([tfQ(undefined)]).length === 1,
+    [...p6Bad, ...p6Missing].map((i) => i.message).join(' | ').slice(0, 160));
+  const reviewed = applyReviewResult([tfQ(undefined)], [{ id: 'tf1', level: 'VanDung', subLevels: { a: 'Biet', b: 'Hieu' } }]);
+  check('Phản biện trả thiếu mức ý c, d → coi là chưa chấm (vẫn khóa)', !!reviewed[0].levelReview?.missing);
+
+  // (6) Cấu hình cũ khác 4 ý: giữ cách chia cũ (cả câu một mức), K18 không áp dụng
+  const luat3: LuatConfig = { ...luat, dsSubItems: 3, presetName: 'custom' };
+  const alloc3 = generateCauAllocation(chuDe, luat3);
+  const audit3 = runCv7991Audit(chuDe, alloc3.cauList, luat3, ctxAudit);
+  const k18_3 = audit3.checks.find((c) => c.id === 'K18');
+  const k3_3 = audit3.checks.find((c) => c.id === 'K3');
+  check('Đ/S 3 ý/câu: K18 "không áp dụng" (đạt), K3 đếm đúng 3 ý/câu',
+    !!k18_3?.passed && /KHÔNG ÁP DỤNG/.test(k18_3.details) && (alloc3.unsolvableReason ? true : !!k3_3?.passed),
+    alloc3.unsolvableReason?.slice(0, 80) || k3_3?.demDuoc);
+  check('Bảng luật trong code: a Biết, b Hiểu, c Vận dụng, d Vận dụng',
+    DS_SUB_LEVELS.a === 'Biet' && DS_SUB_LEVELS.b === 'Hieu' && DS_SUB_LEVELS.c === 'VanDung' && DS_SUB_LEVELS.d === 'VanDung');
+
+  return {
+    groupName: '12. Luật Đúng/Sai: ý a Biết – ý b Hiểu – ý c, d Vận dụng (K18)',
+    description: 'Mỗi câu Đ/S trải mức a Biết, b Hiểu, c và d Vận dụng ở nội dung có YCCĐ Vận dụng; điểm theo mức vẫn khớp mục tiêu; sửa tay sai luật bị K18 khóa; vô nghiệm có lí do; ma trận ghi "C1: a | C1: b | C1: c,d"; prompt AI và phản biện P6 theo từng ý.',
+    passed: passed === total,
+    totalRun: total,
+    passedRun: passed,
+    logs,
+  };
+}
+
+/**
  * Execute all test groups
  */
 export function runFullCv7991TestSuite(): FullTestSuiteResult {
@@ -1288,8 +1487,9 @@ export function runFullCv7991TestSuite(): FullTestSuiteResult {
   const g9 = runOcrSourceTests();
   const g10 = runTeacherTemplateAnswerKeyTests();
   const g11 = runFigureEveryThreeTests();
+  const g12 = runDsSubLevelRuleTests();
 
-  const groups = [g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11];
+  const groups = [g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12];
   const passedAll = groups.every((g) => g.passed);
 
   return {

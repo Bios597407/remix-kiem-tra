@@ -41,7 +41,7 @@ DANH SÁCH CÂU HỎI (JSON):
 ${JSON.stringify(items, null, 1)}
 
 Trả về DUY NHẤT một mảng JSON, mỗi phần tử ứng với một câu (đủ ${items.length} câu, giữ nguyên "id"):
-[{"id": "...", "level": "Biet" | "Hieu" | "VanDung", "subLevels": {"a": "Biet", "b": "Hieu", "c": "Hieu", "d": "VanDung"} (chỉ với câu Đúng/Sai), "trickyWording": "", "unrealistic": "", "note": "lí do ngắn gọn"}]`;
+[{"id": "...", "level": "Biet" | "Hieu" | "VanDung", "subLevels": {"a": "...", "b": "...", "c": "...", "d": "..."} (BẮT BUỘC đủ mọi ý với câu Đúng/Sai; mỗi giá trị là "Biet" | "Hieu" | "VanDung", chấm độc lập từng ý), "trickyWording": "", "unrealistic": "", "note": "lí do ngắn gọn"}]`;
 }
 
 function toLevel(value: unknown): CognitiveLevel | undefined {
@@ -68,8 +68,15 @@ export function applyReviewResult(questions: QuestionItem[], parsed: unknown, at
       review = { hash, missing: true, at };
     } else {
       const subLevels = r.subLevels && typeof r.subLevels === 'object'
-        ? Object.fromEntries(Object.entries(r.subLevels).map(([k, v]) => [String(k).toLowerCase(), toLevel(v)]).filter(([, v]) => v)) as Record<string, CognitiveLevel>
+        ? Object.fromEntries(Object.entries(r.subLevels).map(([k, v]) => [String(k).trim().toLowerCase().replace(/[^a-d]/g, '').slice(0, 1), toLevel(v)]).filter(([, v]) => v)) as Record<string, CognitiveLevel>
         : undefined;
+      // Câu Đúng/Sai chấm theo TỪNG ý (luật a Biết – b Hiểu – c, d Vận dụng): thiếu mức của ý nào → chưa chấm (vẫn khóa).
+      const labels = partOfQuestion(q) === 'part2'
+        ? (q.subItems ?? []).map((sub, i) => (String(sub.label || 'abcd'[i]).trim().toLowerCase().replace(/[^a-d]/g, '').slice(0, 1) || 'abcd'[i]))
+        : [];
+      if (labels.some((label) => !subLevels?.[label])) {
+        return { ...q, levelReview: { hash, missing: true, at } };
+      }
       review = {
         hash,
         level,

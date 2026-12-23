@@ -123,6 +123,13 @@ export interface MatrixTemplateHeaderInfo {
 
 const emptyText = (value: number, text: string) => (value ? text : '');
 
+/** Chú thích ² của dạng Đúng – Sai; với câu 4 ý ghi luật trải mức a Biết – b Hiểu – c, d Vận dụng. */
+export function dsFootnoteText(luat: Pick<LuatConfig, 'dsSubItems'>): string {
+  const n = luat.dsSubItems || 4;
+  const base = `Mỗi câu hỏi gồm ${n} ý nhỏ, mỗi ý học sinh phải chọn đúng hoặc sai.`;
+  return n === 4 ? `${base} Mỗi câu: ý a mức Biết, ý b mức Hiểu, ý c và ý d mức Vận dụng.` : base;
+}
+
 function buildScopeText(info: MatrixTemplateHeaderInfo, chuDeList: ChuDeItem[]) {
   const lessons = (info.topicTitle || '').split('\n').map((line) => line.trim()).filter(Boolean);
   if (lessons.length) return lessons.join('; ');
@@ -190,7 +197,7 @@ export function buildMatrixTemplateModel(
     transferNote = ` Đề này không dùng Trả lời ngắn nên ${formatMatrixScore(moved)} điểm chuyển sang Đúng – Sai (2,0 + ${formatMatrixScore(moved)} = ${formatMatrixScore(dsScore)}).`;
   }
   const footnotes: MatrixTemplateFootnote[] = [
-    { mark: '2', text: `Mỗi câu hỏi gồm ${luat.dsSubItems || 4} ý nhỏ, mỗi ý học sinh phải chọn đúng hoặc sai.` },
+    { mark: '2', text: dsFootnoteText(luat) },
     { mark: '3', text: `Đối với môn học không sử dụng dạng này thì chuyển toàn bộ số điểm cho dạng “Đúng – Sai”.${transferNote}` },
     { mark: '4', text: 'Có ở trong một số ô của ma trận, thể hiện số câu hỏi hoặc câu hỏi số bao nhiêu: dòng trên là số lượng, dòng dưới (chữ nhỏ) là số thứ tự câu hỏi trong đề.' },
   ];
@@ -207,7 +214,9 @@ export function buildMatrixTemplateModel(
   addPart('nhiều lựa chọn', maxNumber('NLC'));
   const dsLast = maxNumber('DS');
   const dsExample = Math.min(2, dsLast);
-  addPart('Đúng – Sai', dsLast, `, ghi “C${dsExample}: a,b” nghĩa là Câu ${dsExample}, các ý a, b`);
+  addPart('Đúng – Sai', dsLast, (luat.dsSubItems || 4) === 4
+    ? `, ghi “C${dsExample}: c,d” nghĩa là Câu ${dsExample}, các ý c, d; mỗi câu: ý a ở cột Biết, ý b ở cột Hiểu, ý c, d ở cột Vận dụng`
+    : `, ghi “C${dsExample}: a,b” nghĩa là Câu ${dsExample}, các ý a, b`);
   addPart('trả lời ngắn', maxNumber('TLN'));
   const essayPart = cauList
     .filter((item) => item.dang === 'TL' && item.y)

@@ -2,7 +2,7 @@ import { QuestionItem, ExamConfig, CauItem, ChuDeItem, LuatConfig } from '../typ
 import { fetchGeminiWithFallback, extractTextFromGeminiResponse, DEFAULT_MODEL, safeJsonParse } from '../utils/geminiModels';
 import { normalizeExamQuestions, safeString } from '../utils/dataNormalizer';
 import { getCachedFileAsBase64 } from '../utils/memoryManager';
-import { getAllNoiDungList } from '../utils/cv7991Engine';
+import { getAllNoiDungList, DS_SUB_LEVELS, dsSubLevelRuleApplies } from '../utils/cv7991Engine';
 import { applyEssayPlan, balanceRubric, essayReleaseError, groupedEssayPositions } from '../utils/essayAssessment';
 import {
   checkAnswerIntegrity,
@@ -23,6 +23,22 @@ import {
 export const SHORT_ANSWER_CONFIG_ERROR =
   'Mẫu đề 3 phần (I. Trắc nghiệm nhiều lựa chọn, II. Đúng/Sai, III. Tự luận) không có phần Trả lời ngắn. '
   + 'Hãy chọn lại preset (số câu Trả lời ngắn = 0) và lập lại ma trận trước khi tạo đề.';
+
+const LEVEL_VI: Record<string, string> = { Biet: 'Biết', Hieu: 'Hiểu', VanDung: 'Vận dụng' };
+
+/**
+ * Luật cứng Phần II gửi cho AI: mỗi câu Đúng/Sai 4 ý — a Biết, b Hiểu, c và d Vận dụng
+ * (cùng luật với bộ phân bổ ma trận và kiểm định K18). Rỗng khi cấu hình không phải câu 4 ý.
+ */
+export function buildDsLevelRulePrompt(luat?: Pick<LuatConfig, 'dsSubItems'>): string {
+  if (!dsSubLevelRuleApplies({ dsSubItems: luat?.dsSubItems ?? 4 })) return '';
+  return `LUẬT CỨNG PHẦN II (Đúng/Sai) – MỖI CÂU 4 Ý TRẢI MỨC THEO ĐÚNG THỨ TỰ (app kiểm từng ý; sai là khóa duyệt/xuất):
+   + Ý a – mức BIẾT: nhận biết, nhắc lại đúng kiến thức có trong SGK (khái niệm, định nghĩa, đặc điểm, công thức, hiện tượng được nêu trực tiếp).
+   + Ý b – mức HIỂU: giải thích, so sánh, phân loại; kết hợp ít nhất 2 dữ kiện của bối cảnh, hoặc áp kiến thức vào trường hợp SGK không nêu trực tiếp.
+   + Ý c và ý d – mức VẬN DỤNG: tình huống thực tế mới (không chép từ SGK), đòi hỏi suy luận nhiều bước hoặc tính toán từ số liệu của bối cảnh.
+   + Không đảo mức giữa các ý (không để ý a khó hơn ý c); độ khó đến từ yêu cầu tư duy, không đến từ câu chữ đánh đố.
+   + Bốn ý dùng chung một bối cảnh; mỗi ý đo đúng YCCĐ ghi cho ý đó trong bảng phân bổ.`;
+}
 
 export interface GenerationProgressCallback {
   (step: number, message: string): void;
@@ -262,6 +278,9 @@ async function callGeminiAPI(
     referenceContext += teacherScope.map(([label, value]) => `${label}: ${value?.trim()}`).join('\n');
   }
 
+  // Luật cứng Phần II: ý a Biết – ý b Hiểu – ý c, d Vận dụng (cùng luật với ma trận và K18)
+  const dsRuleText = p2 > 0 ? buildDsLevelRulePrompt(luat) : '';
+
   // Question Blueprint from cauList if provided
   let questionBlueprint = '';
   if (cauList && cauList.length > 0) {
@@ -282,13 +301,21 @@ ${nlcCau.map((c, i) => {
   return `   - Câu ${i + 1}: Mức ${c.muc}, Nội dung "${ndName}", YCCĐ: [${yccdStr}], Điểm: ${c.diem}đ`;
 }).join('\n')}
 
-2. PHẦN II (Trắc nghiệm Đúng - Sai - ${new Set(dsCau.map(c => c.cauSo || 1)).size} câu lớn):
+2. PHẦN II (Trắc nghiệm Đúng - Sai - ${new Set(dsCau.map(c => c.cauSo || 1)).size} câu lớn${dsRuleText ? `; mức từng ý theo luật: ${(['a', 'b', 'c', 'd'] as const).map((y) => `ý ${y} ${LEVEL_VI[DS_SUB_LEVELS[y]]}`).join(', ')}` : ''}):
 ${Array.from(new Set(dsCau.map(c => c.cauSo || 1))).sort((a,b) => a-b).map(qNum => {
-  const subItems = dsCau.filter(c => (c.cauSo || 1) === qNum);
+  const subItems = dsCau.filter(c => (c.cauSo || 1) === qNum)
+    .sort((a, b) => String(a.y || '').localeCompare(String(b.y || '')));
   const firstSub = subItems[0];
   const nd = ndMap.get(firstSub?.noiDungId);
   const ndName = nd ? nd.ten : firstSub?.noiDungId;
-  const subDesc = subItems.map(s => `ý ${s.y || 'a'}: Mức ${s.muc} (YCCĐ [${s.maYCCD?.join(', ')}])`).join(', ');
+  const subDesc = subItems.map(s => {
+    const ndSub = ndMap.get(s.noiDungId);
+    const outcomes = (s.maYCCD || []).map((code) => {
+      const text = ndSub?.yccd.find((item) => item.ma === code)?.noiDung;
+      return text ? `${code}: ${text}` : code;
+    });
+    return `ý ${s.y || 'a'}: Mức ${LEVEL_VI[s.muc] || s.muc} (YCCĐ [${outcomes.join('; ')}])`;
+  }).join(', ');
   return `   - Câu ${qNum}: Bối cảnh chung cho 4 nhận định thuộc Nội dung "${ndName}". Chi tiết các ý: ${subDesc}`;
 }).join('\n')}
 
@@ -344,7 +371,7 @@ QUY CHUẨN MÔN NGỮ VĂN THCS & THPT (THEO CÔNG VĂN 7991/BGDĐT-GDTrH):
 QUY CHUẨN THCS & THPT (THEO CÔNG VĂN 7991/BGDĐT-GDTrH & THÔNG TƯ 22/2021/TT-BGDĐT):
 1. CẤU TRÚC ĐỀ THEO MẪU 3 PHẦN CỦA GIÁO VIÊN (KHÔNG có phần Trả lời ngắn):
    - Phần I (Trắc nghiệm nhiều lựa chọn): ${p1} câu.
-   - Phần II (Trắc nghiệm Đúng – Sai): ${p2} câu lớn, mỗi câu 4 ý a, b, c, d.
+   - Phần II (Trắc nghiệm Đúng – Sai): ${p2} câu lớn, mỗi câu 4 ý a, b, c, d${dsRuleText ? ' (ý a Biết, ý b Hiểu, ý c và ý d Vận dụng)' : ''}.
    - Phần III (Tự luận): ${p4} câu.
    - Điểm từng câu do CODE gán theo cấu hình (tổng 10,0 điểm), AI không tự tính điểm.
 2. TỶ LỆ MỨC ĐỘ NHẬN THỨC (theo bảng phân bổ đã chốt): Biết – Hiểu – Vận dụng; mỗi phần đều có câu/ý Vận dụng.
@@ -382,7 +409,8 @@ ${essayJsonInstruction}
 
 CẤU TRÚC SỐ LƯỢNG CÂU BẮT BUỘC (PHẢI KHỚP 100%) — ĐÚNG 3 PHẦN NHƯ MẪU, KHÔNG có phần Trả lời ngắn (không dùng "part3"/"short_answer"):
 - Phần I (Trắc nghiệm nhiều lựa chọn, "part1"): ${p1} câu.
-- Phần II (Trắc nghiệm Đúng/Sai 4 ý, "part2"): ${p2} câu.
+- Phần II (Trắc nghiệm Đúng/Sai 4 ý, "part2"): ${p2} câu.${dsRuleText ? `
+${dsRuleText}` : ''}
 - Phần III (Tự luận, "part4"): ${p4} câu. Giữ các ý a/b/... trong cùng câu lớn theo bảng phân bổ; thể hiện từng ý trong đề và hướng dẫn chấm.
 
 ĐÁP ÁN – HƯỚNG DẪN CHẤM THEO MẪU (LUẬT CỨNG, app tự kiểm, thiếu là khóa xuất):
