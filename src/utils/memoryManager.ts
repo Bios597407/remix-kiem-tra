@@ -39,21 +39,17 @@ export function releaseCachedFile(id?: string) {
 export async function getCachedFileAsBase64(id: string): Promise<{ base64: string, mimeType: string } | null> {
   const file = FILE_OBJECT_CACHE.get(id);
   if (!file) return null;
-  // arrayBuffer + btoa theo khúc (chạy cả trên trình duyệt lẫn môi trường kiểm thử, không cần FileReader)
-  const bytes = new Uint8Array(await file.arrayBuffer());
-  let binary = '';
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    binary += String.fromCharCode(...bytes.subarray(i, i + CHUNK));
-  }
-  return { base64: btoa(binary), mimeType: file.type || mimeFromName(file.name) };
-}
 
-function mimeFromName(name: string): string {
-  const lower = name.toLowerCase();
-  if (lower.endsWith('.pdf')) return 'application/pdf';
-  if (lower.endsWith('.png')) return 'image/png';
-  if (lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'image/jpeg';
-  if (lower.endsWith('.webp')) return 'image/webp';
-  return 'application/octet-stream';
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = reader.result as string;
+      const commaIdx = result.indexOf(',');
+      const base64 = commaIdx >= 0 ? result.slice(commaIdx + 1) : result;
+      let mimeType = file.type || 'application/octet-stream';
+      resolve({ base64, mimeType });
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
 }

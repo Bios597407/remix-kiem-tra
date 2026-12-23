@@ -17,7 +17,6 @@ import {
   Download,
   ArrowDownRight,
   AlertCircle,
-  ScanText,
 } from 'lucide-react';
 import {
   ExamConfig,
@@ -27,9 +26,7 @@ import {
   NangLucItem,
   UploadedDocItem,
 } from '../types/exam';
-import { parseUploadedFile } from '../utils/fileParser';
-import { isScanDoc, SCAN_DOC_LABEL, SCAN_NEEDS_RELOAD_MESSAGE } from '../utils/sourceMatcher';
-import { getCachedFile } from '../utils/memoryManager';
+import { extractTextFromFile } from '../utils/fileParser';
 import { useToast } from './Toast';
 import { extractStructuredContentFromDocs } from '../services/lessonAnalyzer';
 import { cacheFileObject, releaseCachedFile } from '../utils/memoryManager';
@@ -63,12 +60,8 @@ interface ConfigPanelProps {
   onSelectGradeLevel: (level: GradeLevel) => void;
   onSelectTab: (grade: string) => void;
   onAddTab: (grade: string) => void;
-  /** Chuyển nội dung tab đang mở sang tab khối khác (tài liệu nhận diện thuộc khối đó). */
-  onMoveToGrade?: (grade: string) => void;
   onRemoveTab: (grade: string) => void;
   onGenerate: () => void;
-  /** Lí do chặn tạo đề (chưa có tài liệu SGK có chữ). */
-  generateBlockedReason?: string;
   onBuildMatrixOnly: () => void;
   isGenerating: boolean;
   apiKey?: string;
@@ -94,10 +87,8 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   onSelectGradeLevel,
   onSelectTab,
   onAddTab,
-  onMoveToGrade,
   onRemoveTab,
   onGenerate,
-  generateBlockedReason,
   onBuildMatrixOnly,
   isGenerating,
   apiKey,
@@ -147,7 +138,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       });
 
       if (inferred.grade && inferred.grade !== config.grade) {
-        (onMoveToGrade ?? onAddTab)(inferred.grade);
+        onAddTab(inferred.grade);
       }
     }
 
@@ -304,40 +295,37 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
     const newDocs = [...currentDocs];
     let countSuccess = 0;
     const errors: string[] = [];
-    const scanNames: string[] = [];
 
     for (let i = 0; i < fileList.length; i++) {
       const file = fileList[i];
       try {
-        // Ảnh/PDF scan: không đọc chữ, không gọi AI lúc tải — giữ tệp gốc để Gemini tự đọc khi ra đề.
-        const parsed = await parseUploadedFile(file);
+        const text = await extractTextFromFile(file);
         const fileId = cacheFileObject(file);
-        const entry: UploadedDocItem = {
-          id: fileId,
-          name: file.name,
-          content: parsed.content,
-          size: file.size,
-          ...(parsed.mimeType ? { mimeType: parsed.mimeType } : {}),
-          ...(parsed.scan ? { scan: true } : {}),
-        };
 
         // Check duplicate by name and size to avoid accidental re-adds
         const existingIdx = newDocs.findIndex((d) => d.name === file.name && d.size === file.size);
         if (existingIdx !== -1) {
           // Update existing with new parsed text
-          newDocs[existingIdx] = entry;
+          newDocs[existingIdx] = {
+            id: fileId,
+            name: file.name,
+            content: text,
+            size: file.size,
+          };
+          countSuccess++;
         } else {
-          newDocs.push(entry);
+          newDocs.push({
+            id: fileId,
+            name: file.name,
+            content: text,
+            size: file.size,
+          });
+          countSuccess++;
         }
-        countSuccess++;
-        if (parsed.scan) scanNames.push(file.name);
       } catch (err: any) {
         console.error('File parsing error', file.name, err);
         errors.push(file.name);
       }
-    }
-    if (scanNames.length) {
-      toast.info(`${scanNames.join(', ')}: ${SCAN_DOC_LABEL}. Trích dẫn từ tệp scan không dò tự động — thầy cô đối chiếu bằng mắt ở bảng kiểm định.`);
     }
 
     if (errors.length > 0) {
@@ -372,7 +360,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
         readingPassage: fullTextContent || config.readingPassage || '',
       });
       if (instantInfer.grade && instantInfer.grade !== config.grade) {
-        (onMoveToGrade ?? onAddTab)(instantInfer.grade);
+        onAddTab(instantInfer.grade);
       }
     }
     setUploading(false);
@@ -489,8 +477,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
 
       onChangeConfig({
         ...config,
-        // Không ghi đè danh sách tài liệu bằng bản cũ (giáo viên có thể đã thêm/xóa tệp trong lúc phân tích)
-        uploadedDocs: undefined as unknown as UploadedDocItem[],
+        uploadedDocs: docsToAnalyze,
         gradeLevel: result.cap,
         grade: result.khoi,
         subject: result.mon,
@@ -506,7 +493,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       setShowLessonDetails(true);
 
       if (result.khoi && result.khoi !== config.grade) {
-        (onMoveToGrade ?? onAddTab)(result.khoi);
+        onAddTab(result.khoi);
       }
 
       toast.success(`🎉 AI đã nhận diện thành công: Môn "${result.mon}" • Bộ sách "${result.textbook}"! Đã đồng bộ vào Thông tin kỳ thi.`);
@@ -598,16 +585,10 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
               <span>🔄 Dựng Ma trận</span>
             </button>
 
-            {generateBlockedReason && (
-              <span role="note" data-testid="generate-blocked" className="max-w-xs text-[11px] font-semibold leading-tight text-rose-700" title={generateBlockedReason}>
-                {generateBlockedReason.startsWith(SCAN_NEEDS_RELOAD_MESSAGE) ? SCAN_NEEDS_RELOAD_MESSAGE : 'Cần tải tài liệu SGK trước khi tạo đề'}
-              </span>
-            )}
             <button
               type="button"
               onClick={onGenerate}
               disabled={isGenerating}
-              title={generateBlockedReason}
               className="px-4 py-1.5 bg-gradient-to-r from-blue-600 via-indigo-600 to-blue-700 hover:from-blue-700 hover:to-indigo-700 text-white rounded-lg text-xs font-extrabold shadow-md transition flex items-center gap-2 cursor-pointer disabled:opacity-50"
             >
               {isGenerating ? (
@@ -864,9 +845,10 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                     </span>
                   </div>
                   <p className="text-[10px] text-slate-400 mt-0.5">
-                    Hỗ trợ chọn hoặc kéo thả nhiều file (Bài 1, Bài 2, đề cương...). Ảnh chụp/PDF scan: gửi thẳng tệp gốc cho AI (Gemini) tự đọc khi ra đề, kể cả chữ trong sơ đồ, bảng, hình.
+                    Hỗ trợ chọn hoặc kéo thả nhiều file (Bài 1, Bài 2, đề cương...)
                   </p>
                 </div>
+
                 {/* Attached Docs List with max height limit */}
                 {config.uploadedDocs && config.uploadedDocs.length > 0 ? (
                   <div className="space-y-1.5 max-h-[145px] overflow-y-auto pr-1 custom-scrollbar">
@@ -898,24 +880,6 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                                 {doc.name}
                               </span>
                             </div>
-                            {isScanDoc(doc) && (getCachedFile(doc.id) ? (
-                              <span
-                                data-testid="scan-doc"
-                                className="mr-1 shrink-0 inline-flex items-center gap-0.5 rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800"
-                                title="App không đọc chữ tệp này: tệp gốc được gửi thẳng cho Gemini tự đọc khi ra đề. Trích dẫn từ tệp scan không dò tự động — thầy cô đối chiếu bằng mắt."
-                              >
-                                <ScanText className="w-3 h-3" />
-                                {SCAN_DOC_LABEL}
-                              </span>
-                            ) : (
-                              <span
-                                data-testid="scan-needs-reload"
-                                className="mr-1 shrink-0 rounded border border-rose-400 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-900"
-                                title="Tệp gốc không còn trong phiên (đã tải lại trang hoặc mở từ lịch sử) — tải lại tệp để AI đọc."
-                              >
-                                {SCAN_NEEDS_RELOAD_MESSAGE}
-                              </span>
-                            ))}
                             <button
                               type="button"
                               onClick={() => removeDoc(idx)}

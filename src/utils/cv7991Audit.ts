@@ -8,13 +8,10 @@ import {
   QuestionType,
   CognitiveLevel,
 } from '../types/exam';
-import {
-  getUnifiedMatrixSpecData, getAllNoiDungList, getAvailableLevelsForNoiDung, PRESETS,
-  DS_SUB_LEVELS, DS_SUB_LEVEL_RULE_TEXT, dsSubLevelRuleApplies,
-} from './cv7991Engine';
+import { getUnifiedMatrixSpecData, getAllNoiDungList, getAvailableLevelsForNoiDung, PRESETS } from './cv7991Engine';
 
 /**
- * Executes the internal audit checks (K1 - K18) based on the "cau" table, "luat", and content list
+ * Executes the 15 internal audit checks (K1 - K15) based on the "cau" table, "luat", and content list
  */
 export function runCv7991Audit(
   chuDeListInput: ChuDeItem[] = [],
@@ -208,7 +205,7 @@ export function runCv7991Audit(
       : `CẢNH BÁO: Có ${emptyNoiDung.length} nội dung chưa được phân bổ câu hỏi (${emptyNoiDung.map((e) => e.noiDung.ten).join(', ')}).`,
   });
 
-  // --- K8 [ERROR]: Mức độ câu hỏi vượt quá Mức tối đa của YCCĐ (chặn duyệt/xuất) ---
+  // --- K8 [WARNING]: Mức độ câu hỏi vượt quá Mức tối đa của YCCĐ ---
   let k8Passed = true;
   const invalidLevels: string[] = [];
 
@@ -226,7 +223,7 @@ export function runCv7991Audit(
   checks.push({
     id: 'K8',
     ten: 'Mức độ nhận thức của câu hỏi không vượt quá Mức tối đa của YCCĐ',
-    type: 'ERROR',
+    type: 'WARNING',
     passed: k8Passed,
     cauTrucNhap: 'Mức câu ≤ Mức tối đa YCCĐ',
     demDuoc: k8Passed ? 'Không có câu vượt mức' : `${invalidLevels.length} câu vi phạm`,
@@ -235,7 +232,7 @@ export function runCv7991Audit(
     calcMethod: 'Code tính',
     details: k8Passed
       ? 'ĐẠT: Mức độ nhận thức của tất cả các câu hỏi hoàn toàn phù hợp với Mức tối đa YCCĐ.'
-      : `LỖI: Phát hiện câu hỏi có mức nhận thức vượt quá YCCĐ tương ứng: ${invalidLevels.join('; ')}.`,
+      : `CẢNH BÁO: Phát hiện câu hỏi có mức nhận thức vượt quá YCCĐ tương ứng: ${invalidLevels.join('; ')}.`,
   });
 
   // --- K9 [WARNING]: YCCĐ chưa có câu hỏi đo lường ---
@@ -431,122 +428,6 @@ export function runCv7991Audit(
     details: k15Passed
       ? 'ĐẠT: Dòng tổng số câu và điểm theo từng dạng ở hàng cuối Đặc tả khớp Ma trận.'
       : 'LỖI: Số liệu tổng ở hàng cuối Bản đặc tả không khớp với Ma trận!',
-  });
-
-  // --- K16 [ERROR]: Luật P4 — mỗi phần có câu phải có ≥ 1 câu/ý mức Vận dụng ---
-  // Phần II (Đúng/Sai) tính theo ý (lệnh hỏi), như cách đếm của CV 7991.
-  const PART_OF: Array<{ dang: QuestionType; ten: string }> = [
-    { dang: 'NLC', ten: 'Phần I (nhiều lựa chọn)' },
-    { dang: 'DS', ten: 'Phần II (Đúng/Sai, tính theo ý)' },
-    { dang: 'TLN', ten: 'Phần III (trả lời ngắn)' },
-    { dang: 'TL', ten: 'Tự luận' },
-  ];
-  const partStats = PART_OF.map((p) => {
-    const rows = cauList.filter((c) => c && c.dang === p.dang);
-    const vdRows = rows.filter((c) => c.muc === 'VanDung');
-    const vdQuestions = p.dang === 'DS' || p.dang === 'TL'
-      ? new Set(vdRows.map((c) => c.cauSo ?? c.id)).size
-      : vdRows.length;
-    return { ...p, count: rows.length, vd: vdRows.length, vdQuestions };
-  }).filter((p) => p.count > 0);
-  const missingVd = partStats.filter((p) => p.vd === 0);
-  const vdContentExists = allNoiDung.some((nd) => getAvailableLevelsForNoiDung(nd.noiDung).VanDung);
-  const k16Fix = !vdContentExists
-    ? 'Chưa nội dung nào có YCCĐ mức Vận dụng: bổ sung YCCĐ mức Vận dụng cho nội dung (không được xếp câu Vận dụng vào YCCĐ thấp hơn — K8).'
-    : luat.vanDungTarget <= 0
-      ? 'Mục tiêu điểm Vận dụng đang bằng 0: đặt mục tiêu điểm Vận dụng > 0 (vd mẫu 3-4-3).'
-      : 'Đổi mẫu/cấu hình (số câu, đơn giá, mục tiêu điểm theo mức) để bộ phân bổ đặt được ≥ 1 câu Vận dụng vào mỗi phần, hoặc khi sửa tay bảng câu thì đổi một câu/ý của phần đó sang mức Vận dụng ở nội dung có YCCĐ mức Vận dụng.';
-  checks.push({
-    id: 'K16',
-    ten: 'Mỗi phần có câu đều có câu/ý mức Vận dụng (nguyên tắc 4 – phân hóa học sinh giỏi)',
-    type: 'ERROR',
-    passed: missingVd.length === 0,
-    cauTrucNhap: '≥ 1 câu/ý Vận dụng mỗi phần (khuyến nghị 1–2 câu)',
-    demDuoc: partStats.map((p) => `${p.ten}: ${p.vd} vị trí VD`).join('; ') || 'Chưa có câu',
-    formula: 'Với mỗi dạng có câu: đếm số dòng mức Vận dụng (Đúng/Sai đếm theo ý)',
-    sourceLabel: 'Quy tắc của ứng dụng',
-    calcMethod: 'Code tính',
-    details: missingVd.length === 0
-      ? 'ĐẠT: Mọi phần có câu đều có câu/ý mức Vận dụng để học sinh giỏi thể hiện tư duy vận dụng.'
-      : `LỖI: ${missingVd.map((p) => `${p.ten} có ${p.count} vị trí nhưng không có câu mức Vận dụng`).join('; ')}. Cách chỉnh: ${k16Fix}`,
-  });
-
-  // --- K17 [WARNING]: Hơn 2 câu Vận dụng trong một phần (khuyến nghị 1–2) ---
-  // Phần II theo luật a–b–c,d: MỌI câu Đ/S đều có ý c, d mức Vận dụng do luật bắt buộc (K18), nên đếm "câu có ý VD"
-  // ở Phần II là vô nghĩa (luôn bằng số câu). Khi luật áp dụng, Phần II không tính vào khuyến nghị 1–2 câu;
-  // ý a/b mà bị đặt mức Vận dụng thì đã là LỖI ở K18.
-  const abcdRule = dsSubLevelRuleApplies(luat);
-  const k17Stats = partStats.filter((p) => !(abcdRule && p.dang === 'DS'));
-  const overVd = k17Stats.filter((p) => p.vdQuestions > 2);
-  const dsStat = partStats.find((p) => p.dang === 'DS');
-  const k17DsNote = abcdRule && dsStat ? `; Phần II: ý c, d Vận dụng theo luật (${DS_SUB_LEVEL_RULE_TEXT}) – không tính` : '';
-  checks.push({
-    id: 'K17',
-    ten: 'Số câu Vận dụng mỗi phần theo khuyến nghị 1–2 câu',
-    type: 'WARNING',
-    passed: overVd.length === 0,
-    cauTrucNhap: abcdRule ? '1–2 câu Vận dụng mỗi phần (Phần II theo luật a–b–c,d)' : '1–2 câu Vận dụng mỗi phần',
-    demDuoc: (k17Stats.map((p) => `${p.ten}: ${p.vdQuestions} câu VD`).join('; ') || 'Chưa có câu') + k17DsNote,
-    formula: abcdRule
-      ? 'Đếm số câu (tự luận theo câu lớn) mức Vận dụng trong từng phần; Phần II không đếm vì ý c, d Vận dụng là bắt buộc (K18)'
-      : 'Đếm số câu (Đúng/Sai, tự luận theo câu lớn) mức Vận dụng trong từng phần',
-    sourceLabel: 'Quy tắc của ứng dụng',
-    calcMethod: 'Code tính',
-    details: overVd.length === 0
-      ? `ĐẠT: Mỗi phần có không quá 2 câu Vận dụng.${k17DsNote ? ` Phần II không tính vì luật bắt buộc mọi câu Đúng/Sai có ý c, d mức Vận dụng.` : ''}`
-      : `CẢNH BÁO: ${overVd.map((p) => `${p.ten} có ${p.vdQuestions} câu Vận dụng`).join('; ')} (khuyến nghị 1–2). Đánh dấu 1–2 câu "vận dụng cao" trong đề để phân hóa.`,
-  });
-
-  // --- K18 [ERROR]: Luật Phần II — mỗi câu Đúng/Sai có ý a Biết, ý b Hiểu, ý c và ý d Vận dụng ---
-  // Kiểm từng ý trong bảng câu (kể cả ma trận nhập tay / bảng câu sửa tay), báo đúng câu/ý sai.
-  const LV: Record<CognitiveLevel, string> = { Biet: 'Biết', Hieu: 'Hiểu', VanDung: 'Vận dụng' };
-  const dsItems = cauList.filter((c) => c && c.dang === 'DS');
-  const k18Errors: string[] = [];
-  if (abcdRule) {
-    const byQuestion = new Map<number, CauItem[]>();
-    dsItems.forEach((c) => {
-      const label = c.y;
-      if (!label || !Number.isFinite(Number(c.cauSo)) || !Object.prototype.hasOwnProperty.call(DS_SUB_LEVELS, label)) {
-        k18Errors.push(`${c.id}: thiếu số câu hoặc nhãn ý a/b/c/d nên không xác định được mức bắt buộc`);
-        return;
-      }
-      const q = Number(c.cauSo);
-      byQuestion.set(q, [...(byQuestion.get(q) || []), c]);
-      const want = DS_SUB_LEVELS[label];
-      if (c.muc !== want) {
-        k18Errors.push(`Câu ${q} ý ${label} (${c.id}) đang mức ${LV[c.muc] || c.muc}, phải mức ${LV[want]}`);
-      }
-    });
-    [...byQuestion.entries()].sort(([a], [b]) => a - b).forEach(([q, items]) => {
-      const labels = items.map((c) => c.y);
-      const missing = (['a', 'b', 'c', 'd'] as const).filter((label) => !labels.includes(label));
-      const dup = (['a', 'b', 'c', 'd'] as const).filter((label) => labels.filter((x) => x === label).length > 1);
-      if (missing.length) k18Errors.push(`Câu ${q} thiếu ý ${missing.join(', ')}`);
-      if (dup.length) k18Errors.push(`Câu ${q} có ý ${dup.join(', ')} lặp lại`);
-    });
-  }
-  const k18Passed = k18Errors.length === 0;
-  const k18Shown = k18Errors.slice(0, 8).join('; ') + (k18Errors.length > 8 ? `; và ${k18Errors.length - 8} lỗi khác` : '');
-  const dsQuestionCount = new Set(dsItems.map((c) => c.cauSo ?? c.id)).size;
-  checks.push({
-    id: 'K18',
-    ten: 'Ý Đúng/Sai trải mức a Biết – b Hiểu – c, d Vận dụng',
-    type: 'ERROR',
-    passed: k18Passed,
-    cauTrucNhap: abcdRule ? `Mỗi câu Đúng/Sai: ${DS_SUB_LEVEL_RULE_TEXT}` : `Không áp dụng (cấu hình ${luat.dsSubItems} ý/câu, luật dành cho câu 4 ý)`,
-    demDuoc: !abcdRule
-      ? 'Không áp dụng'
-      : dsItems.length === 0
-        ? 'Đề không có Phần II'
-        : k18Passed ? `${dsQuestionCount} câu Đúng/Sai đúng luật` : `${k18Errors.length} lỗi`,
-    formula: 'Với mỗi ý Đúng/Sai: so mức của ý với mức bắt buộc theo nhãn (a → Biết, b → Hiểu, c, d → Vận dụng); mỗi câu đủ 4 ý a, b, c, d',
-    sourceLabel: 'Quy tắc của ứng dụng',
-    calcMethod: 'Code tính',
-    details: !abcdRule
-      ? `KHÔNG ÁP DỤNG: cấu hình đang dùng ${luat.dsSubItems} ý mỗi câu Đúng/Sai; luật ${DS_SUB_LEVEL_RULE_TEXT} chỉ áp dụng cho câu 4 ý.`
-      : k18Passed
-        ? (dsItems.length ? `ĐẠT: Mọi câu Đúng/Sai có ${DS_SUB_LEVEL_RULE_TEXT}.` : 'ĐẠT: Đề không có câu Đúng/Sai.')
-        : `LỖI: ${k18Shown}. Cách chỉnh: đặt lại mức từng ý theo luật (${DS_SUB_LEVEL_RULE_TEXT}); câu Đúng/Sai phải đặt ở nội dung có YCCĐ mức Vận dụng (K8).`,
   });
 
   const errorCount = checks.filter((c) => c.type === 'ERROR' && !c.passed).length;

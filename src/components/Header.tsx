@@ -4,14 +4,13 @@ import { ExamConfig } from '../types/exam';
 
 interface HeaderProps {
   onOpenApiKey: () => void;
-  /** Chưa có ngân hàng câu hỏi thật → không truyền thì ẩn nút. */
-  onOpenQuestionBank?: () => void;
+  onOpenQuestionBank: () => void;
   onOpenHistory: () => void;
   onResetDefaults: () => void;
   onDownloadStandalone: () => void;
   onOpenStandardExporter?: () => void;
   onClearOldContent?: () => void;
-  savedBankCount?: number;
+  savedBankCount: number;
   historyCount: number;
   hasApiKey: boolean;
   config: ExamConfig;
@@ -98,8 +97,8 @@ export const Header: React.FC<HeaderProps> = ({
             </span>
           </button>
 
-          {/* Bank (ẩn khi chưa có chức năng thật) */}
-          {onOpenQuestionBank && <button
+          {/* Bank */}
+          <button
             onClick={onOpenQuestionBank}
             className="group flex h-10 items-center space-x-1.5 sm:space-x-2 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 text-xs font-bold text-slate-700 hover:bg-slate-50 hover:border-blue-300 hover:text-blue-700 transition-all shadow-2xs shrink-0 cursor-pointer"
             title="Ngân hàng câu hỏi cá nhân"
@@ -107,9 +106,9 @@ export const Header: React.FC<HeaderProps> = ({
             <Database className="h-4 w-4 text-blue-500 group-hover:scale-110 transition-transform shrink-0" />
             <span className="hidden md:inline">Ngân hàng</span>
             <span className="rounded-full bg-blue-100 px-1.5 py-0.5 text-[10px] font-black text-blue-700">
-              {savedBankCount ?? 0}
+              {savedBankCount}
             </span>
-          </button>}
+          </button>
 
           {/* Gemini API Key */}
           <button
@@ -267,8 +266,7 @@ export const Header: React.FC<HeaderProps> = ({
           <button
             onClick={onResetDefaults}
             className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-400 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 transition-all shrink-0 cursor-pointer"
-            title="Làm mới: xóa dữ liệu làm việc đã lưu trong trình duyệt và bắt đầu lại"
-            aria-label="Làm mới / Xóa dữ liệu đã lưu"
+            title="Khôi phục cấu hình mặc định"
           >
             <RotateCcw className="h-4.5 w-4.5" />
           </button>

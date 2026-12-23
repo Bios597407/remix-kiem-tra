@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { X, Play, CheckCircle2, XCircle, Terminal, RefreshCw } from 'lucide-react';
-import { runFullCv7991TestSuiteAsync, FullTestSuiteResult } from '../tests/cv7991TestRunner';
+import { runFullCv7991TestSuite, FullTestSuiteResult } from '../tests/cv7991TestRunner';
 
 interface TestDashboardModalProps {
   isOpen: boolean;
@@ -16,9 +16,9 @@ export const TestDashboardModal: React.FC<TestDashboardModalProps> = ({ isOpen, 
   const handleRunTests = () => {
     setIsRunning(true);
     setTimeout(() => {
-      void runFullCv7991TestSuiteAsync()
-        .then(setTestResult)
-        .finally(() => setIsRunning(false));
+      const result = runFullCv7991TestSuite();
+      setTestResult(result);
+      setIsRunning(false);
     }, 100);
   };
 

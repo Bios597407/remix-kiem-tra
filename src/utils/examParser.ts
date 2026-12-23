@@ -1,5 +1,4 @@
 import { QuestionItem, QuestionType } from '../types/exam';
-import { trueFalseMark } from './answerIntegrity';
 
 /**
  * Smart Exam Parser: Tự động phân tích và bóc tách đề thi từ văn bản thô / File Word cũ
@@ -70,7 +69,7 @@ function parseSingleQuestionBlock(qNum: number, text: string, topic: string): Qu
   const subItemsRegex = new RegExp('(?:\\n|^)\\s*([a-d])[.:)]\\s*(.+?)(?=(?:\\n\\s*[a-d][.:)]|$)', 'gi');
   const subItemsMatch = cleanedText.match(subItemsRegex);
   if (subItemsMatch && subItemsMatch.length >= 3) {
-    const subItems: Array<{ id: string; label: 'a' | 'b' | 'c' | 'd'; statement: string; isCorrect?: boolean }> = [];
+    const subItems: Array<{ id: string; label: 'a' | 'b' | 'c' | 'd'; statement: string; isCorrect: boolean }> = [];
     const labels: Array<'a' | 'b' | 'c' | 'd'> = ['a', 'b', 'c', 'd'];
 
     // Separate main prompt
@@ -78,10 +77,7 @@ function parseSingleQuestionBlock(qNum: number, text: string, topic: string): Qu
 
     subItemsMatch.forEach((itemText, i) => {
       const label = labels[i] || 'a';
-      // Chỉ nhận đáp án khi có đánh dấu rõ; không có thì để trống (không mặc định Sai)
-      const marker = itemText.match(/\[(Đúng|Sai|Đ|S)\]|(?:^|[^\p{L}])(Đúng|Sai)\s*[.)]?\s*$/iu);
-      const mark = (marker?.[1] ?? marker?.[2] ?? '').toLowerCase();
-      const isTrue = mark === 'đúng' || mark === 'đ' ? true : mark === 'sai' || mark === 's' ? false : undefined;
+      const isTrue = /\[(Đúng|Đ)\]|\bĐúng\b/i.test(itemText);
       const stmt = itemText.replace(new RegExp('^\\s*[a-d][.:)]\\s*', 'i'), '').replace(/\[(Đúng|Sai|Đ|S)\]/gi, '').trim();
 
       subItems.push({
@@ -100,7 +96,7 @@ function parseSingleQuestionBlock(qNum: number, text: string, topic: string): Qu
       topic,
       question: mainQuestion || `Khảo sát mệnh đề sau:`,
       subItems,
-      correctAnswer: subItems.map((s) => `${s.label}:${trueFalseMark(s.isCorrect)}`).join(' | '),
+      correctAnswer: subItems.map((s) => `${s.label}:${s.isCorrect ? 'Đ' : 'S'}`).join(' | '),
       explanation: explanation || 'Phân tích tính đúng sai của từng mệnh đề.',
       score: 1.0,
     };
@@ -121,7 +117,7 @@ function parseSingleQuestionBlock(qNum: number, text: string, topic: string): Qu
 
   if (rawOptions.length === 4) {
     const mainQuestion = cleanedText.split(new RegExp('(?:\\n|^)\\s*[*]?\\s*[A-D][.:)]', 'i'))[0].trim();
-    let correctAnswer = ''; // không tự điền "A" khi tệp không đánh dấu đáp án
+    let correctAnswer = 'A';
 
     // Find if marked with asterisk
     const starOpt = rawOptions.find((o) => o.isCorrect);

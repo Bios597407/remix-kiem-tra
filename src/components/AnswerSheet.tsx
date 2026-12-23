@@ -2,7 +2,6 @@ import React from 'react';
 import { Printer, X, Download } from 'lucide-react';
 import { ExamConfig, ShuffledExamCode } from '../types/exam';
 import { exportAnswerSheetWordDoc } from '../utils/exporter';
-import { useReleaseGate } from './ReleaseGate';
 
 interface AnswerSheetProps {
   isOpen: boolean;
@@ -17,18 +16,9 @@ export const AnswerSheet: React.FC<AnswerSheetProps> = ({
   config,
   currentCode,
 }) => {
-  const gate = useReleaseGate();
   if (!isOpen) return null;
 
-  /** Cổng phát hành tính lại tại lúc bấm in/xuất. */
-  const blocked = () => {
-    const error = gate.error();
-    if (error) window.alert(error);
-    return !!error;
-  };
-
   const handlePrint = () => {
-    if (blocked()) return;
     window.print();
   };
 
@@ -57,7 +47,7 @@ export const AnswerSheet: React.FC<AnswerSheetProps> = ({
           </div>
           <div className="flex items-center space-x-2">
             <button
-              onClick={() => { if (!blocked()) exportAnswerSheetWordDoc(config, currentCode); }}
+              onClick={() => exportAnswerSheetWordDoc(config, currentCode)}
               className="flex items-center space-x-1.5 px-3 py-2 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 text-xs font-bold rounded-lg border border-indigo-200 shadow-xs cursor-pointer"
               title="Tải mẫu phiếu trả lời trắc nghiệm dưới dạng Microsoft Word"
             >

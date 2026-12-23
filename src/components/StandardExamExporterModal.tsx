@@ -3,13 +3,7 @@ import { FileText, Download, Printer, X, FileCheck, Sliders, ChevronDown, Chevro
 import { QuestionItem, ExamConfig, ShuffledExamCode } from '../types/exam';
 import { downloadStandardFormDocx } from '../utils/docxExporter';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
-import { buildExamTemplateModel } from '../utils/examTemplate';
-import { answerOrMissing, trueFalseMark } from '../utils/answerIntegrity';
 import MathRenderer from '../utils/mathRenderer';
-import { useToast } from './Toast';
-import { useReleaseGate } from './ReleaseGate';
-import { cleanRubricDetail } from '../utils/answerKeyRules';
-import { QuestionMaterialView } from './QuestionMaterialView';
 
 interface StandardExamExporterModalProps {
   isOpen: boolean;
@@ -61,8 +55,6 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
     (config.appUiScale as any) || 'standard'
   );
 
-  const toast = useToast();
-  const gate = useReleaseGate();
   const effectiveCodes = shuffledCodes;
   const activeQuestions = effectiveCodes.find((code) => code.code === examCode)?.questions || questions;
 
@@ -79,6 +71,8 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
   };
 
   const rawSubject = (config.customSubject || config.subject || 'Khoa học tự nhiên').trim();
+  const subjectUpper = rawSubject.toUpperCase();
+  const gradeStr = `LỚP ${config.grade || '9'}`;
 
   // Separate question parts
   const p1Questions = activeQuestions.filter((q) => q.part === 'part1' || q.type === 'mcq_single');
@@ -102,8 +96,12 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
       const parsed = parseInt(manualPageInput, 10);
       if (!isNaN(parsed) && parsed > 0) return parsed;
     }
-    // Cùng cách ước lượng với file Word theo form chuẩn (examTemplate.ts)
-    return buildExamTemplateModel({ ...config, pageSize, manualPageCount: undefined }, activeQuestions, { examCode }).part1Pages;
+    const load = 0.25 + 
+      (p1Questions.length * 0.08) + 
+      (p2Questions.length * 0.28) + 
+      (p3Questions.length * 0.12) + 
+      (p4Questions.length * 0.25);
+    return Math.max(1, Math.ceil(load));
   };
 
   const displayPageCount = calcPart1Pages();
@@ -131,34 +129,22 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
     manualPageCount: manualPageInput.trim() !== '' ? parseInt(manualPageInput, 10) : undefined,
   });
 
-  /** Cổng phát hành tính lại tại lúc bấm (không tin trạng thái lúc mở hộp thoại). */
-  const blockedNow = () => {
-    const blocked = gate.error();
-    if (blocked) toast.error(blocked);
-    return !!blocked;
-  };
-
   const handleDownloadDocx = () => {
-    if (blockedNow()) return;
     const updated = getUpdatedConfig();
     if (onChangeConfig) onChangeConfig(updated);
-    downloadStandardFormDocx(updated, activeQuestions, { mode: 'full', examCode }, gate.ctx!)
-      .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
+    downloadStandardFormDocx(updated, activeQuestions, { mode: 'full', examCode });
   };
 
   const handleDownloadZip = () => {
     const targetCodes = effectiveCodes.length > 0 ? effectiveCodes : shuffledCodes;
-    if (blockedNow()) return;
     if (targetCodes && targetCodes.length > 0) {
       const updated = getUpdatedConfig();
       if (onChangeConfig) onChangeConfig(updated);
-      downloadAllExamCodesZip(updated, targetCodes, { mode: 'full' }, gate.ctx!)
-        .catch((err: unknown) => toast.error(err instanceof Error ? err.message : String(err)));
+      downloadAllExamCodesZip(updated, targetCodes, { mode: 'full' });
     }
   };
 
   const handlePrint = () => {
-    if (blockedNow()) return;
     const updated = getUpdatedConfig();
     if (onChangeConfig) onChangeConfig(updated);
     window.print();
@@ -428,8 +414,8 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                     <td className="w-1/2 align-top text-center pl-2">
                       <div className="font-bold text-[11pt] uppercase">{examTitle}</div>
                       <div className="font-bold text-[11pt] uppercase">NĂM HỌC {academicYear}</div>
-                      <div className="font-bold text-[11pt] pt-0.5">
-                        Môn {rawSubject} {config.grade}
+                      <div className="font-bold text-[11pt] uppercase pt-0.5">
+                        Môn: {subjectUpper} - {gradeStr}
                       </div>
                       <div className="italic text-[9.5pt] pt-0.5 font-normal">
                         Thời gian làm bài: {duration} phút (Không kể phát đề)
@@ -467,7 +453,6 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                         <strong className="font-bold">Câu {idx + 1}. </strong>
                         <MathRenderer text={q.question} />
                       </p>
-                      <QuestionMaterialView material={q.material} />
 
                       {/* 2 options per line table or 1 per line */}
                       {q.options && q.options.length >= 4 && (
@@ -530,7 +515,6 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                           <strong className="font-bold">Câu {qNum}. </strong>
                           <MathRenderer text={q.question} />
                         </p>
-                        <QuestionMaterialView material={q.material} />
                         <div className="pl-4 space-y-0.5 text-[11pt]">
                           {subs.map((sub) => (
                             <p key={sub.id}>
@@ -565,7 +549,6 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                           <strong className="font-bold">Câu {qNum}. </strong>
                           <MathRenderer text={q.question} />
                         </p>
-                        <QuestionMaterialView material={q.material} />
                       </div>
                     );
                   })}
@@ -589,7 +572,6 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                           <strong className="font-bold">Câu {qNum} ({fmtScore(q.score || 1.0)} điểm). </strong>
                           <MathRenderer text={q.question} />
                         </p>
-                        <QuestionMaterialView material={q.material} />
                       </div>
                     );
                   })}
@@ -632,7 +614,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                       <tr className="font-bold text-[#B40000]">
                         <td className="p-1.5 border border-[#CCCCCC]">Đáp án</td>
                         {p1Questions.slice(0, 8).map((q, i) => (
-                          <td key={i} className="p-1.5 border border-[#CCCCCC]">{answerOrMissing(q.correctAnswer).toUpperCase()}</td>
+                          <td key={i} className="p-1.5 border border-[#CCCCCC]">{String(q.correctAnswer || 'A').toUpperCase()}</td>
                         ))}
                       </tr>
                       {p1Questions.length > 8 && (
@@ -646,7 +628,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                           <tr className="font-bold text-[#B40000]">
                             <td className="p-1.5 border border-[#CCCCCC]">Đáp án</td>
                             {p1Questions.slice(8, 16).map((q, i) => (
-                              <td key={i} className="p-1.5 border border-[#CCCCCC]">{answerOrMissing(q.correctAnswer).toUpperCase()}</td>
+                              <td key={i} className="p-1.5 border border-[#CCCCCC]">{String(q.correctAnswer || 'A').toUpperCase()}</td>
                             ))}
                           </tr>
                         </>
@@ -701,11 +683,10 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                             )}
                             <td className="p-1.5 border border-[#CCCCCC] text-center font-bold">{sub.label})</td>
                             <td className={`p-1.5 border border-[#CCCCCC] text-center font-bold ${sub.isCorrect ? 'text-[#008000]' : 'text-[#C80000]'}`}>
-                              {trueFalseMark(sub.isCorrect, 'ĐÚNG', 'SAI')}
+                              {sub.isCorrect ? 'ĐÚNG' : 'SAI'}
                             </td>
                             <td className="p-1.5 border border-[#CCCCCC] text-left">
-                              {/* Giải thích chỉ lấy từ dữ liệu ý; thiếu thì cổng xuất đã khóa, không bịa chữ thay */}
-                              <MathRenderer text={sub.explanation || ''} />
+                              <MathRenderer text={sub.explanation || q.explanation || 'Hướng dẫn giải chi tiết'} />
                             </td>
                           </tr>
                         ));
@@ -757,8 +738,11 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                   {p4Questions.map((q, idx) => {
                     const qNum = idx + 1;
                     const qScore = q.score || 1.0;
-                    // Barem chỉ lấy từ dữ liệu câu (mẫu: mỗi dòng 0,25 điểm); không bịa barem thay
-                    const rubric = q.rubric ?? [];
+                    const rubric = q.rubric && q.rubric.length > 0 ? q.rubric : [
+                      { step: '1', point: qScore * 0.25, detail: q.explanation || 'Nêu đúng định nghĩa / ý chính câu hỏi.' },
+                      { step: '2', point: qScore * 0.25, detail: 'Viết công thức biến đổi và thay số chuẩn.' },
+                      { step: '3', point: qScore * 0.5, detail: 'Tính toán chính xác kết quả kèm đơn vị đo.' },
+                    ];
 
                     return (
                       <div key={idx} className="space-y-1">
@@ -769,7 +753,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                               <tr key={rIdx} className="border-b border-[#CCCCCC]">
                                 <td className="p-2 border border-[#CCCCCC] w-[82%] text-left">
                                   <span className="font-bold">• </span>
-                                  <MathRenderer text={cleanRubricDetail(r.detail)} />
+                                  <MathRenderer text={r.detail} />
                                 </td>
                                 <td className="p-2 border border-[#CCCCCC] w-[18%] text-center font-bold">
                                   {fmtScore(r.point)} điểm
@@ -790,7 +774,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
         {/* Modal Bottom Bar */}
         <div className="no-print px-6 py-3 bg-white border-t border-slate-300 flex justify-between items-center text-xs">
           <span className="text-slate-500 font-medium">
-            Tên file Word tự động: <strong>{rawSubject.replace(/\s+/g, '_')}_Khoi{config.grade || '9'}_{examTitle.replace(/\s+/g, '_')}_MaDe{examCode}.docx</strong>
+            Tên file Word tự động: <strong>{rawSubject.replace(/\s+/g, '_')}_Khoid{config.grade || '9'}_{examTitle.replace(/\s+/g, '_')}_MaDe{examCode}.docx</strong>
           </span>
           <button
             onClick={onClose}

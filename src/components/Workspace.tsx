@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   FileText,
   CheckCircle,
@@ -20,7 +20,6 @@ import {
   Table as TableIcon,
   ChevronRight,
   Sliders,
-  Pencil,
 } from 'lucide-react';
 import {
   QuestionItem,
@@ -33,7 +32,6 @@ import {
   ShuffledExamCode,
   StudyGuideData,
   ShuffleOptions,
-  PrincipleReviewState,
 } from '../types/exam';
 import MathRenderer from '../utils/mathRenderer';
 import { buildStudyGuide, generateAIStudyGuide } from '../utils/studyGuideBuilder';
@@ -49,23 +47,10 @@ import {
 import { exportMatrixSpecDocx } from '../utils/matrixSpecDocx';
 import { downloadStandardExamDocx } from '../utils/docxExporter';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
-import { answerOrMissing, checkAnswerIntegrity, partRomanMap, trueFalseMark } from '../utils/answerIntegrity';
-import { cleanRubricDetail, rubricLineIssues, tfExplanationIssues } from '../utils/answerKeyRules';
-import { essayReleaseError } from '../utils/essayAssessment';
-import EditQuestionModal, { questionKind } from './EditQuestionModal';
 import { generateShuffledCodes } from '../utils/examShuffler';
 import { AzotaExportModal } from './AzotaExportModal';
 import { ShuffleModal } from './ShuffleModal';
 import { MasterComparisonMatrixView } from './MasterComparisonMatrixView';
-import { checkExamPrinciples, PrincipleContext, principleIssuesByQuestion } from '../utils/examPrinciples';
-import { answerVerifyReport } from '../utils/answerVerification';
-import { textOnlyExportError } from '../utils/releaseGate';
-import PrinciplesPanel from './PrinciplesPanel';
-import { compressImageFile } from '../utils/materialRender';
-import { MIN_IMAGE_SHORT_EDGE } from '../utils/examPrinciples';
-import { figureGroupKey, figureLabel, questionsMissingFigure, withFigureImage } from '../utils/figureShare';
-import { QuestionMaterialView, QuestionSourceNote } from './QuestionMaterialView';
-import { useReleaseGate } from './ReleaseGate';
 
 interface WorkspaceProps {
   config: ExamConfig;
@@ -87,36 +72,14 @@ interface WorkspaceProps {
     specApproved: boolean;
     canApprove: boolean;
     errors: string[];
-    unsolvableReason?: string;
     approveMatrix: () => void;
     approveSpec: () => void;
   };
   shuffledCodes?: ShuffledExamCode[];
-  onUpdateShuffledCodes?: (codes: ShuffledExamCode[], options?: ShuffleOptions) => void;
+  onUpdateShuffledCodes?: (codes: ShuffledExamCode[]) => void;
   activeExamCode?: string;
   onSelectExamCode?: (code: string) => void;
   onLoadSampleExam?: () => void;
-  /** Số ý Đúng/Sai cần có (cùng giá trị App dùng để khóa xuất). */
-  trueFalseItems?: number;
-  /** Lưu câu đã sửa tay vào đề gốc (App trộn lại các mã đề). */
-  onUpdateQuestion?: (updated: QuestionItem) => void;
-  /** Tự sửa đề bằng AI: tự cắt hình từ SGK (P3), viết lại câu lệch mức (P6). */
-  autoFix?: { busy?: 'figure' | 'level'; onAutoFigures: () => void; onRewriteLevels: () => void };
-  /** AI viết bù giải thích cho các ý Đúng/Sai còn thiếu (không đổi đáp án, không đổi nhận định). */
-  onFillTfExplanations?: () => Promise<void>;
-  /** Dữ liệu kiểm 6 nguyên tắc (môn, tài liệu SGK, bảng câu, trạng thái phản biện). */
-  principleContext?: PrincipleContext;
-  onConfirmLevel?: (questionId: string) => void;
-  onRerunReview?: () => void;
-  /** Chấm lại riêng các câu chưa có kết quả phản biện hợp lệ (mới/đã sửa). */
-  onReviewChanged?: () => void;
-  /** Bước "AI giải lại đề": trạng thái lượt chạy + nút giải lại/xác nhận đáp án (kèm lí do). */
-  answerVerify?: {
-    state?: PrincipleReviewState;
-    onRerun: () => void;
-    onRerunChanged: () => void;
-    onConfirm: (questionId: string, reason: string) => boolean;
-  };
 }
 
 export const Workspace: React.FC<WorkspaceProps> = ({
@@ -140,25 +103,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   activeExamCode: externalActiveCode,
   onSelectExamCode,
   onLoadSampleExam,
-  trueFalseItems,
-  onUpdateQuestion,
-  autoFix,
-  onFillTfExplanations,
-  principleContext,
-  onConfirmLevel,
-  onRerunReview,
-  onReviewChanged,
-  answerVerify,
 }) => {
   const toast = useToast();
-  const gate = useReleaseGate();
   const [showAzotaModal, setShowAzotaModal] = useState(false);
   const [showShuffleModal, setShowShuffleModal] = useState(false);
   const [aiStudyGuide, setAiStudyGuide] = useState<StudyGuideData | null>(null);
   const [isGeneratingGuide, setIsGeneratingGuide] = useState(false);
   const [isExportingDocx, setIsExportingDocx] = useState(false);
   const [isExportingZip, setIsExportingZip] = useState(false);
-  const [isFillingExplanations, setIsFillingExplanations] = useState(false);
 
   // Active code selection (or 'matrix_comparison' to show master comparison matrix)
   const [selectedSubTab, setSelectedSubTab] = useState<string>('101');
@@ -182,168 +134,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const activeQuestions = activeVariant ? activeVariant.questions : questions;
   const activeCodeDisplay = activeVariant ? activeVariant.code : '101';
 
-  // ===== Sửa tay từng câu (đề gốc) =====
-  // Mẫu 3 phần: I Trắc nghiệm, II Đúng/Sai, III Tự luận (đề cũ còn Trả lời ngắn thì Tự luận là IV và bị khóa xuất)
-  const PART_ROMAN = useMemo(() => partRomanMap(questions), [questions]);
-  const partKey = (q: QuestionItem) =>
-    ({ mcq: 'part1', tf: 'part2', short: 'part3', essay: 'part4' } as const)[questionKind(q)];
-
-  /** Lỗi theo từng câu, cùng luật với khóa xuất (answerIntegrity + barem tự luận). */
-  const collectIssues = useCallback((list: QuestionItem[]) => {
-    const byId = new Map<string, string[]>();
-    const add = (id: string, message: string) => byId.set(id, [...(byId.get(id) ?? []), message]);
-    checkAnswerIntegrity(list, { trueFalseItems }).forEach((issue) => add(issue.questionId, issue.message));
-    // Barem (rỗng/âm/lệch tổng) đã do answerIntegrity bắt; thêm lỗi khớp đặc tả của tự luận nếu câu chưa bị báo
-    const essays = list.filter((q) => questionKind(q) === 'essay');
-    const essayError = essayReleaseError(list, cauList);
-    const match = essayError?.match(/^Tự luận Câu (\d+) (.*)$/);
-    const target = match ? essays[Number(match[1]) - 1] : undefined;
-    if (target && !byId.has(target.id)) add(target.id, match![2].replace(/\.$/, ''));
-    // Sáu nguyên tắc ra đề (luật cứng) — cùng hàm với cổng phát hành
-    if (principleContext) {
-      principleIssuesByQuestion(checkExamPrinciples(list, principleContext))
-        .forEach((messages, id) => messages.forEach((m) => add(id, m)));
-    }
-    // AI giải lại đề (cùng hàm với cổng phát hành): câu lệch/chưa giải/sửa sau khi giải
-    if (answerVerify?.state && answerVerify.state.status !== 'running') {
-      answerVerifyReport(list, answerVerify.state, config.subject).blocking
-        .forEach((item) => item.problems.forEach((m) => add(item.questionId, `[AI giải] ${m}`)));
-    }
-    return byId;
-  }, [trueFalseItems, cauList, principleContext, answerVerify?.state, config.subject]);
-
-  const principleReport = useMemo(
-    () => (principleContext && questions.length ? checkExamPrinciples(questions, principleContext) : undefined),
-    [principleContext, questions]
-  );
-  const answerReport = useMemo(
-    () => (answerVerify && questions.length ? answerVerifyReport(questions, answerVerify.state, config.subject) : undefined),
-    [answerVerify, questions, config.subject]
-  );
-  const levelMismatchIds = useMemo(
-    () => new Set((principleReport?.issues ?? []).filter((i) => i.levelMismatch && i.questionId).map((i) => i.questionId!)),
-    [principleReport]
-  );
-
-  const issuesById = useMemo(() => collectIssues(questions), [collectIssues, questions]);
-  const missingTfExplanations = useMemo(
-    () => questions.reduce((n, q) => n + (questionKind(q) === 'tf' ? tfExplanationIssues(q).length : 0), 0),
-    [questions]
-  );
-
-  /** Số thứ tự câu trong đề gốc theo từng phần (để nhảy tới câu lỗi). */
-  const baseNumbers = useMemo(() => {
-    const counters: Record<string, number> = {};
-    const map = new Map<string, { part: string; number: number }>();
-    questions.forEach((q) => {
-      const part = partKey(q);
-      counters[part] = (counters[part] ?? 0) + 1;
-      map.set(q.id, { part, number: counters[part] });
-    });
-    return map;
-  }, [questions]);
-
-  const [editing, setEditing] = useState<{
-    id: string; title: string; note?: string; shownLabels?: { code: string; labels: string[] };
-  } | null>(null);
-  const editingQuestion = editing ? questions.find((q) => q.id === editing.id) : undefined;
-
-  const validateDraft = useCallback(
-    (draft: QuestionItem) => collectIssues(questions.map((q) => (q.id === draft.id ? draft : q))).get(draft.id) ?? [],
-    [collectIssues, questions]
-  );
-
-  const openEditor = (questionId: string, displayNumber?: number) => {
-    const base = baseNumbers.get(questionId);
-    if (!base) return;
-    // displayNumber chỉ có khi mở từ mã đề đang xem; mở từ danh sách lỗi thì theo đề gốc
-    const viewing = displayNumber !== undefined && displayCodes.length > 1 ? activeVariant : undefined;
-    const variant = viewing?.code;
-    const number = displayNumber ?? base.number;
-    const title = `Câu ${number} – Phần ${PART_ROMAN[base.part]}${variant ? ` (Mã ${variant})` : ''}`;
-    const notes: string[] = [];
-    const baseQ = questions.find((q) => q.id === questionId);
-    const shownQ = viewing?.questions.find((q) => q.id === questionId);
-    let shownLabels: { code: string; labels: string[] } | undefined;
-    if (variant && baseQ && shownQ) {
-      if (number !== base.number || !viewing?.isBase) {
-        notes.push(`Câu này là Câu ${base.number} – Phần ${PART_ROMAN[base.part]} của đề gốc.`);
-      }
-      // Ánh xạ nhãn gốc → nhãn ở mã đang xem (phương án A–D hoặc ý a–d)
-      let labels: string[] | undefined;
-      let natural: string[] = [];
-      if (questionKind(baseQ) === 'mcq') {
-        const strip = (o: string) => (o ?? '').replace(/^\s*(?:[A-D][.:)]\s*)+/u, '').trim();
-        const shown = (shownQ.options ?? []).map(strip);
-        natural = ['A', 'B', 'C', 'D'];
-        labels = (baseQ.options ?? []).slice(0, 4).map((o) => {
-          const hits = shown.flatMap((t, i) => (t === strip(o) ? [i] : []));
-          return hits.length === 1 ? natural[hits[0]] : '?';
-        });
-      } else if (questionKind(baseQ) === 'tf') {
-        natural = (baseQ.subItems ?? []).map((sub, i) => sub.label || 'abcd'[i]);
-        labels = (baseQ.subItems ?? []).map((sub) => shownQ.subItems?.find((v) => v.id === sub.id)?.label ?? '?');
-      }
-      if (labels && labels.some((l, i) => l !== natural[i])) {
-        shownLabels = { code: variant, labels };
-        const unit = questionKind(baseQ) === 'mcq' ? 'phương án' : 'ý';
-        const pairs = labels.map((l, i) => `${natural[i]}→${l}`).join(', ');
-        let answerHint = '';
-        if (questionKind(baseQ) === 'mcq') {
-          const baseIdx = natural.indexOf(String(baseQ.correctAnswer ?? '').trim().toUpperCase());
-          if (baseIdx >= 0) answerHint = ` Đáp án hiện tại: ${natural[baseIdx]} ở đề gốc = ${labels[baseIdx]} ở Mã ${variant}.`;
-        }
-        notes.push(`Ở Mã ${variant} đang xem, thứ tự ${unit} khác đề gốc. Hộp thoại dùng thứ tự ${unit} của đề gốc; chữ cái tương ứng ở Mã ${variant}: ${pairs}.${answerHint}`);
-      }
-    }
-    if (displayCodes.length > 1) {
-      notes.push('Sau khi lưu, các mã đề được trộn lại từ đề gốc với cùng cấu hình trộn, nên đáp án ở mọi mã tự trỏ đúng phương án đã chọn.');
-    }
-    setEditing({ id: questionId, title, note: notes.join(' ') || undefined, shownLabels });
-  };
-
-  const questionBoxClass = (q: QuestionItem) =>
-    issuesById.has(q.id)
-      ? 'space-y-2 p-3 rounded-lg transition border-2 border-rose-400 bg-rose-50/40'
-      : 'space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200';
-
-  const renderEditControls = (q: QuestionItem, idx: number) => {
-    if (!onUpdateQuestion || !baseNumbers.has(q.id)) return null;
-    const issues = issuesById.get(q.id);
-    const part = PART_ROMAN[baseNumbers.get(q.id)!.part];
-    return (
-      <div className="no-print flex shrink-0 items-center gap-1.5 pl-2 font-sans">
-        {issues && (
-          <span
-            className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white"
-            title={issues.join('; ')}
-          >
-            {issues.some((m) => /^\[AI giải\]/.test(m)) ? 'Lệch đáp án AI giải' : issues.some((m) => /^\[P\d\]/.test(m)) ? 'Cần sửa (6 nguyên tắc)' : questionKind(q) === 'essay' ? 'Cần sửa barem' : questionKind(q) === 'tf' ? 'Cần sửa đáp án/giải thích' : 'Thiếu đáp án'}
-          </span>
-        )}
-        {levelMismatchIds.has(q.id) && onConfirmLevel && (
-          <button
-            type="button"
-            onClick={() => onConfirmLevel(q.id)}
-            className="rounded-lg border border-emerald-400 bg-white px-2 py-1 text-[10px] font-bold text-emerald-800 hover:bg-emerald-50 cursor-pointer"
-            title="Xác nhận mức nhận thức của câu này đúng với ma trận (mất hiệu lực khi câu bị sửa)"
-          >
-            Tôi đã kiểm, mức đúng
-          </button>
-        )}
-        <button
-          type="button"
-          onClick={() => openEditor(q.id, idx + 1)}
-          aria-label={`Sửa Câu ${idx + 1} Phần ${part}`}
-          className="flex items-center gap-1 rounded-lg border border-slate-300 bg-white px-2 py-1 text-[11px] font-bold text-slate-700 hover:border-blue-400 hover:text-blue-700 cursor-pointer"
-        >
-          <Pencil className="h-3 w-3" />
-          <span>Sửa</span>
-        </button>
-      </div>
-    );
-  };
-
   // Handle Shuffling Execution
   const handleExecuteShuffle = (options: ShuffleOptions) => {
     if (!questions || questions.length === 0) {
@@ -353,7 +143,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
     try {
       const generated = generateShuffledCodes(questions, options, config.grade);
-      onUpdateShuffledCodes?.(generated, options);
+      onUpdateShuffledCodes?.(generated);
       setSelectedSubTab(generated[0]?.code || '101');
       if (onSelectExamCode && generated[0]?.code) {
         onSelectExamCode(generated[0].code);
@@ -368,29 +158,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
   };
 
-  /** Gắn MỘT ảnh cho mọi câu cùng hình (vd "Hình 11.2") còn thiếu ảnh. */
-  const attachFigureToGroup = async (key: string, file: File) => {
-    if (!onUpdateQuestion) return;
-    const targets = questionsMissingFigure(questions, key);
-    if (!targets.length) return;
-    try {
-      const img = await compressImageFile(file);
-      if (Math.min(img.width, img.height) < MIN_IMAGE_SHORT_EDGE) {
-        toast.error(`Ảnh ${img.width}×${img.height}px quá nhỏ: cạnh ngắn cần ≥ ${MIN_IMAGE_SHORT_EDGE}px để in rõ.`);
-        return;
-      }
-      const image = { dataUrl: img.dataUrl, width: img.width, height: img.height, name: file.name };
-      targets.forEach((q) => onUpdateQuestion(withFigureImage(q, image)));
-      toast.success(`Đã gắn ảnh ${figureLabel(targets[0].material)} cho ${targets.length} câu.`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : String(err));
-    }
-  };
-
   const handleExportDocx = async (mode: 'full' | 'examOnly') => {
-    const blocked = gate.error();
-    if (blocked || !activeQuestions || activeQuestions.length === 0) {
-      toast.error(blocked || 'Chưa có câu hỏi đề thi.');
+    if (releaseMessage || !activeQuestions || activeQuestions.length === 0) {
+      toast.error(releaseMessage || 'Chưa có câu hỏi đề thi.');
       return;
     }
     try {
@@ -401,7 +171,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           ? `⏳ Đang xuất file Word (.docx) Đầy đủ cho Mã đề ${codeLabel}...`
           : `⏳ Đang xuất file Word (.docx) Đề học sinh cho Mã đề ${codeLabel}...`
       );
-      await downloadStandardExamDocx(config, activeQuestions, { mode, examCode: codeLabel }, gate.ctx!);
+      await downloadStandardExamDocx(config, activeQuestions, { mode, examCode: codeLabel });
       toast.success(
         mode === 'full'
           ? `🎉 Đã tải file Word (.docx) Đầy đủ cho Mã ${codeLabel}!`
@@ -417,9 +187,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
   // Download All Variants in a Single ZIP
   const handleDownloadAllZip = async () => {
-    const blocked = gate.error();
-    if (blocked) {
-      toast.error(blocked);
+    if (releaseMessage) {
+      toast.error(releaseMessage);
       return;
     }
     const targetCodes = displayCodes;
@@ -430,11 +199,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     try {
       setIsExportingZip(true);
       toast.info(`⏳ Đang đóng gói trọn bộ ${targetCodes.length} mã đề kèm Bảng ma trận đối chiếu vào file ZIP...`);
-      await downloadAllExamCodesZip(config, targetCodes, { mode: 'full' }, gate.ctx!);
+      await downloadAllExamCodesZip(config, targetCodes, { mode: 'full' });
       toast.success(`🎉 Đã tải trọn bộ file ZIP chứa ${targetCodes.length} mã đề và Bảng đối chiếu!`);
     } catch (err: unknown) {
       console.error('Zip export error:', err);
-      toast.error(`Lỗi khi tải file ZIP trọn bộ mã đề: ${err instanceof Error ? err.message : String(err)}`);
+      toast.error('Lỗi khi tải file ZIP trọn bộ mã đề');
     } finally {
       setIsExportingZip(false);
     }
@@ -472,71 +241,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   return (
     <div className="space-y-4">
       {releaseMessage && (
-        <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 space-y-2">
-          <p>{releaseMessage}</p>
-          {onFillTfExplanations && missingTfExplanations > 0 && (
-            <div className="no-print flex flex-wrap items-center gap-2 text-xs">
-              <button
-                type="button"
-                disabled={isFillingExplanations}
-                onClick={async () => {
-                  setIsFillingExplanations(true);
-                  try { await onFillTfExplanations(); } finally { setIsFillingExplanations(false); }
-                }}
-                className="flex items-center gap-1 rounded-lg border border-purple-300 bg-white px-2 py-1 font-bold text-purple-700 hover:bg-purple-50 cursor-pointer disabled:opacity-60"
-              >
-                <Sparkles className="h-3 w-3" />
-                <span>{isFillingExplanations ? 'AI đang viết bù…' : `AI viết bù giải thích các ý thiếu (${missingTfExplanations} ý)`}</span>
-              </button>
-              <span className="text-amber-800">Chỉ điền giải thích; không đổi Đúng/Sai hay nội dung ý. Kết quả lệch đáp án bị bỏ.</span>
-            </div>
-          )}
-          {onUpdateQuestion && issuesById.size > 0 && (
-            <div className="no-print flex flex-wrap items-center gap-1.5 text-xs">
-              <span className="font-semibold">Sửa ngay:</span>
-              {questions.filter((q) => issuesById.has(q.id)).map((q) => {
-                const base = baseNumbers.get(q.id)!;
-                return (
-                  <button
-                    key={q.id}
-                    type="button"
-                    onClick={() => openEditor(q.id)}
-                    title={issuesById.get(q.id)!.join('; ')}
-                    className="flex items-center gap-1 rounded-lg border border-rose-300 bg-white px-2 py-1 font-bold text-rose-700 hover:bg-rose-50 cursor-pointer"
-                  >
-                    <Pencil className="h-3 w-3" />
-                    <span>Câu {base.number} (Phần {PART_ROMAN[base.part]})</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      )}
-      {editing && editingQuestion && onUpdateQuestion && (
-        <EditQuestionModal
-          key={editing.id}
-          question={editingQuestion}
-          title={editing.title}
-          note={editing.note}
-          shownLabels={editing.shownLabels}
-          trueFalseItems={trueFalseItems}
-          validate={validateDraft}
-          onClose={() => setEditing(null)}
-          sameFigureCandidates={questions}
-          onSave={(updated, opts) => {
-            onUpdateQuestion(updated);
-            // Gắn cùng ảnh cho các câu khác tham chiếu cùng hình còn thiếu ảnh (giáo viên chọn trong hộp sửa)
-            const shared = opts?.shareFigure && updated.material?.image
-              ? questionsMissingFigure(questions, figureGroupKey(updated.material), updated.id) : [];
-            shared.forEach((q) => onUpdateQuestion(withFigureImage(q, updated.material!.image!)));
-            if (shared.length) toast.success(`Đã gắn cùng ảnh ${figureLabel(updated.material)} cho ${shared.length} câu khác.`);
-            setEditing(null);
-            const remaining = validateDraft(updated);
-            if (remaining.length) toast.error(`Đã lưu, nhưng câu này còn thiếu: ${remaining.join('; ')}.`);
-            else toast.success('Đã lưu câu hỏi và cập nhật các mã đề.');
-          }}
-        />
+        <p role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900">
+          {releaseMessage}
+        </p>
       )}
       {/* Navigation Tabs */}
       <div className="no-print border-b border-slate-200 bg-white rounded-2xl p-2 shadow-xs">
@@ -691,11 +398,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
             {/* Xuất Azota / K12 */}
             <button
-              onClick={() => {
-                const blocked = gate.error() || textOnlyExportError(questions);
-                if (blocked) toast.error(blocked);
-                else setShowAzotaModal(true);
-              }}
+              onClick={() => releaseMessage ? toast.error(releaseMessage) : setShowAzotaModal(true)}
               className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition shadow-xs bg-orange-600 hover:bg-orange-700 text-white cursor-pointer"
               title="Xuất dạng Azota / K12Online"
             >
@@ -715,12 +418,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           </div>
         </div>
       </div>
-
-      {(activeTab === 'matrix' || activeTab === 'spec') && planReview.unsolvableReason && (
-        <div role="alert" className="rounded-lg border border-red-300 bg-red-50 p-3 text-sm font-semibold text-red-800">
-          Chưa lập được ma trận: {planReview.unsolvableReason}
-        </div>
-      )}
 
       {(activeTab === 'matrix' || activeTab === 'spec') && cauList.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 rounded-lg border border-slate-200 bg-white p-3 text-sm">
@@ -753,7 +450,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           grade={config.grade}
           subject={config.subject}
           examOrigin={examOrigin ?? null}
-          config={config}
           onUpdateCauList={onUpdateCauList}
           showSpecTab={false}
           defaultTab="matrix"
@@ -836,24 +532,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               </button>
             </div>
           </div>
-
-          {principleReport && (
-            <PrinciplesPanel
-              report={principleReport}
-              review={principleContext?.review}
-              onOpenQuestion={onUpdateQuestion ? (id) => openEditor(id) : undefined}
-              onConfirmLevel={onConfirmLevel}
-              onRerunReview={onRerunReview}
-              onReviewChanged={onReviewChanged}
-              onAttachFigure={onUpdateQuestion ? attachFigureToGroup : undefined}
-              autoFix={autoFix}
-              answerReport={answerReport}
-              answerVerifyState={answerVerify?.state}
-              onRerunAnswerVerify={answerVerify?.onRerun}
-              onRerunChangedAnswers={answerVerify?.onRerunChanged}
-              onConfirmAnswer={answerVerify?.onConfirm}
-            />
-          )}
 
           {/* If Sub-Tab is Master Comparison Matrix */}
           {selectedSubTab === 'matrix_comparison' ? (
@@ -942,17 +620,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               {p1.map((q, idx) => (
                                 <div
                                   key={q.id || idx}
-                                  id={`q-${q.id}`}
-                                  className={questionBoxClass(q)}
+                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
                                 >
                                   <div className="font-bold flex items-start justify-between">
                                     <div>
                                       Câu {idx + 1} ({q.score || 0.25} điểm): <MathRenderer text={q.question} />
                                     </div>
-                                    {renderEditControls(q, idx)}
                                   </div>
-                                  <QuestionMaterialView material={q.material} teacher />
-                                  <QuestionSourceNote question={q} />
 
                                   {q.passage && (
                                     <div className="p-3 bg-amber-50/50 rounded-lg border-l-4 border-amber-400 text-xs italic text-slate-800">
@@ -995,17 +669,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               {p2.map((q, idx) => (
                                 <div
                                   key={q.id || idx}
-                                  id={`q-${q.id}`}
-                                  className={questionBoxClass(q)}
+                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
                                 >
                                   <div className="font-bold flex items-start justify-between">
                                     <div>
                                       Câu {idx + 1} ({q.score || 1.0} điểm): <MathRenderer text={q.question} />
                                     </div>
-                                    {renderEditControls(q, idx)}
                                   </div>
-                                  <QuestionMaterialView material={q.material} teacher />
-                                  <QuestionSourceNote question={q} />
 
                                   {q.passage && (
                                     <div className="p-3 bg-amber-50/50 rounded-lg border-l-4 border-amber-400 text-xs italic text-slate-800">
@@ -1045,17 +715,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               {p3.map((q, idx) => (
                                 <div
                                   key={q.id || idx}
-                                  id={`q-${q.id}`}
-                                  className={questionBoxClass(q)}
+                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
                                 >
                                   <div className="font-bold flex items-start justify-between">
                                     <div>
                                       Câu {idx + 1} ({q.score || 0.5} điểm): <MathRenderer text={q.question} />
                                     </div>
-                                    {renderEditControls(q, idx)}
                                   </div>
-                                  <QuestionMaterialView material={q.material} teacher />
-                                  <QuestionSourceNote question={q} />
                                 </div>
                               ))}
                             </div>
@@ -1067,7 +733,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                           <div className="space-y-4 pt-4 border-t-2 border-slate-300">
                             <div className="border-b-2 border-slate-800 pb-1.5">
                               <h4 className="font-black text-sm uppercase tracking-wide text-slate-900">
-                                PHẦN {PART_ROMAN.part4}. TỰ LUẬN ({fmtScore(p4Score)} điểm)
+                                PHẦN IV. TỰ LUẬN ({fmtScore(p4Score)} điểm)
                               </h4>
                               <p className="text-xs italic text-slate-600 mt-0.5">
                                 Thí sinh trình bày chi tiết lời giải từ Câu 1 đến Câu {p4.length} vào giấy làm bài.
@@ -1078,17 +744,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               {p4.map((q, idx) => (
                                 <div
                                   key={q.id || idx}
-                                  id={`q-${q.id}`}
-                                  className={questionBoxClass(q)}
+                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
                                 >
                                   <div className="font-bold flex items-start justify-between">
                                     <div className="whitespace-pre-line">
                                       Câu {idx + 1} ({q.score || 1.0} điểm): <MathRenderer text={q.question} />
                                     </div>
-                                    {renderEditControls(q, idx)}
                                   </div>
-                                  <QuestionMaterialView material={q.material} teacher />
-                                  <QuestionSourceNote question={q} />
                                 </div>
                               ))}
                             </div>
@@ -1101,14 +763,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                             {others.map((q, idx) => (
                               <div
                                 key={q.id || idx}
-                                id={`q-${q.id}`}
-                                  className={questionBoxClass(q)}
+                                className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
                               >
                                 <div className="font-bold flex items-start justify-between">
                                   <div>
                                     Câu {idx + 1} ({q.score || 0.25} điểm): <MathRenderer text={q.question} />
                                   </div>
-                                  {renderEditControls(q, idx)}
                                 </div>
                               </div>
                             ))}
@@ -1249,7 +909,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                       <MathRenderer text={q.question} />
                                     </td>
                                     <td className="p-2 text-center font-black text-emerald-700 bg-emerald-50/30">
-                                      {answerOrMissing(q.correctAnswer).toUpperCase()}
+                                      {String(q.correctAnswer || 'A').toUpperCase()}
                                     </td>
                                     <td className="p-2 text-center font-bold text-blue-700">{q.score || 0.25}đ</td>
                                   </tr>
@@ -1290,7 +950,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                 }
 
                                 const subs = q.subItems && q.subItems.length > 0 ? q.subItems : [];
-                                const displayAns = subs.map((s) => `${s.label}: ${trueFalseMark(s.isCorrect)}`).join(' | ');
+                                const displayAns = subs.map((s) => `${s.label}: ${s.isCorrect ? 'Đ' : 'S'}`).join(' | ');
 
                                 return (
                                   <tr key={q.id || idx} className="hover:bg-slate-50 border-b border-slate-200">
@@ -1356,7 +1016,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                       <MathRenderer text={q.question} />
                                     </td>
                                     <td className="p-2 text-center font-black text-purple-700 bg-purple-50/30">
-                                      {answerOrMissing(q.correctAnswer)}
+                                      {String(q.correctAnswer || '')}
                                     </td>
                                     <td className="p-2 text-center font-bold text-blue-700">{q.score || 0.5}đ</td>
                                   </tr>
@@ -1368,11 +1028,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                       </div>
                     )}
 
-                    {/* Phần Tự luận (III theo mẫu 3 phần) answers table */}
+                    {/* Phần IV answers table */}
                     {p4.length > 0 && (
                       <div className="space-y-2 pt-2">
                         <div className="font-bold text-xs uppercase text-slate-800 bg-slate-100 p-2 rounded-lg border border-slate-200 flex items-center justify-between">
-                          <span>Phần {PART_ROMAN.part4}: Tự luận (Từ Câu 1 đến Câu {p4.length})</span>
+                          <span>Phần IV: Tự luận (Từ Câu 1 đến Câu {p4.length})</span>
                           <span className="text-slate-600">Xem hướng dẫn chấm chi tiết ở tab HƯỚNG DẪN CHẤM</span>
                         </div>
                         <div className="overflow-x-auto">
@@ -1400,7 +1060,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     <td className="p-2 text-center font-bold text-slate-800">Câu {idx + 1}</td>
                                     {displayCodes.length > 1 && !activeVariant?.isBase && (
                                       <td className="p-2 text-center text-slate-500 font-mono text-[11px]">
-                                        Phần {PART_ROMAN.part4} - Câu {baseStt}
+                                        Phần IV - Câu {baseStt}
                                       </td>
                                     )}
                                     <td className="p-2 font-mono">
@@ -1429,84 +1089,26 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       )}
 
       {/* Tab 4: HƯỚNG DẪN CHẤM */}
-      {activeTab === 'rubric' && (() => {
-        const tfList = activeQuestions.filter((q) => questionKind(q) === 'tf');
-        const essayList = activeQuestions.filter((q) => questionKind(q) === 'essay');
-        const roman = partRomanMap(activeQuestions);
-        const viPoint = (n: number) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('vi-VN');
-        return (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5 text-xs">
-          <h3 className="font-bold text-slate-800 text-sm uppercase">Đáp án – Hướng dẫn chấm (theo mẫu)</h3>
-          {tfList.length > 0 && (
-            <div className="space-y-2">
-              <p className="font-bold text-slate-900 uppercase">{roman.part2}. Đáp án phần trắc nghiệm Đúng / Sai</p>
-              <table className="w-full border-collapse border border-slate-300">
-                <thead>
-                  <tr className="bg-slate-100 font-bold">
-                    <th className="border border-slate-300 p-1.5 w-20">Câu hỏi</th>
-                    <th className="border border-slate-300 p-1.5 w-16">Lệnh hỏi</th>
-                    <th className="border border-slate-300 p-1.5 w-16">Đáp án</th>
-                    <th className="border border-slate-300 p-1.5">Hướng dẫn giải thích ngắn gọn</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {tfList.map((q, qi) => {
-                    const bad = new Map(tfExplanationIssues(q).map((i) => [i.index, i.message]));
-                    return (q.subItems ?? []).map((sub, si) => (
-                      <tr key={`${q.id}_${sub.id || si}`}>
-                        {si === 0 && (
-                          <td rowSpan={q.subItems!.length} className="border border-slate-300 p-1.5 text-center font-bold align-middle">
-                            Câu {qi + 1}<br />({viPoint(q.score)} điểm)
-                          </td>
-                        )}
-                        <td className="border border-slate-300 p-1.5 text-center font-bold">{sub.label || 'abcd'[si]})</td>
-                        <td className={`border border-slate-300 p-1.5 text-center font-black ${sub.isCorrect === true ? 'text-emerald-700' : sub.isCorrect === false ? 'text-rose-700' : ''}`}>
-                          {sub.isCorrect === true ? 'ĐÚNG' : sub.isCorrect === false ? 'SAI' : '?'}
-                        </td>
-                        <td className={`border border-slate-300 p-1.5 ${bad.has(si) ? 'bg-rose-50' : ''}`}>
-                          {sub.explanation ? <MathRenderer text={sub.explanation} /> : null}
-                          {bad.has(si) && <p className="font-semibold text-rose-700">⚠ {bad.get(si)}</p>}
-                        </td>
-                      </tr>
-                    ));
-                  })}
-                </tbody>
-              </table>
-            </div>
-          )}
-          {essayList.length > 0 && (
-            <div className="space-y-3">
-              <p className="font-bold text-slate-900 uppercase">{roman.part4}. Đáp án và thang điểm phần tự luận</p>
-              {essayList.map((q, idx) => {
-                const lineIssues = rubricLineIssues(q);
-                return (
-                  <div key={q.id || idx} className="space-y-1">
-                    <p className="font-bold">Câu {idx + 1} ({viPoint(q.score)} điểm): <span className="font-normal"><MathRenderer text={q.question} /></span></p>
-                    <table className="w-full border-collapse border border-slate-300">
-                      <tbody>
-                        {(q.rubric ?? []).map((step, si) => {
-                          const msgs = lineIssues.filter((i) => i.index === si).map((i) => i.message);
-                          return (
-                            <tr key={si} className={msgs.length ? 'bg-rose-50' : ''}>
-                              <td className="border border-slate-300 p-1.5">
-                                • <MathRenderer text={cleanRubricDetail(step.detail)} />
-                                {msgs.map((m) => <p key={m} className="font-semibold text-rose-700">⚠ {m}</p>)}
-                              </td>
-                              <td className="border border-slate-300 p-1.5 w-24 text-center font-bold">{viPoint(step.point)} điểm</td>
-                            </tr>
-                          );
-                        })}
-                      </tbody>
-                    </table>
+      {activeTab === 'rubric' && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 text-xs">
+          <h3 className="font-bold text-slate-800 text-sm uppercase">Hướng Dẫn Chấm Tự Luận Step-by-Step</h3>
+          <div className="space-y-3">
+            {activeQuestions
+              .filter((q) => q.part === 'part4' || q.type === 'essay')
+              .map((q, idx) => (
+                <div key={q.id || idx} className="p-4 border rounded-xl bg-slate-50 space-y-2">
+                  <p className="font-bold">
+                    Câu Tự Luận {idx + 1} ({q.score} điểm): <MathRenderer text={q.question} />
+                  </p>
+                  <div className="text-slate-700 bg-white p-3 rounded border space-y-1">
+                    <p className="font-semibold text-slate-800">Hướng dẫn chấm & Thang điểm:</p>
+                    <MathRenderer text={q.explanation} />
                   </div>
-                );
-              })}
-            </div>
-          )}
-          {!tfList.length && !essayList.length && <p className="text-slate-500">Đề chưa có câu Đúng/Sai hoặc Tự luận.</p>}
+                </div>
+              ))}
+          </div>
         </div>
-        );
-      })()}
+      )}
 
       {/* Tab 5: ĐỀ CƯƠNG ÔN TẬP */}
       {activeTab === 'study_guide' && (
@@ -1553,7 +1155,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       )}
 
       {/* Modal Xuất Azota & K12Online */}
-      {showAzotaModal && !gate.error() && !textOnlyExportError(questions) && (
+      {showAzotaModal && !releaseMessage && (
         <AzotaExportModal
           isOpen={showAzotaModal}
           onClose={() => setShowAzotaModal(false)}

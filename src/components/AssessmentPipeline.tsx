@@ -393,7 +393,7 @@ export const AssessmentPipeline: React.FC<AssessmentPipelineProps> = ({
                             ? 'Phần II (Đúng/Sai)'
                             : c.format === 'short'
                             ? 'Phần III (Trả lời ngắn)'
-                            : 'Phần III (Tự luận)'}
+                            : 'Phần IV (Tự luận)'}
                         </td>
                         <td className="p-2.5 text-center font-bold text-indigo-900">{c.requiredCount}</td>
                         <td className="p-2.5 text-center font-bold text-slate-700">{c.availableCount}</td>

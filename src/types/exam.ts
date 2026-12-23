@@ -112,7 +112,7 @@ export interface SubStatement {
   id: string;
   label: 'a' | 'b' | 'c' | 'd';
   statement: string;
-  isCorrect?: boolean; // undefined = chưa có đáp án (không được tự đoán)
+  isCorrect: boolean;
   explanation?: string;
 }
 
@@ -120,121 +120,6 @@ export interface RubricStep {
   step: string;
   point: number;
   detail: string;
-  /** Giáo viên xác nhận dòng tính toán này "không có đơn vị" (dấu nội dung dòng lúc xác nhận; sửa dòng là mất). */
-  unitlessConfirmed?: string;
-}
-
-/** Nguồn SGK của câu hỏi (nguyên tắc 1): bài, mục, hình/hoạt động/thí nghiệm và đoạn trích nguyên văn. */
-export interface QuestionSource {
-  /** Tên tệp tài liệu đã tải chứa đoạn trích (nếu ghi thì chỉ dò trong tệp đó). */
-  taiLieu?: string;
-  bai: string;
-  muc?: string;
-  /** Hình / Hoạt động / Thí nghiệm / Bảng… trong SGK. */
-  thamChieu?: string;
-  /** Đoạn trích nguyên văn (≥ 8 từ) lấy từ tài liệu SGK đã tải. */
-  trich: string;
-}
-
-/** Bối cảnh của câu hỏi (nguyên tắc 2). */
-export type QuestionContext = 'san_xuat' | 'thi_nghiem' | 'hien_tuong' | 'thuc_te' | 'ngu_lieu' | 'ly_thuyet';
-
-export interface MaterialTable {
-  headers: string[];
-  rows: string[][];
-}
-
-export interface MaterialChartSeries {
-  name: string;
-  points: Array<[number, number]>;
-}
-
-export interface MaterialChart {
-  xLabel: string;
-  yLabel: string;
-  series: MaterialChartSeries[];
-}
-
-/** Ảnh do giáo viên gắn vào câu (hình SGK thật), lưu dạng dataURL đã nén. */
-export interface MaterialImage {
-  dataUrl: string;
-  width: number;
-  height: number;
-  name?: string;
-}
-
-/** Học liệu trực quan của câu hỏi (nguyên tắc 3). */
-export interface QuestionMaterial {
-  type: 'bang' | 'do_thi' | 'hinh' | 'so_do';
-  title: string;
-  table?: MaterialTable;
-  chart?: MaterialChart;
-  /** Tên hình/sơ đồ trong SGK cần gắn ảnh thật (VD: "Hình 5.2 SGK"). */
-  figureRef?: string;
-  image?: MaterialImage;
-  /** Căn cứ của học liệu (bảng/số liệu/hình lấy từ đâu). */
-  sourceNote?: string;
-}
-
-/** Kết quả lượt phản biện độc lập (nguyên tắc 6), gắn với nội dung câu tại thời điểm chấm. */
-export interface LevelReview {
-  /** Dấu nội dung câu lúc phản biện; câu bị sửa → kết quả không còn áp dụng. */
-  hash: string;
-  level?: CognitiveLevel;
-  subLevels?: Record<string, CognitiveLevel>;
-  /** Mô tả diễn đạt đánh đố (rỗng = không phát hiện). */
-  trickyWording?: string;
-  /** Mô tả chỗ phi thực tế/hư cấu (rỗng = không phát hiện). */
-  unrealistic?: string;
-  note?: string;
-  /** Phản biện không trả kết quả cho câu này. */
-  missing?: boolean;
-  at: number;
-}
-
-/**
- * Kết quả lượt "AI giải lại đề" (giải độc lập, KHÔNG được xem đáp án/giải thích/barem/đoạn trích), gắn với
- * dấu nội dung câu GỒM CẢ ĐÁP ÁN lúc giải: sửa câu hoặc sửa đáp án → kết quả không còn áp dụng, phải giải lại.
- * App (code) so khớp với đáp án đề; AI không tự so.
- */
-export interface AnswerSolveMcq {
-  kind: 'mcq';
-  /** Phương án AI chọn (A–D). */
-  answer: string;
-  /** Phương án khác AI cho là cũng đúng (≥ 2 đáp án đúng → khóa). */
-  alsoCorrect: string[];
-  /** AI báo thiếu dữ kiện / mơ hồ / mâu thuẫn. */
-  insufficient: boolean;
-  reason?: string;
-}
-
-export interface AnswerSolveTf {
-  kind: 'tf';
-  items: Record<string, { value: boolean; ambiguous?: boolean; reason?: string }>;
-  insufficient?: boolean;
-  reason?: string;
-}
-
-export interface AnswerSolveEssay {
-  kind: 'essay';
-  parts: Array<{
-    label: string;
-    solution?: string;
-    conclusion?: string;
-    /** Kết quả số cuối của ý (AI ghi số dạng JSON, đơn vị tách riêng). */
-    results: Array<{ value: number; unit?: string; /** Độ chính xác của số AI ghi (vd 25,92 → 0,01). */ precision?: number }>;
-    insufficient?: boolean;
-  }>;
-  reason?: string;
-}
-
-export interface AnswerCheck {
-  /** Dấu nội dung câu (gồm đáp án) lúc giải. */
-  hash: string;
-  /** AI không trả kết quả hợp lệ cho câu này (thiếu trong phản hồi / sai khuôn) → chưa giải, vẫn khóa. */
-  missing?: boolean;
-  solved?: AnswerSolveMcq | AnswerSolveTf | AnswerSolveEssay;
-  at: number;
 }
 
 export interface QuestionItem {
@@ -258,32 +143,6 @@ export interface QuestionItem {
   yccdCode?: string;
   sourceDoc?: string;
   needsReview?: boolean;
-  /** Sáu nguyên tắc ra đề */
-  source?: QuestionSource;
-  /** Câu mở rộng ngoài SGK (vẫn phải neo vào kiến thức SGK có trích dẫn). */
-  isExtension?: boolean;
-  context?: QuestionContext;
-  material?: QuestionMaterial;
-  /** Câu vận dụng cao dùng để phân hóa. */
-  highDifferentiation?: boolean;
-  /** Vì sao câu khó ở yêu cầu tư duy (không phải do diễn đạt). */
-  thinkingNote?: string;
-  levelReview?: LevelReview;
-  /** Giáo viên xác nhận "Tôi đã kiểm, mức đúng" cho đúng nội dung câu này (mất khi câu bị sửa). */
-  levelConfirmed?: { hash: string; at: number };
-  /** Kết quả "AI giải lại đề" (giải độc lập, so khớp bằng code với đáp án đề). */
-  answerCheck?: AnswerCheck;
-  /** Giáo viên xác nhận "Tôi đã kiểm, đáp án đề đúng" kèm lí do, cho đúng nội dung câu này (mất khi câu/đáp án bị sửa). */
-  answerConfirmed?: { hash: string; at: number; reason: string };
-}
-
-/** Trạng thái lượt phản biện mức nhận thức của đề đang mở. */
-export interface PrincipleReviewState {
-  status: 'running' | 'done' | 'failed';
-  error?: string;
-  at?: number;
-  /** Mã lượt phản biện: kết quả của lượt cũ trả về muộn bị bỏ. */
-  runId?: string;
 }
 
 export interface ExamHistoryItem {
@@ -298,8 +157,6 @@ export interface ExamHistoryItem {
   totalScore: number;
   config: ExamConfig;
   questions: QuestionItem[];
-  /** Toàn bộ trạng thái tab khối lớp lúc lưu (để mở lại đúng ma trận, đề, mã đề). */
-  tabState?: GradeTabState;
 }
 
 export interface StudyGuideFormula {
@@ -373,15 +230,6 @@ export interface UploadedDocItem {
   content: string;
   size: number;
   mimeType?: string;
-  /**
-   * Ảnh/PDF scan: app KHÔNG đọc chữ; tệp gốc (cache trong phiên) được gửi thẳng cho Gemini tự đọc khi ra đề.
-   * Trích dẫn từ tệp này không dò tự động — giáo viên đối chiếu bằng mắt.
-   */
-  scan?: boolean;
-  /** Dữ liệu cũ (bản AI đọc trang): bỏ qua phần chữ cũ, coi là tệp scan. */
-  ocr?: unknown;
-  /** Dữ liệu cũ (bản AI đọc trang, chưa có khóa): coi là tệp scan. */
-  scanNeedsKey?: boolean;
 }
 
 export interface ExamConfig {
@@ -448,21 +296,12 @@ export interface GradeTabState {
   approvedSpecRevision?: number;
   examRevision: number;
   examOrigin?: ExamOrigin;
-  /** Số bảng số liệu có số hiệu trong tệp SGK (do AI lập danh mục thành công), gắn với bộ tệp docsKey. */
-  sgkTableCount?: { docsKey: string; count: number };
   examNeedsRegeneration?: boolean;
   grade: string;
   subject: string;
   textbook: string;
   examTitle: string;
   durationMinutes: number;
-  /** Thông tin trình bày đề (không ảnh hưởng nội dung đề/ma trận). */
-  schoolName?: string;
-  departmentName?: string;
-  academicYear?: string;
-  showOfficialBadge?: boolean;
-  pageSize?: 'A4' | 'Letter';
-  manualPageCount?: number | string;
   topicTitle?: string;
   chapter?: string;
   knowledgeScope?: string;
@@ -475,15 +314,9 @@ export interface GradeTabState {
   cauList: CauItem[];
   selectedCandidateIndex?: number;
   unsolvableReason?: string;
-  uploadedDocs: UploadedDocItem[];
+  uploadedDocs: Array<{ id: string; name: string; content: string; size: number }>;
   generatedQuestions: QuestionItem[];
-  /** Lượt phản biện độc lập mức nhận thức (nguyên tắc 6) cho đề hiện tại. */
-  principleReview?: PrincipleReviewState;
-  /** Lượt "AI giải lại đề" (giải độc lập, so khớp đáp án bằng code) cho đề hiện tại. */
-  answerVerify?: PrincipleReviewState;
   shuffledCodes?: ShuffledExamCode[];
-  /** Cấu hình trộn đã dùng để sinh shuffledCodes (để trộn lại y hệt sau khi sửa tay một câu). */
-  shuffleOptions?: Partial<ShuffleOptions>;
   activeExamCode?: string;
 }
 
