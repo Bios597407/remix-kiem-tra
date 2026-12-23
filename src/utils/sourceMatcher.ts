@@ -1,7 +1,7 @@
 /**
  * Đối chiếu đoạn trích của câu hỏi với văn bản tài liệu SGK giáo viên đã tải (nguyên tắc 1).
- * - Chỉ dùng chữ trích được thật từ tệp (DOCX/TXT/PDF có lớp chữ) hoặc chữ đọc từ ảnh/PDF scan bằng OCR cục bộ
- *   (tesseract.js, giáo viên xem & sửa được); ảnh/PDF scan đọc không ra chữ thì không tính.
+ * - Chỉ dùng chữ trích được thật từ tệp (DOCX/TXT/PDF có lớp chữ) hoặc chữ đọc từ ảnh/PDF scan (AI đọc trang)
+ *   mà giáo viên đã soát — trang chưa soát thì không tính; đọc không ra chữ thì không tính.
  * - Chỉ bỏ qua khác biệt do trình bày: hoa/thường, dấu câu, khoảng trắng, xuống dòng, gạch nối ngắt dòng,
  *   kiểu viết số 1,5/1.5, kí hiệu độ (°). GIỮ NGUYÊN dấu thanh tiếng Việt.
  * - Mọi từ có chữ số và mọi từ phủ định/đảo nghĩa phải khớp tuyệt đối. Chỉ cho lệch tối đa 1 TỪ CHỨC NĂNG
@@ -37,23 +37,75 @@ export function letterCount(text: string): number {
   return (text.match(/\p{L}/gu) ?? []).length;
 }
 
-/** Tài liệu có chữ đọc được (đủ để đối chiếu trích dẫn). */
-export function readableDocs(docs: Array<{ name: string; content?: string }> = []): SourceDoc[] {
+/** Lời báo khi tải ảnh/PDF scan mà chưa có khóa Gemini. */
+export const SCAN_NEEDS_KEY_MESSAGE = 'Tệp scan/ảnh cần khóa Gemini để đọc — nhập khóa rồi tải lại tệp';
+
+/** Tài liệu tối thiểu cần cho cổng tạo đề (có thể kèm thông tin trang đọc từ ảnh). */
+export interface GateDoc {
+  name: string;
+  content?: string;
+  scanNeedsKey?: boolean;
+  ocr?: { pages: ScanPageState[] };
+}
+
+interface ScanPageState {
+  page: number;
+  text?: string;
+  source?: 'ai' | 'ocr';
+  reviewed?: boolean;
+  error?: string;
+  skipped?: boolean;
+}
+
+/** Nguồn chữ của trang scan: 'ai' (Gemini) hoặc 'ocr' (dữ liệu cũ máy đọc, không ghi nguồn). */
+export function ocrPageSource(p: { source?: 'ai' | 'ocr' }): 'ai' | 'ocr' {
+  return p.source === 'ai' ? 'ai' : 'ocr';
+}
+
+/**
+ * Trang scan còn CHẶN tài liệu: chưa được giáo viên soát (mọi nguồn — AI có thể đọc sai/thêm chữ, dữ liệu cũ máy đọc
+ * sai nhiều), hoặc trang AI lỗi mà vẫn chưa có chữ. Trang "Bỏ trang này" không chặn.
+ */
+export function scanPageBlocking(p: ScanPageState): boolean {
+  if (p.skipped) return false;
+  if (!p.reviewed) return true;
+  return !!p.error && !String(p.text ?? '').trim();
+}
+
+/** Số các trang còn chặn tài liệu (chưa soát / lỗi chưa có chữ). */
+export function unreviewedAiPages(doc: Pick<GateDoc, 'ocr'>): number[] {
+  return (doc.ocr?.pages ?? []).filter(scanPageBlocking).map((p) => p.page);
+}
+
+/** Tài liệu có chữ đọc được (đủ để đối chiếu trích dẫn). Tệp scan chưa đọc (thiếu khóa) hoặc còn trang chặn: không tính. */
+export function readableDocs(docs: GateDoc[] = []): SourceDoc[] {
   return docs
+    .filter((d) => !d.scanNeedsKey && !unreviewedAiPages(d).length)
     .map((d) => ({ name: d.name, content: readableText(d.content) }))
     .filter((d) => letterCount(d.content) >= MIN_READABLE_LETTERS);
 }
 
 /**
- * Cổng tạo đề: bắt buộc có tài liệu SGK có chữ. Trả về thông báo lỗi (tiếng Việt) hoặc undefined.
+ * Cổng tạo đề: bắt buộc có tài liệu SGK có chữ; mọi trang do AI đọc từ ảnh phải được giáo viên soát;
+ * tệp scan tải lên khi chưa có khóa Gemini phải được tải lại (sau khi nhập khóa) hoặc xóa.
+ * Trả về thông báo lỗi (tiếng Việt) hoặc undefined.
  */
-export function sourceGateError(docs: Array<{ name: string; content?: string }> = []): string | undefined {
+export function sourceGateError(docs: GateDoc[] = []): string | undefined {
   if (!docs.length) {
-    return 'Chưa tải tài liệu SGK của bài học. Bắt buộc tải tài liệu SGK (Word, TXT, PDF; ảnh chụp/PDF scan thì app tự đọc chữ ngay trên máy) trước khi tạo đề để mọi câu hỏi có nguồn trích dẫn kiểm được.';
+    return 'Chưa tải tài liệu SGK của bài học. Bắt buộc tải tài liệu SGK (Word, TXT, PDF; ảnh chụp/PDF scan thì AI đọc trang (Gemini) để thầy cô soát) trước khi tạo đề để mọi câu hỏi có nguồn trích dẫn kiểm được.';
+  }
+  const noKey = docs.filter((d) => d.scanNeedsKey);
+  if (noKey.length) {
+    return `${SCAN_NEEDS_KEY_MESSAGE}: ${noKey.map((d) => d.name).join(', ')} (hoặc xóa tệp này nếu không dùng).`;
+  }
+  const pending = docs.filter((d) => unreviewedAiPages(d).length);
+  if (pending.length) {
+    const list = pending.map((d) => `${d.name} (trang ${unreviewedAiPages(d).join(', ')})`).join('; ');
+    return `Chữ do AI đọc từ ảnh chưa được giáo viên soát: ${list}. Bấm "Xem & soát chữ", so từng trang với ảnh gốc, sửa cho đúng sách rồi bấm "Tôi đã soát trang này"; trang AI đọc lỗi thì "Đọc lại trang này bằng AI", tự dán chữ rồi soát, hoặc "Bỏ trang này" — app chỉ dùng chữ đã soát để tạo đề và dò trích dẫn.`;
   }
   if (!readableDocs(docs).length) {
     const names = docs.map((d) => d.name).join(', ');
-    return `Tài liệu đã tải (${names}) không có chữ đọc được (ảnh/PDF scan chưa đọc được chữ, đọc ra quá ít chữ hoặc đã hủy đọc). Cần tài liệu SGK có chữ (Word, TXT, PDF có lớp chữ) hoặc ảnh/PDF scan rõ nét để app đọc chữ và dò được đoạn trích của từng câu.`;
+    return `Tài liệu đã tải (${names}) không có chữ đọc được (ảnh/PDF scan đọc ra quá ít chữ hoặc đã hủy đọc). Cần tài liệu SGK có chữ (Word, TXT, PDF có lớp chữ) hoặc ảnh/PDF scan rõ nét để AI đọc trang và dò được đoạn trích của từng câu.`;
   }
   return undefined;
 }
@@ -264,14 +316,11 @@ export function checkQuote(quote: string | undefined, docName: string | undefine
   };
 }
 
-// ===================== Chữ đọc từ ảnh (OCR) =====================
+// ===================== Chữ đọc từ ảnh (AI đọc trang) =====================
 
-/** Trang có độ tin cậy dưới ngưỡng này được tô vàng, nhắc giáo viên xem lại chữ máy đọc. */
-export const OCR_LOW_CONFIDENCE = 75;
-
-/** Văn bản dùng để dò trích dẫn của một tài liệu OCR: ghép các trang (đã sửa) kèm mốc trang như PDF có chữ. */
-export function ocrDocContent(pages: Array<{ page: number; text: string }>): string {
-  return pages.map((p) => `[Trang ${p.page}]:\n${p.text.trim()}`).join('\n\n');
+/** Văn bản dùng để dò trích dẫn của tài liệu scan: ghép các trang (đã sửa) kèm mốc trang như PDF có chữ; bỏ trang "Bỏ trang này". */
+export function ocrDocContent(pages: Array<{ page: number; text: string; skipped?: boolean }>): string {
+  return pages.filter((p) => !p.skipped).map((p) => `[Trang ${p.page}]:\n${p.text.trim()}`).join('\n\n');
 }
 
 interface LocTok { strict: string; loose: string; start: number; end: number }
@@ -291,16 +340,16 @@ function locTokens(text: string): LocTok[] {
 
 export interface NearPassage {
   page: number;
-  /** Đoạn chữ OCR gần giống đoạn trích nhất (nguyên văn trên trang). */
+  /** Đoạn chữ đọc từ ảnh gần giống đoạn trích nhất (nguyên văn trên trang). */
   text: string;
   /** Độ giống 0–1 (chỉ để gợi ý; KHÔNG dùng để cho đạt). */
   similarity: number;
-  /** Các từ (chuẩn hóa chặt) có trong đoạn OCR mà không có trong đoạn trích — gợi ý chỗ máy đọc sai. */
+  /** Các từ (chuẩn hóa chặt) có trong đoạn chữ đọc từ ảnh mà không có trong đoạn trích — gợi ý chỗ AI đọc sai. */
   differing: string[];
 }
 
 /**
- * Tìm đoạn trong chữ OCR giống đoạn trích nhất (chỉ để GỢI Ý cho giáo viên khi dò không thấy).
+ * Tìm đoạn trong chữ đọc từ ảnh giống đoạn trích nhất (chỉ để GỢI Ý cho giáo viên khi dò không thấy).
  * Căn chỉnh theo từ (Sellers): khớp chặt 0, chỉ khác dấu thanh/dấu mũ 0,25, khác hẳn/thêm/bớt 1.
  * Luật dò (checkQuote) không đổi — kết quả này không bao giờ làm một câu "đạt".
  */

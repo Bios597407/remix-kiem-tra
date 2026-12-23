@@ -16,13 +16,20 @@ import { applyReviewResult } from '../services/levelReviewer';
 // Mẫu 3 phần của giáo viên: preset hiển thị không còn Trả lời ngắn; bộ giải vẫn kiểm cấu hình có TLN qua preset cũ (nội bộ)
 const ALL_PRESETS = { ...PRESETS, ...LEGACY_TLN_PRESETS };
 import { runCv7991Audit } from '../utils/cv7991Audit';
-import { ensureExactQuestionCount, applyScoringRules, mergeTfExplanationPatches, buildDsLevelRulePrompt } from '../services/aiGenerator';
+import { ensureExactQuestionCount, applyScoringRules, mergeTfExplanationPatches, buildDsLevelRulePrompt, docReferenceNote } from '../services/aiGenerator';
 import { exportToAzotaFormat } from '../utils/azotaExporter';
 import { buildStandardExamDocx } from '../utils/docxExporter';
 import { generateShuffledCodes } from '../utils/examShuffler';
-import { checkQuote, nearestPassage, ocrDocContent, readableDocs, sourceGateError } from '../utils/sourceMatcher';
+import {
+  checkQuote, nearestPassage, ocrDocContent, readableDocs, SCAN_NEEDS_KEY_MESSAGE, scanPageBlocking, sourceGateError, unreviewedAiPages,
+} from '../utils/sourceMatcher';
+import {
+  AI_PAGE_READ_PROMPT, aiErrorPage, aiReadPage, buildPageReadPrompt, buildPageReadRequestBody, describeAiPageError, isFatalAiError,
+  isTransientAiError, PageReadCancelled, parsePageReadResponse, readPageImageWithAi, readPagesWithAi,
+} from '../services/aiPageReader';
+import type { OcrPage } from '../types/exam';
 import { checkExamPrinciples, wordingIssues, questionContentHash, questionsNeedingReview } from '../utils/examPrinciples';
-import { isScannedPdf } from '../utils/fileParser';
+import { isScannedPdf, unreadScanUpload } from '../utils/fileParser';
 import { answerIntegrityError, checkAnswerIntegrity } from '../utils/answerIntegrity';
 import {
   checkCalcLine, isUnitlessConfirmed, rubricLineFingerprint, rubricLineIssues, splitRubricLine, tfExplanationIssue, tfExplanationIssues,
@@ -935,8 +942,8 @@ export function runSourceQuoteTests(): TestGroupResult {
 }
 
 /**
- * 9. ĐỌC SGK DẠNG SCAN (OCR cục bộ): chữ OCR được tính là tài liệu có chữ; dò vẫn chặt; gợi ý đoạn gần giống
- *    chỉ để giáo viên sửa chữ OCR, không làm câu đạt.
+ * 9. ĐỌC SGK DẠNG SCAN (AI đọc trang, giáo viên đã soát): chữ đã soát được tính là tài liệu có chữ; dò vẫn chặt;
+ *    gợi ý đoạn gần giống chỉ để giáo viên sửa chữ đọc từ ảnh, không làm câu đạt.
  */
 export function runOcrSourceTests(): TestGroupResult {
   const logs: string[] = [];
@@ -947,18 +954,18 @@ export function runOcrSourceTests(): TestGroupResult {
     if (ok) passed++;
     logs.push(`${label}: ${ok ? 'ĐẠT' : 'THẤT BẠI'}`);
   };
-  // Dữ liệu thử tự soạn, mô phỏng chữ máy đọc từ trang scan (có lỗi dấu điển hình "chi" → "chỉ")
+  // Dữ liệu thử tự soạn, mô phỏng chữ AI đọc từ trang scan (có lỗi dấu điển hình "chi" → "chỉ"), giáo viên đã bấm soát
   const page1 = 'Bài 5. Gia công cắt gọt kim loại\nGia công cắt gọt kim loại là phương pháp lấy đi một phần kim loại của phôi\n'
     + 'dưới dạng phoi nhờ các dụng cụ cắt để thu được chỉ tiết có hình dạng và kích\nthước theo yêu cầu. Phương pháp này có độ chính xác cao và độ nhám bề mặt nhỏ.';
   const page2 = 'Khi tiện, phôi được kẹp trên mâm cặp và quay tròn, còn dao chuyển động tịnh tiến dọc hoặc ngang để cắt. '
     + 'Tiện thô: vận tốc cắt 25 m/phút, lượng chạy dao 0,4 mm/vòng. Người thợ phải đeo kính bảo hộ và không được dùng tay gạt phoi khi máy đang quay.';
   const pages = [
-    { page: 1, text: page1, rawText: page1, confidence: 93 },
-    { page: 2, text: page2, rawText: page2, confidence: 64 },
+    { page: 1, text: page1, rawText: page1, confidence: 0, source: 'ai' as const, reviewed: true },
+    { page: 2, text: page2, rawText: page2, confidence: 0, source: 'ai' as const, reviewed: true },
   ];
-  const ocrDoc = { id: 'f1', name: 'SGK_CN_Bai5_scan.pdf', content: ocrDocContent(pages), size: 1, ocr: { engine: 'tesseract.js' as const, lang: 'vie', pages, totalPages: 2, at: 0 } };
-  check('Tài liệu OCR có chữ → tính là tài liệu có chữ, cổng tạo đề mở', readableDocs([ocrDoc]).length === 1 && sourceGateError([ocrDoc]) === undefined);
-  check('Ảnh OCR ra quá ít chữ → cổng tạo đề vẫn khóa',
+  const ocrDoc = { id: 'f1', name: 'SGK_CN_Bai5_scan.pdf', content: ocrDocContent(pages), size: 1, ocr: { engine: 'gemini' as const, lang: 'vie', pages, totalPages: 2, at: 0 } };
+  check('Tài liệu scan AI đọc, đã soát → tính là tài liệu có chữ, cổng tạo đề mở', readableDocs([ocrDoc]).length === 1 && sourceGateError([ocrDoc]) === undefined);
+  check('Ảnh đọc ra quá ít chữ → cổng tạo đề vẫn khóa',
     !!sourceGateError([{ name: 'anh_mo.jpg', content: ocrDocContent([{ page: 1, text: 'Bài 5 ...' }]) }]));
   const docs = readableDocs([ocrDoc]);
   const QUOTE = 'để thu được chi tiết có hình dạng và kích thước theo yêu cầu';
@@ -979,14 +986,18 @@ export function runOcrSourceTests(): TestGroupResult {
     before.length > 0 && before.some((i) => i.nearMatch?.page === 1 && i.nearMatch.docId === 'f1'));
   const fixedPages = pages.map((p) => (p.page === 1 ? { ...p, text: p.text.replace('chỉ tiết', 'chi tiết'), edited: true } : p));
   const fixed = { ...ocrDoc, content: ocrDocContent(fixedPages), ocr: { ...ocrDoc.ocr, pages: fixedPages } };
-  check('Giáo viên sửa chữ OCR đúng sách → P1 của câu đạt', p1(fixed).length === 0);
+  check('Giáo viên sửa chữ đọc từ ảnh đúng sách → P1 của câu đạt', p1(fixed).length === 0);
   const plain = { id: 'f2', name: 'SGK_CN_Bai5_scan.pdf', content: ocrDoc.content, size: 1 };
-  check('Tài liệu không phải OCR → không gợi ý đoạn gần giống', p1(plain).every((i) => !i.nearMatch));
+  check('Tài liệu không phải scan → không gợi ý đoạn gần giống', p1(plain).every((i) => !i.nearMatch));
   check('PDF không có lớp chữ / quá nửa trang trống chữ → coi là scan; PDF có chữ → không',
     isScannedPdf(['', '']) && isScannedPdf([page1, '', '']) && !isScannedPdf([page1, page2]));
+  const legacyPages = pages.map(({ source: _s, reviewed: _r, ...p }) => p);
+  const legacy = { ...ocrDoc, ocr: { ...ocrDoc.ocr, engine: 'may-doc-cu', pages: legacyPages } };
+  check('Dữ liệu cũ đã lưu (máy đọc, không ghi nguồn, chưa soát) → coi như trang chưa soát: tài liệu chưa đọc được, cổng khóa nêu trang 1, 2',
+    readableDocs([legacy]).length === 0 && /trang 1, 2/.test(sourceGateError([legacy]) ?? '') && unreviewedAiPages(legacy).join() === '1,2');
   return {
-    groupName: '9. Đọc SGK dạng scan (OCR cục bộ): dò chặt trên chữ OCR đã soát',
-    description: 'Chữ OCR được tính là tài liệu có chữ; đoạn trích sai do OCR vẫn bị khóa, chỉ hiện đoạn gần giống để giáo viên sửa chữ OCR; sửa đúng thì đạt.',
+    groupName: '9. Đọc SGK dạng scan (AI đọc trang, đã soát): dò chặt trên chữ đã soát',
+    description: 'Chữ đọc từ ảnh đã soát được tính là tài liệu có chữ; đoạn trích sai do đọc sai vẫn bị khóa, chỉ hiện đoạn gần giống để giáo viên sửa chữ; sửa đúng thì đạt; dữ liệu cũ chưa soát thì chặn.',
     passed: passed === total,
     totalRun: total,
     passedRun: passed,
@@ -1772,6 +1783,232 @@ export function runAnswerVerifyTests(): TestGroupResult {
   };
 }
 
+/** Chữ AI chép trang 54 (mô phỏng, dùng để thử dò trích dẫn trên dòng sơ đồ). */
+const AI_P02_TEXT = 'I - KHÁI QUÁT VỀ QUÁ TRÌNH SẢN XUẤT CƠ KHÍ\nQuá trình sản xuất cơ khí là quá trình con người tác động vào vật liệu cơ khí thông qua các công cụ sản xuất để tạo thành các sản phẩm hoàn chỉnh đáp ứng nhu cầu của sản xuất và đời sống.\n'
+  + '[Sơ đồ – Hình 11.2] Vật liệu → Công nghệ chế tạo phôi (đúc, rèn, dập, hàn,...) → Kiểm tra: Đạt → Gia công tạo hình sản phẩm (tiện, phay, bào, khoan,...); Chưa đạt → quay lại Công nghệ chế tạo phôi\n'
+  + 'Hình 11.2. Quá trình sản xuất cơ khí\n[Khám phá]\nEm hãy sắp xếp các ảnh trong Hình 11.1 theo các bước tương ứng trong sơ đồ ở Hình 11.2.';
+
+/** Chữ giáo viên tự dán cho trang AI từ chối chép (mô phỏng). */
+const TEACHER_P03_TEXT = 'II - CÁC BƯỚC CƠ BẢN CỦA QUÁ TRÌNH SẢN XUẤT CƠ KHÍ\n1. Chế tạo phôi\nPhôi là một thuật ngữ kĩ thuật có tính chất quy ước để chỉ đối tượng đầu vào của một quá trình sản xuất. '
+  + 'Một số phương pháp chế tạo phôi phổ biến trong quá trình sản xuất cơ khí: đúc, gia công áp lực, hàn.';
+
+/**
+ * 14. AI ĐỌC TRANG (Gemini) — cách DUY NHẤT đọc ảnh/PDF scan (đã gỡ máy đọc chữ cục bộ) + chống bịa: mọi trang phải được
+ * giáo viên soát; trang lỗi để trống, chặn tới khi đọc lại/dán chữ + soát/bỏ trang; không có khóa → không đọc.
+ * Không gọi mạng: phần gọi Gemini được kiểm qua hàm thuần; luồng đầy đủ ở nhóm 14b.
+ */
+export function runAiPageReadTests(): TestGroupResult {
+  const logs: string[] = [];
+  let total = 0;
+  let passed = 0;
+  const check = (name: string, ok: boolean, detail = '') => {
+    total++;
+    if (ok) passed++;
+    logs.push(`${ok ? 'ĐẠT' : 'THẤT BẠI'} – ${name}${detail ? ` (${detail})` : ''}`);
+  };
+
+  // Lời nhắc AI đọc trang
+  const prompt = buildPageReadPrompt(2, 15, 'CN11_Bai11.pdf');
+  const mustHave = ['CHÉP NGUYÊN VĂN', '[Khám phá]', '[Kết nối năng lực]', '[Luyện tập]', '[Vận dụng]', '[Sơ đồ – Hình x.y]', 'Ô 1 → Ô 2',
+    'Đạt →', 'Chưa đạt →', '| ô | ô |', 'KHÔNG thêm', 'KHÔNG sửa chính tả', 'KHÔNG tóm tắt', 'KHÔNG diễn giải', 'KẾT NỐI TRI THỨC VỚI CUỘC SỐNG', '"[?]"', 'trang 2/15'];
+  const missing = mustHave.filter((k) => !prompt.includes(k));
+  check('Lời nhắc AI đọc trang: chép nguyên văn, sơ đồ theo mũi tên + nhánh, bảng "| ô |", khung bên có nhãn, bỏ watermark, "[?]"', !missing.length, missing.join(' | '));
+  const body = buildPageReadRequestBody(prompt, { base64: 'QUJD', mimeType: 'image/jpeg' }) as { contents: Array<{ parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> }> };
+  const parts = body.contents[0].parts;
+  check('Thân yêu cầu: 1 lời nhắc + 1 ảnh trang JPEG', parts.length === 2 && parts[0].text === prompt && parts[1].inlineData?.mimeType === 'image/jpeg' && parts[1].inlineData.data === 'QUJD');
+  check('AI_PAGE_READ_PROMPT không chứa khóa/địa chỉ mạng', !/key=|https?:\/\//.test(AI_PAGE_READ_PROMPT));
+  const resp = (text: string, finishReason = 'STOP') => ({ candidates: [{ finishReason, content: { parts: [{ text }] } }] });
+  const errOf = (f: () => unknown) => { try { f(); return ''; } catch (e) { return (e as Error).message; } };
+  const recitation = errOf(() => parsePageReadResponse(resp('...', 'RECITATION')));
+  const cut = errOf(() => parsePageReadResponse(resp('Quá trình', 'MAX_TOKENS')));
+  const blocked = errOf(() => parsePageReadResponse({ promptFeedback: { blockReason: 'OTHER' } }));
+  check('Bóc phản hồi: bỏ ``` bao ngoài; bị chặn/RECITATION/cắt cụt → lỗi (không dùng chữ dở dang)',
+    parsePageReadResponse(resp('```\nHình 11.2. Quá trình sản xuất cơ khí\n```')) === 'Hình 11.2. Quá trình sản xuất cơ khí'
+      && /RECITATION/.test(recitation) && /chưa hết trang/.test(cut) && /bị chặn/.test(blocked));
+  const dRec = describeAiPageError(new Error(recitation));
+  const dNet = describeAiPageError(new Error('Tất cả mô hình AI đều không khả dụng. Lỗi cuối cùng: Failed to fetch'));
+  const dKey = describeAiPageError(new Error('[m] HTTP 400: API key not valid. key=ABCDEF'));
+  check('Lí do lỗi viết cho giáo viên: RECITATION → "từ chối chép nguyên văn trang này (bản quyền)"; mạng → "Lỗi mạng"; khóa sai → "Khóa Gemini không hợp lệ"; không lộ khóa',
+    dRec === 'Gemini từ chối chép nguyên văn trang này (bản quyền).' && /^Lỗi mạng/.test(dNet) && /^Khóa Gemini không hợp lệ/.test(dKey)
+      && /bị chặn|chặn trang/.test(describeAiPageError(new Error(blocked))) && !/ABCDEF/.test(describeAiPageError(new Error('x key=ABCDEF'))), `${dRec} | ${dNet} | ${dKey}`);
+  check('Phân loại lỗi: 503/429/mạng → thử lại; khóa sai/403 → tắt AI cho các trang còn lại',
+    isTransientAiError('[gemini] HTTP 503: UNAVAILABLE') && isTransientAiError('Failed to fetch') && !isTransientAiError('API key not valid')
+      && isFatalAiError('HTTP 400: API_KEY_INVALID') && isFatalAiError('HTTP 403: PERMISSION_DENIED') && !isFatalAiError('HTTP 503'));
+
+  // Không có khóa Gemini → không đọc, tệp không tính là có chữ, cổng báo rõ
+  const unread = unreadScanUpload('CN11_Bai11.pdf', 'application/pdf');
+  const noKeyDoc = { id: 'nk', name: 'CN11_Bai11.pdf', size: 1, content: unread.content, scanNeedsKey: unread.scanNeedsKey };
+  const docx = { id: 'd1', name: 'BaiDoc.docx', size: 1, content: 'Văn bản Word có đủ chữ. '.repeat(20) };
+  const gNoKey = sourceGateError([docx, noKeyDoc]) ?? '';
+  check('Không có khóa Gemini: tệp scan KHÔNG đọc (không có chữ, không có trang), không tính là đọc được; cổng báo "cần khóa Gemini để đọc — nhập khóa rồi tải lại tệp" kể cả khi có tệp Word',
+    unread.scanNeedsKey === true && !('ocr' in unread) && readableDocs([noKeyDoc]).length === 0 && gNoKey.startsWith(SCAN_NEEDS_KEY_MESSAGE)
+      && /nhập khóa rồi tải lại tệp: CN11_Bai11\.pdf/.test(gNoKey), gNoKey);
+
+  // Chống bịa: trang chưa soát → tài liệu chưa đọc được, cổng sinh đề khóa
+  const aiPages: OcrPage[] = [aiReadPage(1, 'Bài 11. QUÁ TRÌNH SẢN XUẤT CƠ KHÍ\nSau khi học xong bài này, em sẽ: Phân tích được các bước của quá trình sản xuất cơ khí.'), aiReadPage(2, AI_P02_TEXT)];
+  const scan = (pages: OcrPage[]) => ({ id: 'cn11', name: 'CN11_Bai11.pdf', size: 1, content: ocrDocContent(pages), ocr: { engine: 'gemini' as const, lang: 'vie', pages, totalPages: pages.length, at: 0 } });
+  const gate0 = sourceGateError([scan(aiPages)]) ?? '';
+  check('Trang AI chưa soát → tài liệu CHƯA đọc được, cổng sinh đề khóa, nêu trang 1, 2',
+    readableDocs([scan(aiPages)]).length === 0 && /chưa được giáo viên soát/.test(gate0) && /trang 1, 2/.test(gate0), gate0.slice(0, 90));
+  check('Có tệp Word đọc được nhưng tệp scan còn trang chưa soát → cổng vẫn khóa',
+    readableDocs([docx, scan(aiPages)]).length === 1 && /CN11_Bai11\.pdf \(trang 1, 2\)/.test(sourceGateError([docx, scan(aiPages)]) ?? ''));
+  const half = aiPages.map((p) => (p.page === 1 ? { ...p, reviewed: true } : p));
+  check('Soát 1/2 trang → vẫn khóa, chỉ còn nêu trang 2', /trang 2\b/.test(sourceGateError([scan(half)]) ?? '') && !/trang 1, 2/.test(sourceGateError([scan(half)]) ?? ''));
+  const reviewed = aiPages.map((p) => ({ ...p, reviewed: true }));
+  check('Soát đủ các trang → tài liệu đọc được, cổng mở', readableDocs([scan(reviewed)]).length === 1 && sourceGateError([scan(reviewed)]) === undefined);
+  const rDocs = readableDocs([scan(reviewed)]);
+  check('Trích dẫn dòng sơ đồ trong chữ đã soát → đạt; đổi nhánh → không đạt; chữ chưa soát → không đạt (sourceMatcher không đổi luật)',
+    checkQuote('Kiểm tra: Đạt → Gia công tạo hình sản phẩm (tiện, phay, bào, khoan,...)', 'CN11_Bai11.pdf', rDocs).ok
+      && !checkQuote('Kiểm tra: Chưa đạt → Gia công tạo hình sản phẩm (tiện, phay, bào, khoan,...)', 'CN11_Bai11.pdf', rDocs).ok
+      && !checkQuote('Kiểm tra: Đạt → Gia công tạo hình sản phẩm (tiện, phay, bào, khoan,...)', 'CN11_Bai11.pdf', readableDocs([scan(aiPages)])).ok);
+
+  // Trang AI lỗi (RECITATION) → trống, chặn; dán chữ + soát → mở; "Bỏ trang này" → mở
+  const p3err = aiErrorPage(3, dRec);
+  const withErr = [...reviewed, p3err];
+  check('RECITATION ở trang 3 → trang 3 TRỐNG, ghi lí do bản quyền, chặn tài liệu (cổng nêu trang 3)',
+    p3err.text === '' && p3err.source === 'ai' && /bản quyền/.test(p3err.error ?? '') && scanPageBlocking(p3err)
+      && readableDocs([scan(withErr)]).length === 0 && /trang 3\b/.test(sourceGateError([scan(withErr)]) ?? ''));
+  const reviewedEmpty = { ...p3err, reviewed: true };
+  check('Trang lỗi chưa có chữ mà bị đánh dấu soát → vẫn chặn (phải có chữ hoặc bỏ trang)', scanPageBlocking(reviewedEmpty) && readableDocs([scan([...reviewed, reviewedEmpty])]).length === 0);
+  const pasted = { ...p3err, text: TEACHER_P03_TEXT, reviewed: true };
+  const docPasted = scan([...reviewed, pasted]);
+  check('Giáo viên dán chữ trang 3 rồi bấm soát → tài liệu đọc được, cổng mở, trích từ chữ dán đạt',
+    !scanPageBlocking(pasted) && sourceGateError([docPasted]) === undefined
+      && checkQuote('Phôi là một thuật ngữ kĩ thuật có tính chất quy ước để chỉ đối tượng đầu vào', 'CN11_Bai11.pdf', readableDocs([docPasted])).ok);
+  const pastedNotReviewed = { ...p3err, text: TEACHER_P03_TEXT };
+  check('Dán chữ nhưng chưa bấm soát → vẫn chặn', scanPageBlocking(pastedNotReviewed));
+  const skipped = { ...p3err, skipped: true };
+  const docSkipped = scan([...reviewed, skipped]);
+  check('"Bỏ trang này" ở trang lỗi → không chặn, cổng mở; chữ trang bỏ không vào văn bản dò',
+    !scanPageBlocking(skipped) && sourceGateError([docSkipped]) === undefined && !/\[Trang 3\]/.test(docSkipped.content) && /\[Trang 2\]/.test(docSkipped.content));
+  check('Tiện ích: trang AI chưa soát luôn chặn; trang đã soát có chữ không chặn', scanPageBlocking(aiPages[0]) && !scanPageBlocking(reviewed[0]));
+
+  // Lời nhắc sinh đề: bỏ câu cấm đọc ảnh; ảnh dùng để hiểu & ra câu hỏi về sơ đồ/hình; trích dẫn từ văn bản đã soát
+  const note = docReferenceNote(scan(reviewed), true, true);
+  check('Lời nhắc sinh đề: không còn "KHÔNG tự đọc lại chữ từ ảnh" và không nhắc máy đọc; có câu cho dùng ảnh để HIỂU sơ đồ/hình và ra câu hỏi; trích dẫn chép nguyên văn từ văn bản đã soát',
+    !/KHÔNG tự đọc lại|máy đọc|OCR/.test(note) && /XEM ảnh để HIỂU nội dung, sơ đồ, hình, bảng/.test(note) && /ĐƯỢC dùng sơ đồ\/hình\/bảng trong ảnh để ra câu hỏi/.test(note)
+      && /PHẢI CHÉP NGUYÊN VĂN từ văn bản này/.test(note) && note.includes(AI_P02_TEXT.slice(0, 40)) && /AI chép nguyên văn từng trang/.test(note));
+  check('Lời nhắc sinh đề: tệp gốc không còn trong phiên → không nói "được đính kèm"; tài liệu chưa đọc được → chỉ ghi xem tệp đính kèm',
+    !/được đính kèm/.test(docReferenceNote(scan(reviewed), true, false)) && /binary\/image đính kèm/.test(docReferenceNote(scan(aiPages), false, true)));
+
+  return {
+    groupName: '14. AI đọc trang ảnh/PDF scan (Gemini, cách duy nhất) + soát bắt buộc + trang lỗi/bỏ trang + cần khóa',
+    description: 'Lời nhắc chép nguyên văn (sơ đồ, bảng, khung bên); không khóa → không đọc, cổng báo cần khóa; trang chưa soát → chặn; RECITATION → trang trống có lí do, chặn tới khi dán chữ + soát hoặc bỏ trang; lời nhắc sinh đề cho dùng ảnh để hiểu sơ đồ/hình.',
+    passed: passed === total,
+    totalRun: total,
+    passedRun: passed,
+    logs,
+  };
+}
+
+/**
+ * 14b. Luồng AI đọc trang đầy đủ (bất đồng bộ) với Gemini GIẢ LẬP — không gọi mạng:
+ * 5 trang, AI lỗi trang 3 (RECITATION) → trang 3 trống có lí do, không có đường máy đọc; khóa sai → các trang còn lại lỗi,
+ * không gọi AI nữa; hủy giữa chừng giữ trang đã xong; thử lại lỗi tạm thời.
+ */
+export async function runAiPageReaderFlowTests(): Promise<TestGroupResult> {
+  const logs: string[] = [];
+  let total = 0;
+  let passed = 0;
+  const check = (name: string, ok: boolean, detail = '') => {
+    total++;
+    if (ok) passed++;
+    logs.push(`${ok ? 'ĐẠT' : 'THẤT BẠI'} – ${name}${detail ? ` (${detail})` : ''}`);
+  };
+  const tick = () => new Promise((r) => setTimeout(r, 1));
+  const img = { base64: 'QUJD', mimeType: 'image/jpeg' };
+
+  // (1) 5 trang, Gemini từ chối chép trang 3
+  let activeAi = 0;
+  let maxActive = 0;
+  const progress: string[] = [];
+  const r1 = await readPagesWithAi({
+    fileName: 'CN11.pdf', totalPages: 5,
+    renderPage: async () => img,
+    aiRead: async (_i, n) => {
+      activeAi++; maxActive = Math.max(maxActive, activeAi);
+      await tick();
+      activeAi--;
+      if (n === 3) return { text: parsePageReadResponse({ candidates: [{ finishReason: 'RECITATION', content: { parts: [{ text: '...' }] } }] }) };
+      return { text: `Chữ AI trang ${n}: ${'quá trình sản xuất cơ khí gồm nhiều bước '.repeat(3)}`, model: 'mo-hinh-gia-lap' };
+    },
+    onProgress: (p) => progress.push(`${p.page}/${p.totalPages}:${p.status}`),
+  });
+  const p3 = r1.pages.find((p) => p.page === 3);
+  check('Gemini từ chối chép trang 3 → trang 3 TRỐNG, nguồn AI, lỗi "từ chối chép nguyên văn trang này (bản quyền)"; các trang khác có chữ, chưa soát',
+    r1.pages.map((p) => p.page).join() === '1,2,3,4,5' && p3?.text === '' && p3.source === 'ai' && /từ chối chép nguyên văn trang này \(bản quyền\)/.test(p3.error ?? '')
+      && r1.pages.filter((p) => p.page !== 3).every((p) => p.source === 'ai' && p.reviewed === false && !p.error && p.text.startsWith('Chữ AI')),
+    `${r1.pages.map((p) => `${p.page}:${p.error ? 'lỗi' : 'ok'}`).join(' ')}`);
+  check('Gọi AI song song tối đa 3 trang; có tiến độ theo trang; ghi mô hình đã dùng',
+    maxActive <= 3 && maxActive >= 2 && progress.length > 0 && progress.some((s) => /AI đang đọc trang/.test(s)) && r1.aiModel === 'mo-hinh-gia-lap',
+    `max ${maxActive}, ${progress.length} lần báo tiến độ`);
+  const gateDoc = (pages: OcrPage[]) => ({ name: 'CN11.pdf', content: ocrDocContent(pages), ocr: { pages } });
+  check('Ngay sau khi AI đọc: cổng sinh đề khóa, nêu cả 5 trang (4 chưa soát + trang 3 lỗi)', /trang 1, 2, 3, 4, 5/.test(sourceGateError([gateDoc(r1.pages)]) ?? ''));
+  const allReviewed = r1.pages.map((p) => (p.error ? p : { ...p, reviewed: true }));
+  check('Soát 4 trang có chữ, trang 3 lỗi còn trống → vẫn khóa, chỉ nêu trang 3', /\(trang 3\)/.test(sourceGateError([gateDoc(allReviewed)]) ?? ''));
+  const fixed = allReviewed.map((p) => (p.page === 3 ? { ...p, text: 'Chữ giáo viên dán cho trang 3 đúng sách giáo khoa.', reviewed: true } : p));
+  check('Dán chữ trang 3 + soát → cổng mở', sourceGateError([gateDoc(fixed)]) === undefined);
+
+  // (2) Khóa sai → các trang sau lỗi luôn (không gọi AI nữa), không có đường máy đọc
+  let aiCalls = 0;
+  const r2 = await readPagesWithAi({
+    fileName: 'x.pdf', totalPages: 3, concurrency: 1,
+    renderPage: async () => img,
+    aiRead: async () => { aiCalls++; throw new Error('HTTP 400: API key not valid. API_KEY_INVALID'); },
+  });
+  check('Khóa Gemini sai → gọi AI 1 lần, cả 3 trang trống kèm lí do khóa', aiCalls === 1 && r2.pages.length === 3
+    && r2.pages.every((p) => p.text === '' && /Khóa Gemini không hợp lệ/.test(p.error ?? '')) && !!r2.aiDisabledReason);
+
+  // (3) Lỗi mạng ở trang 2 → trang 2 lỗi "Lỗi mạng", trang khác vẫn đọc
+  const r3 = await readPagesWithAi({
+    fileName: 'z.pdf', totalPages: 3, concurrency: 1,
+    renderPage: async () => img,
+    aiRead: async (_i, n) => { if (n === 2) throw new Error('Tất cả mô hình AI đều không khả dụng. Lỗi cuối cùng: Failed to fetch'); return { text: `AI ${n}` }; },
+  });
+  check('Lỗi mạng trang 2 → chỉ trang 2 lỗi "Lỗi mạng…", trang 1, 3 có chữ',
+    /^Lỗi mạng/.test(r3.pages[1].error ?? '') && r3.pages[1].text === '' && r3.pages[0].text === 'AI 1' && r3.pages[2].text === 'AI 3');
+
+  // (4) Hủy giữa chừng → giữ trang đã xong
+  const ac = new AbortController();
+  let cancelled: PageReadCancelled | undefined;
+  try {
+    await readPagesWithAi({
+      fileName: 'y.pdf', totalPages: 6, concurrency: 1, signal: ac.signal,
+      renderPage: async () => img,
+      aiRead: async (_i, n) => { if (n === 3) ac.abort(); await tick(); return { text: `AI ${n}` }; },
+    });
+  } catch (e) {
+    if (e instanceof PageReadCancelled) cancelled = e;
+  }
+  check('Hủy khi đang đọc trang 3 → dừng, giữ trang 1–2 đã xong', !!cancelled && cancelled.pages.map((p) => p.page).join() === '1,2');
+
+  // (5) readPageImageWithAi: thử lại lỗi tạm thời; không thử lại lỗi khóa; yêu cầu nhiệt độ 0, văn bản thuần
+  const calls: Array<{ opts: { temperature?: number; responseMimeType?: string } | undefined }> = [];
+  let n = 0;
+  const flaky = (async (_body: unknown, _key: string, opts?: { temperature?: number; responseMimeType?: string }) => {
+    calls.push({ opts });
+    if (n++ === 0) throw new Error('HTTP 503: overloaded');
+    return { data: { candidates: [{ finishReason: 'STOP', content: { parts: [{ text: 'Hình 11.2. Quá trình sản xuất cơ khí' }] } }] }, usedModel: 'gia-lap' };
+  }) as unknown as Parameters<typeof readPageImageWithAi>[4];
+  const got = await readPageImageWithAi(img, { pageNo: 2, totalPages: 15, fileName: 'CN11.pdf' }, 'khoa-gia', undefined, flaky, 1);
+  check('Lỗi 503 lần đầu → thử lại và lấy được chữ; gọi với temperature 0, text/plain',
+    got.text === 'Hình 11.2. Quá trình sản xuất cơ khí' && calls.length === 2 && calls[0].opts?.temperature === 0 && calls[0].opts?.responseMimeType === 'text/plain');
+  let fatalCalls = 0;
+  const fatal = (async () => { fatalCalls++; throw new Error('HTTP 400: API_KEY_INVALID'); }) as unknown as Parameters<typeof readPageImageWithAi>[4];
+  let fatalErr = '';
+  try { await readPageImageWithAi(img, { pageNo: 1, totalPages: 1, fileName: 'a.png' }, 'k', undefined, fatal, 1); } catch (e) { fatalErr = (e as Error).message; }
+  check('Lỗi khóa sai → không thử lại, báo lỗi', fatalCalls === 1 && /API_KEY_INVALID/.test(fatalErr));
+
+  return {
+    groupName: '14b. Luồng AI đọc trang (giả lập Gemini, không gọi mạng)',
+    description: 'RECITATION trang 3 → trang trống có lí do, chặn tới khi dán chữ + soát; song song ≤ 3; khóa sai → các trang còn lại lỗi, không gọi AI nữa; lỗi mạng chỉ ảnh hưởng trang đó; hủy giữ trang đã xong; thử lại lỗi tạm thời.',
+    passed: passed === total,
+    totalRun: total,
+    passedRun: passed,
+    logs,
+  };
+}
+
 /**
  * Execute all test groups
  */
@@ -1789,8 +2026,9 @@ export function runFullCv7991TestSuite(): FullTestSuiteResult {
   const g11 = runFigureEveryThreeTests();
   const g12 = runDsSubLevelRuleTests();
   const g13 = runAnswerVerifyTests();
+  const g14 = runAiPageReadTests();
 
-  const groups = [g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13];
+  const groups = [g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13, g14];
   const passedAll = groups.every((g) => g.passed);
 
   return {
@@ -1798,4 +2036,12 @@ export function runFullCv7991TestSuite(): FullTestSuiteResult {
     passedAll,
     groups,
   };
+}
+
+/** Toàn bộ nhóm kiểm thử kèm các nhóm bất đồng bộ (14b: luồng AI đọc trang giả lập). */
+export async function runFullCv7991TestSuiteAsync(): Promise<FullTestSuiteResult> {
+  const base = runFullCv7991TestSuite();
+  const flow = await runAiPageReaderFlowTests();
+  const groups = [...base.groups, flow];
+  return { timestamp: Date.now(), passedAll: groups.every((g) => g.passed), groups };
 }

@@ -76,6 +76,8 @@ export async function fetchGeminiWithFallback(
     responseMimeType?: string;
     maxOutputTokens?: number;
     onModelTry?: (modelName: string) => void;
+    /** Hủy yêu cầu (giáo viên bấm Hủy): dừng ngay, không thử mô hình dự phòng. */
+    signal?: AbortSignal;
   }
 ): Promise<{ data: any; usedModel: string }> {
   let lastError = '';
@@ -83,6 +85,7 @@ export async function fetchGeminiWithFallback(
   const candidates = Array.from(new Set([DEFAULT_MODEL, ...FALLBACK_MODELS]));
 
   for (const modelName of candidates) {
+    if (options?.signal?.aborted) throw new DOMException('Đã hủy yêu cầu AI.', 'AbortError');
     if (options?.onModelTry) options.onModelTry(modelName);
     
     const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
@@ -91,6 +94,7 @@ export async function fetchGeminiWithFallback(
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: options?.signal,
         body: JSON.stringify({
           ...requestBody,
           generationConfig: {
@@ -125,6 +129,7 @@ export async function fetchGeminiWithFallback(
       return { data, usedModel: modelName };
 
     } catch (err: any) {
+      if (options?.signal?.aborted) throw err;
       console.error(`[AI System] Critical error with model "${modelName}":`, err);
       lastError = err.message || String(err);
       continue;

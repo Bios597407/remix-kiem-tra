@@ -249,8 +249,8 @@ export interface PrincipleIssue {
   /** Câu chưa có kết quả phản biện hợp lệ (mới/đã sửa) — cần chấm lại riêng câu này. */
   needsReview?: boolean;
   /**
-   * Dò không thấy đoạn trích trong tài liệu OCR: đoạn chữ OCR gần giống nhất để giáo viên xem có phải máy đọc sai
-   * (sửa chữ OCR) hay không. Chỉ là gợi ý — không làm câu đạt.
+   * Dò không thấy đoạn trích trong tài liệu scan: đoạn chữ đọc từ ảnh gần giống nhất để giáo viên xem có phải AI đọc sai
+   * (sửa chữ đọc từ ảnh) hay không. Chỉ là gợi ý — không làm câu đạt.
    */
   nearMatch?: { docId?: string; docName: string; page: number; text: string; similarity: number; quote: string; differing: string[] };
 }
@@ -488,10 +488,10 @@ export function quoteRelevant(q: QuestionItem): boolean {
 
 // ===================== Kiểm toàn đề =====================
 
-/** Độ giống tối thiểu để hiện "đoạn gần giống" trong chữ OCR. */
+/** Độ giống tối thiểu để hiện "đoạn gần giống" trong chữ đọc từ ảnh. */
 const NEAR_MATCH_MIN = 0.6;
 
-/** Gợi ý đoạn chữ OCR gần giống đoạn trích (khi dò không thấy) — chỉ xét tài liệu đọc bằng OCR. */
+/** Gợi ý đoạn chữ đọc từ ảnh gần giống đoạn trích (khi dò không thấy) — chỉ xét tài liệu scan. */
 function ocrNearMatch(quote: string | undefined, docName: string | undefined, all: NonNullable<PrincipleContext['docs']>): Partial<PrincipleIssue> {
   if (quoteWordCount(quote) < MIN_QUOTE_WORDS) return {};
   const base = (name: string) => normalizeStrict(String(name ?? '').trim().replace(/\.[a-z0-9]{1,5}$/i, ''));

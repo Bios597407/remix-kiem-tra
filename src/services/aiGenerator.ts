@@ -195,6 +195,31 @@ export function translateErrorToVietnamese(errorText: string): string {
   return `Lỗi kết nối AI: ${errorText}`;
 }
 
+/**
+ * Lời dẫn cho từng tài liệu ảnh/PDF trong lời nhắc sinh đề.
+ * - Văn bản đã soát (chữ đọc từ ảnh hoặc lớp chữ PDF) là CĂN CỨ TRÍCH DẪN: "source.trich" chép nguyên văn từ đây.
+ * - Ảnh/tệp gốc đính kèm dùng để HIỂU nội dung, sơ đồ, hình, bảng — được dùng để ra câu hỏi về sơ đồ/hình.
+ */
+export function docReferenceNote(
+  doc: { name: string; content?: string; ocr?: unknown },
+  readable: boolean,
+  attached = true,
+): string {
+  if (!readable) return attached ? `(Xem dữ liệu binary/image đính kèm cho file này)\n` : `(Tệp gốc không còn trong phiên làm việc — không có chữ đọc được)\n`;
+  const imageUse = attached
+    ? `Ảnh/tệp gốc "${doc.name}" được đính kèm: hãy XEM ảnh để HIỂU nội dung, sơ đồ, hình, bảng, bố cục trang `
+      + `— ĐƯỢC dùng sơ đồ/hình/bảng trong ảnh để ra câu hỏi (ghi "source.tham_chieu" là Hình/Bảng tương ứng). `
+      + `Nhưng "source.trich" vẫn phải là đoạn chép nguyên văn từ VĂN BẢN ĐÃ SOÁT ở trên (câu về sơ đồ thì chép dòng "[Sơ đồ – Hình …]" hoặc chú thích hình có trong văn bản).`
+    : `Ảnh gốc không còn trong phiên làm việc (đã tải lại trang) — chỉ dùng văn bản đã soát ở trên.`;
+  if (doc.ocr) {
+    return `(VĂN BẢN ĐÃ SOÁT dưới đây là chữ của tệp scan "${doc.name}" do AI chép nguyên văn từng trang từ ảnh `
+      + `và GIÁO VIÊN ĐÃ SOÁT với ảnh gốc. `
+      + `Đây là CĂN CỨ TRÍCH DẪN: trường "source.trich" của câu dùng tài liệu này PHẢI CHÉP NGUYÊN VĂN từ văn bản này `
+      + `(ứng dụng dò đúng văn bản này, không sửa chính tả/dấu); "source.tai_lieu" ghi đúng tên tệp "${doc.name}".)\n${doc.content}\n(${imageUse})\n`;
+  }
+  return `(VĂN BẢN ĐÃ SOÁT: lớp chữ trích từ PDF — "source.trich" chép nguyên văn từ văn bản này.)\n${doc.content}\n(${imageUse})\n`;
+}
+
 async function callGeminiAPI(
   config: ExamConfig,
   apiKey: string,
@@ -230,32 +255,21 @@ async function callGeminiAPI(
       if (doc.content && !isBinary) {
         referenceContext += `${doc.content}\n`;
       } else {
-        // Ảnh/PDF scan đã đọc chữ bằng OCR cục bộ (giáo viên đã soát) hoặc PDF có lớp chữ: gửi CHỮ để AI chép
-        // nguyên văn đúng văn bản app sẽ dò; ảnh/tệp gốc (nếu còn) chỉ để xem hình, sơ đồ, bảng.
-        const readable = readableDocs([doc]).length > 0;
-        if (doc.ocr && readable) {
-          referenceContext += `(VĂN BẢN DƯỚI ĐÂY do ứng dụng ĐỌC CHỮ TỪ ẢNH SCAN (OCR) ngay trên máy và giáo viên đã soát. `
-            + `Trường "source.trich" của câu dùng tài liệu này PHẢI CHÉP NGUYÊN VĂN từ văn bản dưới đây — ứng dụng dò đúng văn bản này; `
-            + `KHÔNG tự đọc lại chữ từ ảnh đính kèm, không sửa chính tả/dấu. "source.taiLieu" ghi đúng tên tệp "${doc.name}".)\n${doc.content}\n`;
-        } else if (readable) {
-          referenceContext += `(Lớp chữ trích từ PDF — "source.trich" chép nguyên văn từ văn bản này.)\n${doc.content}\n`;
-        }
-        referenceContext += readable ? `(Ảnh/tệp gốc đính kèm chỉ để xem hình, sơ đồ, bảng số liệu)\n` : `(Xem dữ liệu binary/image đính kèm cho file này)\n`;
+        // Ảnh/PDF scan (AI đọc trang, giáo viên đã soát) hoặc PDF có lớp chữ: gửi CHỮ ĐÃ SOÁT làm căn cứ
+        // trích dẫn; ảnh/tệp gốc gửi kèm để AI HIỂU nội dung, sơ đồ, hình, bảng (được ra câu hỏi về chúng).
+        let attached = false;
         if (doc.id) {
           try {
             const b64Res = await getCachedFileAsBase64(doc.id);
             if (b64Res) {
-              requestParts.push({
-                inlineData: {
-                  mimeType: b64Res.mimeType,
-                  data: b64Res.base64,
-                },
-              });
+              requestParts.push({ inlineData: { mimeType: b64Res.mimeType, data: b64Res.base64 } });
+              attached = true;
             }
           } catch (e) {
             console.warn(`Could not get base64 for ${doc.name}`, e);
           }
         }
+        referenceContext += docReferenceNote(doc, readableDocs([doc]).length > 0, attached);
       }
       fileCounter++;
     }
