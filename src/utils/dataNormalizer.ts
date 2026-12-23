@@ -220,6 +220,8 @@ export function normalizeExamQuestions(rawQuestions: any[]): QuestionItem[] {
       ...normalizePrincipleFields(q),
       levelReview: undefined,
       levelConfirmed: undefined,
+      answerCheck: undefined,
+      answerConfirmed: undefined,
     };
   });
 }

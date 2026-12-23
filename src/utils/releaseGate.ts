@@ -1,12 +1,13 @@
 import { CauItem, PrincipleReviewState, QuestionItem, ShuffledExamCode } from '../types/exam';
 import { answerIntegrityError, partOf, partRomanMap } from './answerIntegrity';
 import { essayReleaseError } from './essayAssessment';
+import { answerVerifyReleaseError } from './answerVerification';
 import { checkExamPrinciples, formatPrincipleIssues, PrincipleReport } from './examPrinciples';
 
 /**
  * CỔNG PHÁT HÀNH DUY NHẤT: mọi đường xuất/in đề (Word một mã, ZIP, Azota/K12/Forms, In) đều gọi hàm này
  * TẠI LÚC XUẤT, tính lại từ dữ liệu câu + tài liệu SGK đang có, không tin cờ lưu sẵn.
- * Gộp: khớp đặc tả tự luận + đủ đáp án (đề gốc và từng mã) + sáu nguyên tắc ra đề (trên đề gốc).
+ * Gộp: khớp đặc tả tự luận + đủ đáp án (đề gốc và từng mã) + AI giải lại đề (đề gốc) + sáu nguyên tắc ra đề (trên đề gốc).
  */
 export interface ReleaseContext {
   /** Đề gốc (thứ tự theo ma trận). */
@@ -16,6 +17,8 @@ export interface ReleaseContext {
   subject: string;
   docs?: Array<{ name: string; content?: string }>;
   review?: PrincipleReviewState;
+  /** Lượt "AI giải lại đề" (giải độc lập, so khớp đáp án bằng code) — chưa chạy/đang chạy/lỗi → khóa. */
+  answerVerify?: PrincipleReviewState;
   trueFalseItems?: number;
   /** Lí do khóa do trạng thái app (cấu hình đổi, đề lấy từ môn/khối khác…). */
   blockedReason?: string;
@@ -41,7 +44,8 @@ export function shuffleInvariantFingerprint(q: QuestionItem): string {
     // Giải thích đi theo ý khi trộn ý: dấu gồm cả giải thích của từng ý
     (q.subItems ?? []).map((s) => `${norm(s.statement)}|${String(s.isCorrect)}|${norm(s.explanation)}`).sort(),
     (q.rubric ?? []).map((r) => `${norm(r.detail)}|${r.point}|${r.unitlessConfirmed ?? ''}`),
-    (q.essayParts ?? []).map((p) => norm(p.question)),
+    // Đáp án từng ý tự luận cũng thuộc dấu: bước "AI giải lại đề" so trên đề gốc, mã đề phải mang đúng đáp án đó
+    (q.essayParts ?? []).map((p) => `${norm(p.question)}|${norm(p.answer)}`),
     q.material ?? null,
     q.source ?? null,
   ]);
@@ -88,6 +92,8 @@ export function examReleaseError(ctx: ReleaseContext | undefined): string | unde
     }).find(Boolean)
     || codes.map((code) => (sameContentAsBase(ctx.baseQuestions, code.questions)
       ? undefined : `Mã ${code.code} không khớp nội dung đề gốc đã kiểm định — hãy trộn lại mã đề.`)).find(Boolean)
+    // AI giải lại đề trên ĐỀ GỐC; mã đề chỉ hoán vị câu/phương án/ý (dấu bất biến khi trộn ở trên) nên không cần giải lại
+    || answerVerifyReleaseError(ctx.baseQuestions, ctx.answerVerify, ctx.subject)
     || formatPrincipleIssues(principleReportFor(ctx));
 }
 
