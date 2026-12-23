@@ -1,6 +1,5 @@
 import React from 'react';
 import katex from 'katex';
-import { sanitizeInlineHtml } from './safeHtml';
 
 interface MathRendererProps {
   text: string;
@@ -75,12 +74,12 @@ export const MathRenderer: React.FC<MathRendererProps> = ({ text, className = ''
  * Helper to render line breaks, bold, italic, and <u> tags within standard text
  */
 function renderFormattedText(str: string, keyPrefix: string): React.ReactNode {
-  // Có thẻ HTML: chỉ giữ thẻ định dạng trong danh sách trắng (không thuộc tính), escape mọi thứ khác
-  if (/<[a-z/!]/i.test(str)) {
+  // Support simple HTML like <u>word</u>, <b>, <i>, <mark>
+  if (/<(u|b|strong|i|em|mark|span)[\s\S]*?>/i.test(str)) {
     return (
       <span
         key={keyPrefix}
-        dangerouslySetInnerHTML={{ __html: sanitizeInlineHtml(str).replace(/\n/g, '<br/>') }}
+        dangerouslySetInnerHTML={{ __html: str.replace(/\n/g, '<br/>') }}
       />
     );
   }

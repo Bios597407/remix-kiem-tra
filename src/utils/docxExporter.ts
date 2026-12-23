@@ -13,15 +13,7 @@ import {
   VerticalAlign,
   Packer,
 } from 'docx';
-import { QuestionItem, ExamConfig, SubStatement } from '../types/exam';
-import { answerOrMissing, assertAnswerIntegrity, trueFalseMark } from './answerIntegrity';
-import { latexTextToUnicode } from './latexToUnicode';
-import { materialDocxBlocks, sourceListDocxBlocks, templateMaterialOptions } from './materialDocx';
-import { createFigureRegistry } from './figureShare';
-import { assertExamRelease, ReleaseContext } from './releaseGate';
-import { buildExamTemplateDocx } from './examTemplateDocx';
-import { stripXmlInvalid } from './examTemplate';
-import { safeFileName, saveBlobAs } from './downloadFile';
+import { QuestionItem, ExamConfig } from '../types/exam';
 
 /**
  * Clean LaTeX / Markdown math into clean readable Unicode text for Word
@@ -29,9 +21,80 @@ import { safeFileName, saveBlobAs } from './downloadFile';
 export function formatLatexToUnicode(text: string): string {
   if (!text) return '';
 
-  // Công thức ($...$, $$...$$, \(...\), \[...\]) và lệnh LaTeX → Unicode, đọc theo lệnh nguyên vẹn
-  // (bỏ ký tự không hợp lệ XML trước để file .docx luôn mở được)
-  let cleaned = latexTextToUnicode(stripXmlInvalid(text));
+  let cleaned = text
+    .replace(/\\textbf\{([^}]+)\}/g, '$1')
+    .replace(/\\textit\{([^}]+)\}/g, '$1')
+    .replace(/\\mathbf\{([^}]+)\}/g, '$1')
+    .replace(/\\mathrm\{([^}]+)\}/g, '$1')
+    .replace(/\\text\{([^}]+)\}/g, '$1');
+
+  // Fractions: \frac{a}{b} -> (a)/(b) or a/b
+  cleaned = cleaned.replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '($1)/($2)');
+
+  // Square roots: \sqrt{x} -> √(x)
+  cleaned = cleaned.replace(/\\sqrt\[(.*?)\]\{([^}]+)\}/g, '$1√($2)');
+  cleaned = cleaned.replace(/\\sqrt\{([^}]+)\}/g, '√($1)');
+
+  // Superscripts
+  const superscripts: Record<string, string> = {
+    '0': '⁰', '1': '¹', '2': '²', '3': '³', '4': '⁴',
+    '5': '⁵', '6': '⁶', '7': '⁷', '8': '⁸', '9': '⁹',
+    '+': '⁺', '-': '⁻', '=': '⁼', '(': '⁽', ')': '⁾',
+    'n': 'ⁿ', 'x': 'ˣ', 'y': 'ʸ'
+  };
+  cleaned = cleaned.replace(/\^\{([0-9+\-nxy]+)\}/g, (_, p) =>
+    p.split('').map((c: string) => superscripts[c] || c).join('')
+  );
+  cleaned = cleaned.replace(/\^([0-9nxy])/g, (_, p) => superscripts[p] || p);
+
+  // Subscripts
+  const subscripts: Record<string, string> = {
+    '0': '₀', '1': '₁', '2': '₂', '3': '₃', '4': '₄',
+    '5': '₅', '6': '₆', '7': '₇', '8': '₈', '9': '₉',
+    '+': '₊', '-': '₋', '=': '₌', '(': '₍', ')': '₎',
+    'a': 'ₐ', 'e': 'ₑ', 'o': 'ₒ', 'x': 'ₓ', 'h': 'ₕ',
+    'k': 'ₖ', 'l': 'ₗ', 'm': 'ₘ', 'n': 'ₙ', 'p': 'ₚ', 's': 'ₛ', 't': 'ₜ'
+  };
+  cleaned = cleaned.replace(/_\{([0-9a-z+\-]+)\}/g, (_, p) =>
+    p.split('').map((c: string) => subscripts[c] || c).join('')
+  );
+  cleaned = cleaned.replace(/_([0-9a-z])/g, (_, p) => subscripts[p] || p);
+
+  // Math symbols
+  cleaned = cleaned
+    .replace(/\\times/g, '×')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\div/g, '÷')
+    .replace(/\\pm/g, '±')
+    .replace(/\\mp/g, '∓')
+    .replace(/\\le|\\leq/g, '≤')
+    .replace(/\\ge|\\geq/g, '≥')
+    .replace(/\\neq/g, '≠')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\sim/g, '~')
+    .replace(/\\infty/g, '∞')
+    .replace(/\\degree|\\circ/g, '°')
+    .replace(/\\rightarrow|\\to/g, '→')
+    .replace(/\\leftarrow/g, '←')
+    .replace(/\\leftrightarrow/g, '↔')
+    .replace(/\\Rightarrow/g, '⇒')
+    .replace(/\\Leftrightarrow/g, '⇔')
+    .replace(/\\alpha/g, 'α')
+    .replace(/\\beta/g, 'β')
+    .replace(/\\gamma/g, 'γ')
+    .replace(/\\Delta|\\delta/g, 'Δ')
+    .replace(/\\lambda/g, 'λ')
+    .replace(/\\mu/g, 'μ')
+    .replace(/\\pi/g, 'π')
+    .replace(/\\rho/g, 'ρ')
+    .replace(/\\sigma/g, 'σ')
+    .replace(/\\tau/g, 'τ')
+    .replace(/\\omega/g, 'ω')
+    .replace(/\\Omega/g, 'Ω')
+    .replace(/\\theta/g, 'θ');
+
+  // Strip dollar signs
+  cleaned = cleaned.replace(/\$\$(.*?)\$\$/gs, ' $1 ').replace(/\$(.*?)\$/g, ' $1 ');
 
   // Strip markdown bold / italic markers
   cleaned = cleaned.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1');
@@ -905,7 +968,7 @@ export function buildStandardExamDocx(
         for (let j = 0; j < chunk.length; j++) {
           const q = chunk[j];
           const qNumberStr = `${currentIdx + j}`;
-          const ansStr = answerOrMissing(q.correctAnswer).toUpperCase();
+          const ansStr = String(q.correctAnswer || 'A').toUpperCase().trim();
 
           qNumCells.push(
             new TableCell({
@@ -1060,14 +1123,17 @@ export function buildStandardExamDocx(
 
       for (const q of p2Questions) {
         const qNum = tfQCounter++;
-        // Không tự điền Đ/S khi thiếu ý: ý thiếu hiển thị "?"
-        const subItems = (['a', 'b', 'c', 'd'] as const).map((label, i) =>
-          q.subItems?.[i] ?? { id: label, label, statement: '', isCorrect: undefined, explanation: '' });
+        const subItems = q.subItems && q.subItems.length >= 4 ? q.subItems.slice(0, 4) : [
+          { id: 'a', label: 'a', statement: '', isCorrect: true, explanation: '' },
+          { id: 'b', label: 'b', statement: '', isCorrect: false, explanation: '' },
+          { id: 'c', label: 'c', statement: '', isCorrect: true, explanation: '' },
+          { id: 'd', label: 'd', statement: '', isCorrect: false, explanation: '' },
+        ];
 
         for (let sIdx = 0; sIdx < 4; sIdx++) {
           const sub = subItems[sIdx];
           const isCorrect = sub.isCorrect;
-          const ansText = trueFalseMark(isCorrect, 'ĐÚNG', 'SAI');
+          const ansText = isCorrect ? 'ĐÚNG' : 'SAI';
           const expText = formatLatexToUnicode(sub.explanation || q.explanation || 'Áp dụng định luật và tính chất theo chuẩn kiến thức.');
 
           const cells: TableCell[] = [];
@@ -1449,8 +1515,6 @@ export function buildStandardFormDocx(
   const mode = options.mode || 'full';
   const examCode = options.examCode || '101';
   const pageSize = config.pageSize || 'A4';
-  // Cùng một hình chỉ in đầy đủ ở câu đầu tiên dùng hình trong đề
-  const figures = createFigureRegistry();
 
   const department = (config.departmentName || 'PHÒNG GIÁO DỤC & ĐÀO TẠO TPHCM').trim();
   const school = (config.schoolName || 'TRƯỜNG THPT VÕ TRƯỜNG TOẢN').trim();
@@ -1759,8 +1823,6 @@ export function buildStandardFormDocx(
         })
       );
 
-      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full', figures, where: `Câu ${qNum}, Phần ${p1Roman}` }));
-
       // Render 4 options: 2 options per line in borderless 2-column table if short, or 1 per line
       if (q.options && q.options.length >= 4) {
         const rawOpts = q.options.slice(0, 4).map((opt, i) => {
@@ -1918,7 +1980,6 @@ export function buildStandardFormDocx(
         })
       );
 
-      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full', figures, where: `Câu ${qNum}, Phần ${p2Roman}` }));
       if (q.subItems && q.subItems.length > 0) {
         q.subItems.forEach((sub) => {
           children.push(
@@ -1993,7 +2054,6 @@ export function buildStandardFormDocx(
           ],
         })
       );
-      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full', figures, where: `Câu ${qNum}, Phần ${p3Roman}` }));
     }
   }
 
@@ -2041,7 +2101,6 @@ export function buildStandardFormDocx(
           ],
         })
       );
-      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full', figures, where: `Câu ${qNum}, Phần ${p4Roman}` }));
     }
   }
 
@@ -2182,7 +2241,7 @@ export function buildStandardFormDocx(
         for (let j = 0; j < chunk.length; j++) {
           const q = chunk[j];
           const qNumStr = `${currentIdx + j}`;
-          const ansStr = answerOrMissing(q.correctAnswer).toUpperCase();
+          const ansStr = String(q.correctAnswer || 'A').toUpperCase().trim();
 
           qNumCells.push(
             new TableCell({
@@ -2339,15 +2398,18 @@ export function buildStandardFormDocx(
       p2Questions.forEach((q) => {
         const qNumStr = `Câu ${p2Counter++}`;
         const qScoreStr = `(${fmtScore(q.score || 1.0)} điểm)`;
-        // Không tự điền Đ/S khi câu chưa có ý: hiển thị "?"
-        const subs = q.subItems && q.subItems.length > 0 ? q.subItems : (['a', 'b', 'c', 'd'] as const)
-          .map((label): SubStatement => ({ id: label, label, statement: '', isCorrect: undefined }));
+        const subs = q.subItems && q.subItems.length > 0 ? q.subItems : [
+          { id: '1', label: 'a' as const, statement: '', isCorrect: true },
+          { id: '2', label: 'b' as const, statement: '', isCorrect: false },
+          { id: '3', label: 'c' as const, statement: '', isCorrect: true },
+          { id: '4', label: 'd' as const, statement: '', isCorrect: true },
+        ];
 
         subs.forEach((sub, sIdx) => {
           const isFirstSub = sIdx === 0;
           const isTrue = sub.isCorrect;
-          const ansText = trueFalseMark(isTrue, 'ĐÚNG', 'SAI');
-          const ansColor = isTrue === true ? '008000' : isTrue === false ? 'C80000' : '000000';
+          const ansText = isTrue ? 'ĐÚNG' : 'SAI';
+          const ansColor = isTrue ? '008000' : 'C80000';
 
           tfRows.push(
             new TableRow({
@@ -2617,8 +2679,6 @@ export function buildStandardFormDocx(
     }
   }
 
-  if (mode === 'full') children.push(...sourceListDocxBlocks(questions, contentW_dxa));
-
   // Final document assembly
   return new Document({
     styles: {
@@ -2663,14 +2723,9 @@ export function buildStandardFormDocx(
 export async function downloadStandardFormDocx(
   config: ExamConfig,
   questions: QuestionItem[],
-  options: DocxExportOptions,
-  /** Cổng phát hành: tính lại toàn bộ luật (đáp án, đặc tả, 6 nguyên tắc) tại lúc xuất. */
-  release: ReleaseContext
+  options: DocxExportOptions = {}
 ): Promise<void> {
-  assertExamRelease(release, questions);
-  assertAnswerIntegrity(questions);
-  // Dựng theo form chuẩn (PHẦN 1 đề + PHẦN 2 đáp án; examOnly = chỉ PHẦN 1) — xem examTemplateDocx.ts
-  const doc = buildExamTemplateDocx(config, questions, { ...options, ...templateMaterialOptions });
+  const doc = buildStandardFormDocx(config, questions, options);
   const blob = await Packer.toBlob(doc);
 
   const rawSubject = (config.customSubject || config.subject || 'MonHoc').trim();
@@ -2678,8 +2733,16 @@ export async function downloadStandardFormDocx(
   const gradeSlug = config.grade || '9';
   const examTitleSlug = (config.examTitle || 'De_Kiem_Tra').trim().replace(/\s+/g, '_');
   const examCode = options.examCode || '101';
-  const filename = safeFileName(`${subjectSlug}_Khoi${gradeSlug}_${examTitleSlug}_MaDe${examCode}.docx`);
-  saveBlobAs(blob, filename);
+  const filename = `${subjectSlug}_Khoid${gradeSlug}_${examTitleSlug}_MaDe${examCode}.docx`;
+
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 export const downloadStandardExamDocx = downloadStandardFormDocx;

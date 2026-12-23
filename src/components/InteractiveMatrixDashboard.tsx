@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChuDeItem, CauItem, LuatConfig, NangLucItem, ExamOrigin, ExamConfig } from '../types/exam';
+import { ChuDeItem, CauItem, LuatConfig, NangLucItem, ExamOrigin } from '../types/exam';
 import OfficialMatrixTable from './OfficialMatrixTable';
 import OfficialSpecificationTable from './OfficialSpecificationTable';
 import MatrixAuditBar from './MatrixAuditBar';
@@ -15,7 +15,6 @@ interface InteractiveMatrixDashboardProps {
   grade: string;
   subject: string;
   examOrigin?: ExamOrigin | null;
-  config?: ExamConfig;
   onUpdateCauList?: (updatedCau: CauItem[]) => void;
   className?: string;
   defaultTab?: 'matrix' | 'spec' | 'cau' | 'audit';
@@ -30,7 +29,6 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
   grade,
   subject,
   examOrigin,
-  config,
   onUpdateCauList,
   className = '',
   defaultTab = 'matrix',
@@ -106,7 +104,7 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
             }`}
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            <span>Khung kiểm tra Audit (K1–K18)</span>
+            <span>Khung kiểm tra Audit (K1–K15)</span>
           </button>
         </div>
       </div>
@@ -119,7 +117,6 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
             cauList={cauList}
             luat={luat}
             activeCompetencies={activeCompetencies}
-            config={config}
           />
         )}
 
@@ -129,7 +126,6 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
             cauList={cauList}
             luat={luat}
             activeCompetencies={activeCompetencies}
-            config={config}
           />
         )}
 
@@ -219,7 +215,7 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
         {activeTab === 'audit' && (
           <div className="space-y-4">
             <h3 className="font-extrabold text-sm uppercase text-slate-900">
-              Khung kiểm tra Audit Chi Tiết (18 Tiêu chí K1–K18)
+              Khung kiểm tra Audit Chi Tiết (15 Tiêu chí K1–K15)
             </h3>
             <div className="space-y-2">
               {auditReport.checks.map((check) => (

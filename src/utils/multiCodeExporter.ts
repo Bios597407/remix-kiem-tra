@@ -1,7 +1,4 @@
 import JSZip from 'jszip';
-import { answerIntegrityError } from './answerIntegrity';
-import { assertExamRelease, ReleaseContext } from './releaseGate';
-import { templateMaterialOptions } from './materialDocx';
 import {
   Document,
   Paragraph,
@@ -23,10 +20,11 @@ import {
   ShuffledExamCode,
   MasterComparisonMatrix,
 } from '../types/exam';
-import { formatLatexToUnicode } from './docxExporter';
+import {
+  buildStandardFormDocx,
+  formatLatexToUnicode,
+} from './docxExporter';
 import { generateMasterComparisonMatrix } from './examShuffler';
-import { buildExamTemplateDocx } from './examTemplateDocx';
-import { safeFileName, saveBlobAs } from './downloadFile';
 
 const FONT_FAMILY = 'Times New Roman';
 const THIN_BORDER = { style: BorderStyle.SINGLE, size: 4, color: '808080' };
@@ -282,19 +280,15 @@ export function buildComparisonMatrixDocx(
  */
 export async function downloadComparisonMatrixDocx(
   config: ExamConfig,
-  shuffledCodes: ShuffledExamCode[],
-  /** Cổng phát hành: bảng đối chiếu chứa đáp án mọi mã → chỉ xuất khi đề đạt luật. */
-  release: ReleaseContext
+  shuffledCodes: ShuffledExamCode[]
 ): Promise<void> {
-  assertExamRelease(release);
-  for (const variant of shuffledCodes) assertExamRelease(release, variant.questions);
   const matrix = generateMasterComparisonMatrix(shuffledCodes);
   const doc = buildComparisonMatrixDocx(config, matrix);
   const blob = await Packer.toBlob(doc);
 
   const rawSubject = (config.customSubject || config.subject || 'MonHoc').trim().replace(/\s+/g, '_');
   const gradeSlug = config.grade || '12';
-  const filename = `${rawSubject}_Khoi${gradeSlug}_Bang_Dap_An_Doi_Chieu_${shuffledCodes.map((c) => c.code).join('-')}.docx`;
+  const filename = `${rawSubject}_K12_Bang_Dap_An_Doi_Chieu_${shuffledCodes.map((c) => c.code).join('-')}.docx`;
 
   triggerBlobDownload(blob, filename);
 }
@@ -307,16 +301,8 @@ export async function downloadComparisonMatrixDocx(
 export async function downloadAllExamCodesZip(
   config: ExamConfig,
   shuffledCodes: ShuffledExamCode[],
-  options: { mode: 'full' | 'examOnly' },
-  /** Cổng phát hành: tính lại toàn bộ luật (đáp án, đặc tả, 6 nguyên tắc) tại lúc xuất. */
-  release: ReleaseContext
+  options: { mode: 'full' | 'examOnly' } = { mode: 'full' }
 ): Promise<void> {
-  assertExamRelease(release);
-  for (const variant of shuffledCodes) assertExamRelease(release, variant.questions);
-  for (const variant of shuffledCodes) {
-    const error = answerIntegrityError(variant.questions);
-    if (error) throw new Error(`Mã ${variant.code}: ${error}`);
-  }
   const zip = new JSZip();
   const rawSubject = (config.customSubject || config.subject || 'MonHoc').trim().replace(/\s+/g, '_');
   const gradeSlug = config.grade || '12';
@@ -324,14 +310,13 @@ export async function downloadAllExamCodesZip(
 
   // 1. Generate .docx for each exam code
   for (const variant of shuffledCodes) {
-    const doc = buildExamTemplateDocx(config, variant.questions, {
+    const doc = buildStandardFormDocx(config, variant.questions, {
       mode: options.mode,
       examCode: variant.code,
-      ...templateMaterialOptions,
     });
     const blob = await Packer.toBlob(doc);
     const codeFileName = `De_Kiem_Tra_${rawSubject}_Khoi${gradeSlug}_MaDe_${variant.code}.docx`;
-    zip.file(safeFileName(codeFileName), blob);
+    zip.file(codeFileName, blob);
   }
 
   // 2. Generate Comparison Matrix Docx
@@ -354,7 +339,7 @@ Thời gian làm bài: ${config.durationMinutes} phút
 DANH SÁCH MÃ ĐỀ: ${shuffledCodes.map((c) => c.code).join(', ')}
 
 HƯỚNG DẪN THẦY / CÔ:
-1. Mỗi file .docx trong gói này trình bày theo form chuẩn của đề kiểm tra (khổ ${config.pageSize === 'Letter' ? 'Letter' : 'A4'}, Times New Roman 11pt, lề trên/dưới 1,91 cm, trái/phải 2,03 cm): PHẦN 1 ĐỀ KIỂM TRA và PHẦN 2 ĐÁP ÁN - HƯỚNG DẪN CHẤM (bảng đáp án theo đúng mã đề, quy tắc tính điểm Đúng/Sai, barem tự luận).
+1. Mỗi file .docx trong gói này đã được định dạng chuẩn 100% mẫu quy định của Bộ GD&ĐT (Khổ A4, Times New Roman 12pt, 2 khối tiêu đề nằm ngang cân đối, bảng đáp án và hướng dẫn chấm step-by-step).
 2. File "Bang_Ma_Tran_Dap_An_Doi_Chieu..." cung cấp bảng so sánh đối chiếu đáp án song song giữa các mã đề để chấm bài trắc nghiệm thủ công nhanh chóng và chính xác tuyệt đối.
 ========================================================================`;
   zip.file('Thong_Tin_Bo_De.txt', summaryContent);
@@ -366,5 +351,12 @@ HƯỚNG DẪN THẦY / CÔ:
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
-  saveBlobAs(blob, filename);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }

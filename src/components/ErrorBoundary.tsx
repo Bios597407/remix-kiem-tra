@@ -29,8 +29,6 @@ export class ErrorBoundary extends Component<Props, State> {
     // Clear potentially corrupted local storage keys but keep config/API key if possible
     // Only clear questions which is the most likely cause of render crashes
     localStorage.removeItem('exam_ai_questions_v2');
-    // Trạng thái làm việc đã lưu có thể là nguyên nhân gây lỗi → bỏ để mở lại được (Lịch sử đề vẫn giữ)
-    localStorage.removeItem('exam_ai_workspace_v1');
     this.setState({ hasError: false, error: null });
     window.location.reload();
   };

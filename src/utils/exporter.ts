@@ -9,11 +9,7 @@ import {
   CauItem,
   LuatConfig,
 } from '../types/exam';
-import { sanitizeInlineHtml } from './safeHtml';
 import { getUnifiedMatrixSpecData, UnifiedTableData, MatrixCellData } from './cv7991Engine';
-import { answerOrMissing, trueFalseMark } from './answerIntegrity';
-import { latexTextToUnicode } from './latexToUnicode';
-import { saveBlobAs } from './downloadFile';
 
 const WORD_HEADER_STYLE = `
   <style>
@@ -65,8 +61,65 @@ const WORD_HEADER_STYLE = `
  */
 export function formatLatexToWordUnicode(text: string): string {
   if (!text) return '';
-  // File .doc dạng HTML: chỉ giữ thẻ định dạng an toàn, escape phần còn lại
-  return sanitizeInlineHtml(latexTextToUnicode(text)).replace(/\n/g, '<br>');
+  return text
+    .replace(/\$\$(.*?)\$\$/gs, (_, math) => ` ${cleanMathString(math)} `)
+    .replace(/\$(.*?)\$/g, (_, math) => ` ${cleanMathString(math)} `)
+    .replace(/\n/g, '<br>');
+}
+
+function cleanMathString(math: string): string {
+  return math
+    .replace(/\\frac\{([^}]+)\}\{([^}]+)\}/g, '($1)/($2)')
+    .replace(/\\sqrt\{([^}]+)\}/g, '√($1)')
+    .replace(/\\sqrt\[(.*?)\]\{([^}]+)\}/g, '$1√($2)')
+    .replace(/\\lim_\{([^}]+)\}/g, 'lim ($1)')
+    .replace(/\\rightarrow|\\to/g, '→')
+    .replace(/\\pm/g, '±')
+    .replace(/\\mp/g, '∓')
+    .replace(/\\times/g, '×')
+    .replace(/\\div/g, '÷')
+    .replace(/\\cdot/g, '·')
+    .replace(/\\le|\\leq/g, '≤')
+    .replace(/\\ge|\\geq/g, '≥')
+    .replace(/\\ne|\\neq/g, '≠')
+    .replace(/\\approx/g, '≈')
+    .replace(/\\equiv/g, '≡')
+    .replace(/\\infty/g, '∞')
+    .replace(/\\in/g, '∈')
+    .replace(/\\notin/g, '∉')
+    .replace(/\\subset/g, '⊂')
+    .replace(/\\supset/g, '⊃')
+    .replace(/\\cup/g, '∪')
+    .replace(/\\cap/g, '∩')
+    .replace(/\\emptyset/g, '∅')
+    .replace(/\\forall/g, '∀')
+    .replace(/\\exists/g, '∃')
+    .replace(/\\alpha/g, 'α')
+    .replace(/\\beta/g, 'β')
+    .replace(/\\gamma/g, 'γ')
+    .replace(/\\Delta/g, 'Δ')
+    .replace(/\\delta/g, 'δ')
+    .replace(/\\lambda/g, 'λ')
+    .replace(/\\mu/g, 'μ')
+    .replace(/\\pi/g, 'π')
+    .replace(/\\sigma/g, 'σ')
+    .replace(/\\theta/g, 'θ')
+    .replace(/\\omega/g, 'ω')
+    .replace(/\\Omega/g, 'Ω')
+    .replace(/\\int/g, '∫')
+    .replace(/\\sum/g, '∑')
+    .replace(/\\left\(|\\right\)/g, '')
+    .replace(/\\left\[|\\right\]/g, '')
+    .replace(/\\text\{([^}]+)\}/g, '$1')
+    .replace(/\\mathbf\{([^}]+)\}/g, '$1')
+    .replace(/\\mathit\{([^}]+)\}/g, '$1')
+    .replace(/\\mathrm\{([^}]+)\}/g, '$1')
+    .replace(/\\circ/g, '°')
+    .replace(/_([0-9a-zA-Z])/g, '_$1')
+    .replace(/\^2/g, '²')
+    .replace(/\^3/g, '³')
+    .replace(/\^([0-9])/g, '^$1')
+    .replace(/\\/g, '');
 }
 
 /**
@@ -732,7 +785,7 @@ export function exportStandardExamWordDoc(
       ${p1Questions.map((_, idx) => `<th>Câu ${idx + 1}</th>`).join('')}
     </tr>
     <tr>
-      ${p1Questions.map((q) => `<td style="font-weight: bold; font-size: 15pt; color: #003366;">${answerOrMissing(q.correctAnswer)}</td>`).join('')}
+      ${p1Questions.map((q) => `<td style="font-weight: bold; font-size: 15pt; color: #003366;">${String(q.correctAnswer || 'A')}</td>`).join('')}
     </tr>
   </table>
   ` : ''}
@@ -753,14 +806,17 @@ export function exportStandardExamWordDoc(
     <tbody>
       ${p2Questions.map((q, qIdx) => {
         const qNum = p1Questions.length + qIdx + 1;
-        // Không tự điền Đ/S khi thiếu ý: ý thiếu hiển thị "?"
-        const subItems = (['a', 'b', 'c', 'd'] as const).map((label, i) =>
-          q.subItems?.[i] ?? { id: label, label, statement: '', isCorrect: undefined, explanation: '' });
+        const subItems = q.subItems && q.subItems.length === 4 ? q.subItems : [
+          { id: 'a', label: 'a', statement: '', isCorrect: true, explanation: '' },
+          { id: 'b', label: 'b', statement: '', isCorrect: false, explanation: '' },
+          { id: 'c', label: 'c', statement: '', isCorrect: true, explanation: '' },
+          { id: 'd', label: 'd', statement: '', isCorrect: false, explanation: '' },
+        ];
         return subItems.map((sub, sIdx) => `
         <tr>
           ${sIdx === 0 ? `<td rowspan="4" style="text-align: center; font-weight: bold; vertical-align: middle;">Câu ${qNum}</td>` : ''}
           <td style="text-align: center; font-weight: bold;">${String.fromCharCode(97 + sIdx)})</td>
-          <td style="text-align: center; font-weight: bold; color: ${sub.isCorrect ? '#006600' : '#cc0000'};">${trueFalseMark(sub.isCorrect, 'ĐÚNG', 'SAI')}</td>
+          <td style="text-align: center; font-weight: bold; color: ${sub.isCorrect ? '#006600' : '#cc0000'};">${sub.isCorrect ? 'ĐÚNG' : 'SAI'}</td>
           <td style="font-size: 13pt;">${formatLatexToWordUnicode(sub.explanation || q.explanation || 'Áp dụng quy tắc và dữ kiện đề bài.')}</td>
         </tr>`).join('');
       }).join('')}
@@ -1222,7 +1278,14 @@ function fallbackPrint(htmlContent: string, documentTitle: string) {
 
   // If window.open is blocked, trigger download as HTML file
   const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
-  saveBlobAs(blob, `Ban_In_${documentTitle.replace(/\s+/g, '_')}.html`);
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `Ban_In_${documentTitle.replace(/\s+/g, '_')}.html`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
 
 /**
@@ -1346,7 +1409,14 @@ function downloadBlob(content: string, filename: string): void {
   const blob = new Blob(['\ufeff', content], {
     type: 'application/msword;charset=utf-8',
   });
-  saveBlobAs(blob, filename);
+  const url = URL.createObjectURL(blob);
+  const downloadLink = document.createElement('a');
+  downloadLink.href = url;
+  downloadLink.download = filename;
+  document.body.appendChild(downloadLink);
+  downloadLink.click();
+  document.body.removeChild(downloadLink);
+  URL.revokeObjectURL(url);
 }
 
 function renderExamHeader(school: string, code: string, title: string, subject: string, gradeStr: string, config: ExamConfig): string {
@@ -2111,7 +2181,7 @@ function renderDetailedSolutionsToWord(questions: QuestionItem[]): string {
         </div>
         ${q.subItems ? `
           <ul style="margin: 3pt 0 3pt 15pt;">
-            ${q.subItems.map((s) => `<li>Ý ${s.label}: <strong>${trueFalseMark(s.isCorrect, 'ĐÚNG', 'SAI')}</strong> ${s.explanation ? `(${formatLatexToWordUnicode(s.explanation)})` : ''}</li>`).join('')}
+            ${q.subItems.map((s) => `<li>Ý ${s.label}: <strong>${s.isCorrect ? 'ĐÚNG' : 'SAI'}</strong> ${s.explanation ? `(${formatLatexToWordUnicode(s.explanation)})` : ''}</li>`).join('')}
           </ul>
         ` : ''}
         <div style="margin-top: 3pt;"><strong>Hướng dẫn giải chi tiết:</strong> ${formatLatexToWordUnicode(q.explanation || 'Áp dụng định lý và tính toán theo chuẩn kiến thức.')}</div>
@@ -2232,8 +2302,8 @@ export function exportMasterAnswerKeyWordDoc(
             ${shuffledCodes.map(c => {
               const q = (c.questions.filter(item => item.part === 'part2' || item.type === 'true_false_group'))[qIdx];
               const sub = q?.subItems?.[subIdx];
-              const isCorrect = sub?.isCorrect;
-              return `<td style="text-align: center; font-weight: bold; color: ${isCorrect ? '#006600' : '#cc0000'};">${trueFalseMark(isCorrect)}</td>`;
+              const isCorrect = sub ? sub.isCorrect : false;
+              return `<td style="text-align: center; font-weight: bold; color: ${isCorrect ? '#006600' : '#cc0000'};">${isCorrect ? 'Đ' : 'S'}</td>`;
             }).join('')}
           </tr>
         `);

@@ -10,9 +10,6 @@ interface ExamHistoryModalProps {
   onDeleteHistoryItem: (id: string) => void;
   onClearAllHistory: () => void;
   onImportHistory?: (items: ExamHistoryItem[]) => void;
-  /** Lưu đề đang mở vào lịch sử. */
-  onSaveCurrent?: () => void;
-  canSaveCurrent?: boolean;
 }
 
 export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
@@ -23,12 +20,11 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
   onDeleteHistoryItem,
   onClearAllHistory,
   onImportHistory,
-  onSaveCurrent,
-  canSaveCurrent,
 }) => {
+  if (!isOpen) return null;
+
   const [searchKw, setSearchKw] = useState('');
   const fileInputRef = useRef<HTMLInputElement>(null);
-  if (!isOpen) return null;
 
   const filteredHistory = history.filter((item) => {
     if (!searchKw.trim()) return true;
@@ -84,7 +80,7 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
                 </span>
               </div>
               <p className="text-xs text-slate-500">
-                Lưu trong trình duyệt này (tối đa 10 đề gần nhất), mở lại đề bất kỳ lúc nào hoặc xuất file sao lưu
+                Lưu tự động trong trình duyệt, mở lại đề bất kỳ lúc nào hoặc xuất file sao lưu
               </p>
             </div>
           </div>
@@ -110,17 +106,6 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
           </div>
 
           <div className="flex items-center space-x-2">
-            {onSaveCurrent && (
-              <button
-                onClick={onSaveCurrent}
-                disabled={!canSaveCurrent}
-                className="flex items-center space-x-1 px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded-lg text-xs font-bold transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
-                title={canSaveCurrent ? 'Lưu đề đang mở (kèm ma trận, đặc tả, mã đề) vào lịch sử' : 'Chưa có đề để lưu'}
-              >
-                <History className="h-3.5 w-3.5" />
-                <span>Lưu đề hiện tại</span>
-              </button>
-            )}
             <button
               onClick={handleExportBackup}
               disabled={history.length === 0}
@@ -160,7 +145,7 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
               <History className="mx-auto h-12 w-12 text-slate-300 mb-2" />
               <p className="text-sm font-medium">Không tìm thấy đề nào phù hợp.</p>
               <p className="text-xs text-slate-400 mt-1">
-                Mỗi lần tạo đề thành công, đề sẽ tự động được lưu vào đây; có thể bấm “Lưu đề hiện tại” để lưu bản đang sửa.
+                Mỗi khi thầy cô bấm "✨ TẠO ĐỀ KIỂM TRA", đề mới sẽ tự động được lưu vào đây.
               </p>
             </div>
           ) : (

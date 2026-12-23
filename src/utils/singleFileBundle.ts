@@ -2,7 +2,6 @@
  * Utility to generate a standalone Single-File HTML application
  * that teachers can save directly to USB / local computer and open in any browser without Node.js!
  */
-import { saveBlobAs } from './downloadFile';
 
 export function downloadStandaloneSingleFileHtml(): void {
   const htmlBundle = `<!doctype html>
@@ -212,5 +211,12 @@ export function downloadStandaloneSingleFileHtml(): void {
 </html>`;
 
   const blob = new Blob([htmlBundle], { type: 'text/html;charset=utf-8' });
-  saveBlobAs(blob, 'RaDeKiemTraAI_GDPT2018_Standalone.html');
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'RaDeKiemTraAI_GDPT2018_Standalone.html';
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  URL.revokeObjectURL(url);
 }
