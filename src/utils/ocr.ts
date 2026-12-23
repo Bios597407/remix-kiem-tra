@@ -1,29 +1,28 @@
 /**
- * Đọc chữ SGK từ ảnh chụp/PDF scan NGAY TRÊN MÁY bằng tesseract.js (OCR cục bộ, không dùng AI).
- * - Không dùng Gemini để đọc chữ: AI có thể "đọc" ra câu không có trong sách, phá luật chống bịa trích dẫn.
- * - Mọi tài nguyên (worker, lõi wasm, dữ liệu tiếng Việt, pdf.js) do chính ứng dụng phục vụ (xem vite.config.ts),
- *   chỉ tải khi cần OCR — không gọi CDN lúc chạy.
+ * Đọc chữ SGK từ ảnh chụp/PDF scan: CHỈ bằng "AI đọc trang" (Gemini chép nguyên văn từng trang, kể cả chữ trong
+ * sơ đồ, bảng — src/services/aiPageReader.ts). Không có khóa Gemini → không đọc (tệp không tính là đọc được).
+ * Trang AI lỗi → để trống, ghi lí do; giáo viên đọc lại bằng AI, tự dán chữ rồi soát, hoặc bỏ trang.
+ * Mọi trang BẮT BUỘC giáo viên soát với ảnh gốc trước khi tài liệu được dùng tạo đề.
+ * pdf.js (dựng ảnh trang, đọc lớp chữ PDF thường) và tài nguyên giải mã của nó do chính ứng dụng phục vụ
+ * (xem vite.config.ts) — không gọi CDN lúc chạy.
  */
 import type { OcrInfo, OcrPage } from '../types/exam';
+import {
+  AI_PAGE_IMAGE_WIDTH, PageReadCancelled, aiErrorPage, aiReadPage, describeAiPageError, readPageImageWithAi, readPagesWithAi,
+  type PageImage,
+} from '../services/aiPageReader';
 
-/** Số trang tối đa đọc chữ cho một tệp (tránh treo máy với cả cuốn sách). */
+/** Số trang tối đa AI đọc cho một tệp (tránh gửi cả cuốn sách). */
 export const OCR_MAX_PAGES = 30;
-export const OCR_LANG = 'vie';
 
-/** Đường dẫn tài nguyên tự phục vụ — phải khớp OCR_ASSETS trong vite.config.ts. */
-const OCR_ASSET_PATHS = {
-  worker: 'ocr/tesseract/worker.min.js',
-  coreSimd: 'ocr/tesseract/tesseract-core-simd-lstm.wasm.js',
-  core: 'ocr/tesseract/tesseract-core-lstm.wasm.js',
-  lang: 'ocr/lang',
-  pdfWasm: 'ocr/pdfjs-wasm/',
-};
+/** Đường dẫn tài nguyên giải mã PDF của pdf.js tự phục vụ — phải khớp OCR_ASSETS trong vite.config.ts. */
+const PDF_WASM_PATH = 'ocr/pdfjs-wasm/';
 
 const assetUrl = (rel: string) => new URL(`${import.meta.env.BASE_URL}${rel}`, window.location.href).href;
 
 export interface OcrProgress {
   fileName: string;
-  /** Trang đang đọc (1-based). */
+  /** Trang đang đọc (= số trang đã xong + 1). */
   page: number;
   /** Số trang sẽ đọc. */
   totalPages: number;
@@ -32,7 +31,8 @@ export interface OcrProgress {
   status: string;
 }
 
-export interface OcrOptions {
+export interface AiReadOptions {
+  apiKey: string;
   onProgress?: (p: OcrProgress) => void;
   signal?: AbortSignal;
   maxPages?: number;
@@ -40,8 +40,15 @@ export interface OcrOptions {
 
 export class OcrCancelledError extends Error {
   constructor() {
-    super('Đã hủy đọc chữ từ ảnh.');
+    super('Đã hủy AI đọc trang.');
     this.name = 'OcrCancelledError';
+  }
+}
+
+/** Lỗi hủy giữa chừng nhưng đã có trang đọc xong: mang theo kết quả một phần. */
+export class OcrPartialError extends OcrCancelledError {
+  constructor(public info: OcrInfo) {
+    super();
   }
 }
 
@@ -69,7 +76,7 @@ async function getPdfjs(): Promise<PdfjsModule> {
 
 export async function loadPdf(data: ArrayBuffer) {
   const pdfjs = await getPdfjs();
-  return pdfjs.getDocument({ data: new Uint8Array(data), wasmUrl: assetUrl(OCR_ASSET_PATHS.pdfWasm) }).promise;
+  return pdfjs.getDocument({ data: new Uint8Array(data), wasmUrl: assetUrl(PDF_WASM_PATH) }).promise;
 }
 
 export type LoadedPdf = Awaited<ReturnType<typeof loadPdf>>;
@@ -86,124 +93,7 @@ export async function pdfTextPages(pdf: LoadedPdf): Promise<string[]> {
   return out;
 }
 
-// ---------------- tesseract.js (tự phục vụ, tải lười) ----------------
-
-type TesseractWorker = Awaited<ReturnType<typeof import('tesseract.js')['createWorker']>>;
-let workerPromise: Promise<TesseractWorker> | null = null;
-let currentLogger: ((m: { status: string; progress: number }) => void) | null = null;
-
-/** Trình duyệt có WebAssembly SIMD không (chọn lõi nhanh hơn). Cùng phép thử với wasm-feature-detect. */
-function wasmSimdSupported(): boolean {
-  try {
-    return WebAssembly.validate(new Uint8Array([0, 97, 115, 109, 1, 0, 0, 0, 1, 5, 1, 96, 0, 1, 123, 3, 2, 1, 0, 10, 10, 1, 8, 0, 65, 0, 253, 15, 253, 98, 11]));
-  } catch {
-    return false;
-  }
-}
-
-async function getWorker(): Promise<TesseractWorker> {
-  if (!workerPromise) {
-    workerPromise = (async () => {
-      const { createWorker, OEM } = await import('tesseract.js');
-      return createWorker(OCR_LANG, OEM.LSTM_ONLY, {
-        workerPath: assetUrl(OCR_ASSET_PATHS.worker),
-        corePath: assetUrl(wasmSimdSupported() ? OCR_ASSET_PATHS.coreSimd : OCR_ASSET_PATHS.core),
-        langPath: assetUrl(OCR_ASSET_PATHS.lang),
-        gzip: true,
-        logger: (m: { status: string; progress: number }) => currentLogger?.(m),
-      });
-    })().catch((e) => {
-      workerPromise = null;
-      throw e;
-    });
-  }
-  return workerPromise;
-}
-
-/** Dừng hẳn worker (dùng khi hủy: lần OCR sau tạo worker mới). */
-async function killWorker(): Promise<void> {
-  const p = workerPromise;
-  workerPromise = null;
-  if (!p) return;
-  try {
-    (await p).terminate();
-  } catch {
-    /* bỏ qua */
-  }
-}
-
-const STATUS_VI: Record<string, string> = {
-  'loading tesseract core': 'Đang nạp bộ đọc chữ',
-  'initializing tesseract': 'Đang khởi động bộ đọc chữ',
-  'loading language traineddata': 'Đang nạp dữ liệu tiếng Việt',
-  'loading language traineddata (from cache)': 'Đang nạp dữ liệu tiếng Việt',
-  'initializing api': 'Đang khởi động bộ đọc chữ',
-  'recognizing text': 'Đang đọc chữ',
-};
-
-/** Thang xám + phóng ~2x khi ảnh nhỏ (đo trên dữ liệu thử: giảm lỗi ký tự với ảnh ~900px). */
-function preprocess(source: CanvasImageSource, width: number, height: number, scale: number): HTMLCanvasElement {
-  const maxSide = 4200;
-  const s = Math.min(scale, maxSide / Math.max(width, height));
-  const canvas = document.createElement('canvas');
-  canvas.width = Math.max(1, Math.round(width * s));
-  canvas.height = Math.max(1, Math.round(height * s));
-  const ctx = canvas.getContext('2d', { willReadFrequently: true })!;
-  ctx.fillStyle = '#fff';
-  ctx.fillRect(0, 0, canvas.width, canvas.height);
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = 'high';
-  ctx.drawImage(source, 0, 0, canvas.width, canvas.height);
-  const img = ctx.getImageData(0, 0, canvas.width, canvas.height);
-  const d = img.data;
-  for (let i = 0; i < d.length; i += 4) {
-    const y = Math.round(0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2]);
-    d[i] = d[i + 1] = d[i + 2] = y;
-  }
-  ctx.putImageData(img, 0, 0);
-  return canvas;
-}
-
-function throwIfAborted(signal?: AbortSignal) {
-  if (signal?.aborted) throw new OcrCancelledError();
-}
-
-async function recognizeCanvas(canvas: HTMLCanvasElement, signal?: AbortSignal): Promise<{ text: string; confidence: number }> {
-  throwIfAborted(signal);
-  const worker = await getWorker();
-  throwIfAborted(signal);
-  // Hủy: dừng hẳn worker và trả lỗi ngay (không chờ worker trả lời)
-  let onAbort = () => {};
-  const aborted = new Promise<never>((_, reject) => {
-    onAbort = () => {
-      void killWorker();
-      reject(new OcrCancelledError());
-    };
-  });
-  aborted.catch(() => {});
-  signal?.addEventListener('abort', onAbort, { once: true });
-  try {
-    const { data } = await Promise.race([worker.recognize(canvas), aborted]);
-    throwIfAborted(signal);
-    return { text: (data.text || '').replace(/[ \t]+\n/g, '\n').trim(), confidence: Math.round(data.confidence || 0) };
-  } catch (e) {
-    if (signal?.aborted) throw new OcrCancelledError();
-    throw e;
-  } finally {
-    signal?.removeEventListener('abort', onAbort);
-  }
-}
-
-function makeInfo(pages: OcrPage[], totalPages: number, extra: Partial<OcrInfo> = {}): OcrInfo {
-  return { engine: 'tesseract.js', lang: OCR_LANG, pages, totalPages, at: Date.now(), ...extra };
-}
-
-/** Lỗi hủy giữa chừng nhưng đã có trang đọc xong: mang theo kết quả một phần. */
-export class OcrPartialError extends OcrCancelledError {
-  constructor(public info: OcrInfo) {
-    super();
-  }
-}
+// ---------------- Dựng ảnh trang ----------------
 
 async function loadImage(file: File): Promise<{ source: CanvasImageSource; width: number; height: number; close: () => void }> {
   if (typeof createImageBitmap === 'function') {
@@ -217,25 +107,8 @@ async function loadImage(file: File): Promise<{ source: CanvasImageSource; width
   return { source: img, width: img.naturalWidth, height: img.naturalHeight, close: () => URL.revokeObjectURL(url) };
 }
 
-/** Đọc chữ một ảnh (png/jpg/webp). */
-export async function ocrImageFile(file: File, opts: OcrOptions = {}): Promise<OcrInfo> {
-  const report = (pageProgress: number, status: string) =>
-    opts.onProgress?.({ fileName: file.name, page: 1, totalPages: 1, pageProgress, status });
-  currentLogger = (m) => report(m.status === 'recognizing text' ? m.progress : 0, STATUS_VI[m.status] ?? m.status);
-  try {
-    report(0, 'Đang chuẩn bị ảnh');
-    const img = await loadImage(file);
-    const canvas = preprocess(img.source, img.width, img.height, img.width < 1400 ? 2 : 1);
-    img.close();
-    const r = await recognizeCanvas(canvas, opts.signal);
-    return makeInfo([{ page: 1, text: r.text, rawText: r.text, confidence: r.confidence }], 1);
-  } finally {
-    currentLogger = null;
-  }
-}
-
-/** Vẽ một trang PDF ra canvas (rộng ~2000px, đủ nét cho OCR). */
-async function renderPdfPage(pdf: LoadedPdf, pageNo: number, targetWidth = 2000): Promise<HTMLCanvasElement> {
+/** Vẽ một trang PDF ra canvas (rộng ~targetWidth px). */
+async function renderPdfPage(pdf: LoadedPdf, pageNo: number, targetWidth = AI_PAGE_IMAGE_WIDTH): Promise<HTMLCanvasElement> {
   const page = await pdf.getPage(pageNo);
   const base = page.getViewport({ scale: 1 });
   const scale = Math.min(3, Math.max(1, targetWidth / base.width));
@@ -251,35 +124,96 @@ async function renderPdfPage(pdf: LoadedPdf, pageNo: number, targetWidth = 2000)
   return canvas;
 }
 
-/** Đọc chữ từng trang của PDF scan (tối đa OCR_MAX_PAGES trang). */
-export async function ocrPdf(pdf: LoadedPdf, fileName: string, opts: OcrOptions = {}): Promise<OcrInfo> {
-  const maxPages = opts.maxPages ?? OCR_MAX_PAGES;
-  const total = Math.min(pdf.numPages, maxPages);
-  const pages: OcrPage[] = [];
-  let pageNo = 1;
-  const report = (pageProgress: number, status: string) =>
-    opts.onProgress?.({ fileName, page: pageNo, totalPages: total, pageProgress, status });
-  currentLogger = (m) => report(m.status === 'recognizing text' ? m.progress : 0, STATUS_VI[m.status] ?? m.status);
+function canvasToJpeg(canvas: HTMLCanvasElement, quality = 0.85): PageImage {
+  const url = canvas.toDataURL('image/jpeg', quality);
+  return { base64: url.slice(url.indexOf(',') + 1), mimeType: 'image/jpeg' };
+}
+
+/** Ảnh trang PDF (JPEG ~1800px) để gửi AI đọc. */
+export async function renderPdfPageImage(pdf: LoadedPdf, pageNo: number, targetWidth = AI_PAGE_IMAGE_WIDTH): Promise<PageImage> {
+  const canvas = await renderPdfPage(pdf, pageNo, targetWidth);
   try {
-    for (pageNo = 1; pageNo <= total; pageNo++) {
-      throwIfAborted(opts.signal);
-      report(0, 'Đang dựng ảnh trang');
-      const rendered = await renderPdfPage(pdf, pageNo);
-      const canvas = preprocess(rendered, rendered.width, rendered.height, 1);
-      rendered.width = rendered.height = 0;
-      const r = await recognizeCanvas(canvas, opts.signal);
-      canvas.width = canvas.height = 0;
-      pages.push({ page: pageNo, text: r.text, rawText: r.text, confidence: r.confidence });
-    }
+    return canvasToJpeg(canvas);
+  } finally {
+    canvas.width = canvas.height = 0;
+  }
+}
+
+/** Ảnh chụp → JPEG (cạnh dài tối đa ~2000px) để gửi AI đọc. */
+async function imageFileToJpeg(file: File, maxSide = 2000): Promise<PageImage> {
+  const img = await loadImage(file);
+  try {
+    const s = Math.min(1, maxSide / Math.max(img.width, img.height));
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * s));
+    canvas.height = Math.max(1, Math.round(img.height * s));
+    const ctx = canvas.getContext('2d')!;
+    ctx.fillStyle = '#fff';
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.drawImage(img.source, 0, 0, canvas.width, canvas.height);
+    const out = canvasToJpeg(canvas);
+    canvas.width = canvas.height = 0;
+    return out;
+  } finally {
+    img.close();
+  }
+}
+
+// ---------------- AI đọc trang (Gemini) ----------------
+
+type ScanSource = { kind: 'pdf'; pdf: LoadedPdf } | { kind: 'image'; file: File };
+
+/**
+ * AI đọc từng trang (Gemini, tối đa 3 trang cùng lúc, thử lại lỗi tạm thời); trang lỗi để trống kèm lí do.
+ * Mọi trang có reviewed=false: giáo viên phải soát trước khi tài liệu được dùng tạo đề.
+ */
+export async function readScanWithAi(source: ScanSource, fileName: string, opts: AiReadOptions): Promise<OcrInfo> {
+  const totalInFile = source.kind === 'pdf' ? source.pdf.numPages : 1;
+  const total = Math.min(totalInFile, opts.maxPages ?? OCR_MAX_PAGES);
+  const info = (pages: OcrPage[], aiModel: string | undefined, extra: Partial<OcrInfo> = {}): OcrInfo =>
+    ({ engine: 'gemini', lang: 'vie', pages, totalPages: totalInFile, at: Date.now(), ...(aiModel ? { aiModel } : {}), ...extra });
+  try {
+    const r = await readPagesWithAi({
+      fileName,
+      totalPages: total,
+      signal: opts.signal,
+      onProgress: opts.onProgress,
+      renderPage: (n) => (source.kind === 'pdf' ? renderPdfPageImage(source.pdf, n) : imageFileToJpeg(source.file)),
+      aiRead: (image, n, signal) => readPageImageWithAi(image, { pageNo: n, totalPages: total, fileName }, opts.apiKey, signal),
+    });
+    return info(r.pages, r.aiModel, totalInFile > total ? { truncated: true } : {});
   } catch (e) {
-    if (e instanceof OcrCancelledError && pages.length) {
-      throw new OcrPartialError(makeInfo(pages, pdf.numPages, { cancelled: true, truncated: pdf.numPages > pages.length }));
+    if (e instanceof PageReadCancelled) {
+      if (e.pages.length) throw new OcrPartialError(info(e.pages, e.aiModel, { cancelled: true, truncated: totalInFile > e.pages.length }));
+      throw new OcrCancelledError();
     }
     throw e;
-  } finally {
-    currentLogger = null;
   }
-  return makeInfo(pages, pdf.numPages, pdf.numPages > total ? { truncated: true } : {});
+}
+
+/**
+ * "Đọc lại trang này bằng AI" (khung Xem & soát chữ): trả trang mới CHƯA soát. AI lỗi → trang lỗi (chữ trống, có lí do).
+ * Hủy (đóng khung) → ném lỗi hủy.
+ */
+export async function rereadPageWithAi(file: File, pageNo: number, apiKey: string, signal?: AbortSignal): Promise<OcrPage> {
+  const isImage = file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
+  try {
+    if (isImage) {
+      const r = await readPageImageWithAi(await imageFileToJpeg(file), { pageNo: 1, totalPages: 1, fileName: file.name }, apiKey, signal);
+      return aiReadPage(pageNo, r.text);
+    }
+    const pdf = await loadPdf(await file.arrayBuffer());
+    try {
+      const image = await renderPdfPageImage(pdf, pageNo);
+      const r = await readPageImageWithAi(image, { pageNo, totalPages: pdf.numPages, fileName: file.name }, apiKey, signal);
+      return aiReadPage(pageNo, r.text);
+    } finally {
+      void pdf.destroy();
+    }
+  } catch (e) {
+    if (signal?.aborted) throw e;
+    return aiErrorPage(pageNo, describeAiPageError(e));
+  }
 }
 
 /** Ảnh xem trước một trang của tệp gốc (chỉ khi tệp còn trong bộ nhớ phiên làm việc). */

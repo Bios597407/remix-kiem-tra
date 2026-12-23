@@ -5,15 +5,11 @@ import path from 'path';
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 
 /**
- * Tài nguyên đọc chữ từ ảnh (OCR) và giải mã PDF scan — TỰ PHỤC VỤ cùng ứng dụng, không gọi CDN lúc chạy.
- * Đường dẫn phục vụ (dưới BASE_URL) → tệp gốc trong node_modules. Chỉ được tải khi giáo viên tải ảnh/PDF scan.
- * Danh sách này phải khớp với src/utils/ocr.ts (OCR_ASSET_PATHS).
+ * Tài nguyên giải mã PDF scan của pdf.js (JBIG2, JPEG 2000, màu) — TỰ PHỤC VỤ cùng ứng dụng, không gọi CDN lúc chạy.
+ * Dùng để dựng ảnh trang PDF scan gửi Gemini đọc (AI đọc trang). Đường dẫn phục vụ (dưới BASE_URL) → tệp gốc trong
+ * node_modules; chỉ được tải khi giáo viên tải PDF scan. Danh sách này phải khớp với src/utils/ocr.ts (PDF_WASM_PATH).
  */
 const OCR_ASSETS: Record<string, string> = {
-  'ocr/tesseract/worker.min.js': 'tesseract.js/dist/worker.min.js',
-  'ocr/tesseract/tesseract-core-simd-lstm.wasm.js': 'tesseract.js-core/tesseract-core-simd-lstm.wasm.js',
-  'ocr/tesseract/tesseract-core-lstm.wasm.js': 'tesseract.js-core/tesseract-core-lstm.wasm.js',
-  'ocr/lang/vie.traineddata.gz': '@tesseract.js-data/vie/4.0.0_best_int/vie.traineddata.gz',
   'ocr/pdfjs-wasm/jbig2.wasm': 'pdfjs-dist/wasm/jbig2.wasm',
   'ocr/pdfjs-wasm/jbig2_nowasm_fallback.js': 'pdfjs-dist/wasm/jbig2_nowasm_fallback.js',
   'ocr/pdfjs-wasm/openjpeg.wasm': 'pdfjs-dist/wasm/openjpeg.wasm',
@@ -21,7 +17,7 @@ const OCR_ASSETS: Record<string, string> = {
   'ocr/pdfjs-wasm/qcms_bg.wasm': 'pdfjs-dist/wasm/qcms_bg.wasm',
 };
 
-const MIME: Record<string, string> = { '.js': 'text/javascript', '.wasm': 'application/wasm', '.gz': 'application/octet-stream' };
+const MIME: Record<string, string> = { '.js': 'text/javascript', '.wasm': 'application/wasm' };
 
 function selfHostOcrAssets(): Plugin {
   const nodeModules = path.resolve(import.meta.dirname, 'node_modules');
