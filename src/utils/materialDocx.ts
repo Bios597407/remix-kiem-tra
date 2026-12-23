@@ -14,6 +14,7 @@ import { MaterialChart, MaterialTable, QuestionItem, QuestionMaterial } from '..
 import { stripXmlInvalid } from './examTemplate';
 import { partRomanMap } from './answerIntegrity';
 import { dataUrlToBytes, docxImageSize, formatTick, imageTypeOf, renderChartPng } from './materialRender';
+import { FigureRegistry, seeFigureText } from './figureShare';
 
 /**
  * Dựng học liệu của câu (bảng, đồ thị, hình SGK) thành khối Word — dùng lại được cho mọi bộ dựng đề.
@@ -91,9 +92,18 @@ function captionPrefix(m: QuestionMaterial): string {
 export function materialDocxBlocks(
   material: QuestionMaterial | undefined,
   widthDxa: number,
-  opts: { teacher?: boolean } = {}
+  opts: { teacher?: boolean; figures?: FigureRegistry; where?: string } = {}
 ): Array<Paragraph | Table> {
   if (!material) return [];
+  // Cùng một hình đã in ở câu trước trong tệp này → chỉ in dòng tham chiếu
+  const printedAt = opts.figures && opts.where ? opts.figures.claim(material, opts.where) : undefined;
+  if (printedAt) {
+    return [new Paragraph({
+      spacing: { before: 40, after: 40 },
+      keepNext: true,
+      children: [run(seeFigureText(material, printedAt), { italics: true, size: 21 })],
+    })];
+  }
   const blocks: Array<Paragraph | Table> = [];
   const caption = new Paragraph({
     alignment: AlignmentType.CENTER,
@@ -159,6 +169,7 @@ export function sourceListDocxBlocks(questions: QuestionItem[], widthDxa: number
  * (không in căn cứ/nguồn — PHẦN 1 là đề phát cho học sinh), bảng nguồn SGK chỉ ở PHẦN 2 (bản đầy đủ).
  */
 export const templateMaterialOptions = {
-  renderMaterial: (q: QuestionItem, ctx: { contentWidth: number }) => materialDocxBlocks(q.material, ctx.contentWidth),
+  renderMaterial: (q: QuestionItem, ctx: { contentWidth: number; figures?: FigureRegistry; where?: string }) =>
+    materialDocxBlocks(q.material, ctx.contentWidth, { figures: ctx.figures, where: ctx.where }),
   part2Appendix: (questions: QuestionItem[], ctx: { contentWidth: number }) => sourceListDocxBlocks(questions, ctx.contentWidth),
 };

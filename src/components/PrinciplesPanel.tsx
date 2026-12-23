@@ -1,11 +1,13 @@
 import React from 'react';
-import { CheckCircle2, XCircle, RotateCw, Pencil, ShieldCheck, AlertTriangle, ScanText } from 'lucide-react';
-import { PrincipleReport, issueLabel } from '../utils/examPrinciples';
+import { CheckCircle2, XCircle, RotateCw, Pencil, ShieldCheck, AlertTriangle, ScanText, ImagePlus } from 'lucide-react';
+import { PrincipleReport, issueLabel, groupMissingFigureIssues, PrincipleIssue } from '../utils/examPrinciples';
 import { PrincipleReviewState } from '../types/exam';
 import { AnswerVerifyReport } from '../utils/answerVerification';
 import AnswerVerifySection from './AnswerVerifySection';
 
 interface PrinciplesPanelProps {
+  /** Gắn một ảnh cho mọi câu cùng hình (khóa hình) còn thiếu ảnh. */
+  onAttachFigure?: (figureKey: string, file: File) => void | Promise<void>;
   report: PrincipleReport;
   review?: PrincipleReviewState;
   onOpenQuestion?: (questionId: string) => void;
@@ -54,7 +56,7 @@ function ScanQuotesBox({ items, onOpenQuestion }: { items: NonNullable<Principle
 
 /** Bảng "Kiểm định 6 nguyên tắc" — luật cứng: còn mục Không đạt thì mọi đường xuất bị khóa. */
 export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({
-  report, review, onOpenQuestion, onConfirmLevel, onRerunReview, onReviewChanged,
+  report, review, onOpenQuestion, onConfirmLevel, onRerunReview, onReviewChanged, onAttachFigure,
   answerReport, answerVerifyState, onRerunAnswerVerify, onRerunChangedAnswers, onConfirmAnswer,
 }) => {
   const running = review?.status === 'running';
@@ -118,7 +120,9 @@ export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({
             </p>
             {r.issues.length > 0 && (
               <ul className="mt-1.5 space-y-1 pl-5">
-                {r.issues.slice(0, 12).map((issue, i) => (
+                {(() => {
+                  const rows = groupMissingFigureIssues(r.issues);
+                  const renderIssue = (issue: PrincipleIssue, i: number | string) => (
                   <li key={i} className={`flex flex-wrap items-center gap-1.5 ${issue.warning ? 'text-amber-800' : 'text-rose-900'}`}>
                     {issue.warning && <AlertTriangle className="h-3 w-3" />}
                     <span>{issueLabel(issue)}{issue.warning ? ' (cảnh báo)' : ''}</span>
@@ -141,8 +145,33 @@ export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({
                       </button>
                     )}
                   </li>
-                ))}
-                {r.issues.length > 12 && <li className="text-slate-500">… và {r.issues.length - 12} mục khác</li>}
+                  );
+                  return (
+                    <>
+                      {rows.slice(0, 12).map((row, i) => (row.kind === 'issue' ? renderIssue(row.issue, i) : (
+                        <li key={`fig-${row.key}`} data-testid="figure-group" data-figure-key={row.key} className="flex flex-wrap items-center gap-1.5 text-rose-900">
+                          <span>
+                            <strong>{row.label}</strong> — {row.issues.length} câu chưa gắn ảnh thật
+                            {' '}({row.issues.map((x) => `Câu ${x.number} Phần ${x.roman ?? PART_ROMAN[x.part ?? 'part1'] ?? 'I'}`).join('; ')})
+                          </span>
+                          {onAttachFigure && (
+                            <label className="inline-flex cursor-pointer items-center gap-0.5 rounded border border-indigo-400 bg-white px-1.5 py-0.5 text-[10px] font-bold text-indigo-800 hover:bg-indigo-50">
+                              <ImagePlus className="h-2.5 w-2.5" /> Gắn một lần cho {row.issues.length} câu
+                              <input
+                                type="file"
+                                accept="image/png,image/jpeg"
+                                className="sr-only"
+                                data-testid="figure-attach-input"
+                                onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ''; if (f) void onAttachFigure(row.key, f); }}
+                              />
+                            </label>
+                          )}
+                        </li>
+                      )))}
+                      {rows.length > 12 && <li className="text-slate-500">… và {rows.length - 12} mục khác</li>}
+                    </>
+                  );
+                })()}
               </ul>
             )}
           </div>

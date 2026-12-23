@@ -1,3 +1,4 @@
+import { saveBlobAs } from './downloadFile';
 import {
   AlignmentType, BorderStyle, Document, Packer, PageOrientation, Paragraph, ShadingType, Table, TableCell, TableRow,
   TextRun, VerticalAlignTable as VerticalAlign, WidthType,
@@ -335,11 +336,5 @@ export async function exportMatrixSpecDocx(
 ) {
   const doc = buildMatrixSpecDocument(config, topics, positions, luat);
   const blob = await Packer.toBlob(doc);
-  const url = URL.createObjectURL(blob);
-  const link = Object.assign(document.createElement('a'), { href: url, download: `Ma_tran_va_dac_ta_Lop_${config.grade}.docx` });
-  try {
-    link.click();
-  } finally {
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
-  }
+  saveBlobAs(blob, `Ma_tran_va_dac_ta_Lop_${config.grade}.docx`);
 }

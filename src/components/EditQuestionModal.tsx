@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { X, Check, AlertTriangle, Plus, Trash2 } from 'lucide-react';
+import { figureGroupKey, figureLabel, questionsMissingFigure } from '../utils/figureShare';
 import { QuestionItem, SubStatement, RubricStep } from '../types/exam';
 import MathToolbar from './MathToolbar';
 import PrincipleFieldsEditor from './PrincipleFieldsEditor';
@@ -43,7 +44,9 @@ interface EditQuestionModalProps {
   /** Kiểm hợp lệ bằng cùng luật khóa xuất; trả về danh sách lỗi (rỗng = hợp lệ). */
   validate: (draft: QuestionItem) => string[];
   onClose: () => void;
-  onSave: (updated: QuestionItem) => void;
+  onSave: (updated: QuestionItem, opts?: { shareFigure?: boolean }) => void;
+  /** Các câu của đề: để gắn cùng ảnh cho mọi câu tham chiếu cùng hình (vd Hình 11.2) còn thiếu ảnh. */
+  sameFigureCandidates?: QuestionItem[];
 }
 
 const OPTION_PREFIX = /^\s*(?:[A-D][.:)]\s*)+/u;
@@ -124,6 +127,7 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
   validate,
   onClose,
   onSave,
+  sameFigureCandidates,
 }) => {
   const kind = questionKind(question);
   const keepPrefix = kind === 'mcq' && (question.options ?? []).some((o) => OPTION_PREFIX.test(o ?? ''));
@@ -223,9 +227,14 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
   const rubricTotal = (draft.rubric ?? []).reduce((sum, step) => sum + cents(step.point), 0) / 100;
   const rubricMismatch = kind === 'essay' && (draft.rubric?.length ?? 0) > 0 && cents(rubricTotal) !== cents(question.score);
 
+  // Ảnh vừa gắn cho câu có hình SGK → đề nghị gắn cùng ảnh cho các câu khác cùng hình chưa có ảnh
+  const sameFigure = draft.material?.image?.dataUrl && draft.material.image.dataUrl !== question.material?.image?.dataUrl
+    ? questionsMissingFigure(sameFigureCandidates ?? [], figureGroupKey(draft.material), question.id) : [];
+  const [shareFigure, setShareFigure] = useState(true);
+
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSave(normalized);
+    onSave(normalized, { shareFigure: shareFigure && sameFigure.length > 0 });
   };
 
   const selectedLetter = String(draft.correctAnswer ?? '').trim().toUpperCase();
@@ -581,6 +590,16 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
             <p className="rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-800">
               Câu này đã đủ đáp án hợp lệ và đạt 6 nguyên tắc ở mức câu.
             </p>
+          )}
+
+          {sameFigure.length > 0 && (
+            <label data-testid="share-figure" className="flex items-start gap-2 rounded-lg border border-indigo-300 bg-indigo-50 px-3 py-2 text-xs font-semibold text-indigo-900">
+              <input type="checkbox" className="mt-0.5" checked={shareFigure} onChange={(e) => setShareFigure(e.target.checked)} />
+              <span>
+                Gắn cho mọi câu cùng {figureLabel(draft.material)} ({sameFigure.length} câu khác chưa có ảnh) — dùng chung ảnh này;
+                khi xuất Word hình chỉ in một lần ở câu đầu tiên, các câu sau ghi "Xem {figureLabel(draft.material)} ở Câu …".
+              </span>
+            </label>
           )}
 
           <div className="border-t pt-4 flex items-center justify-end gap-3">

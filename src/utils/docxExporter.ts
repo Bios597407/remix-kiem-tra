@@ -17,9 +17,11 @@ import { QuestionItem, ExamConfig, SubStatement } from '../types/exam';
 import { answerOrMissing, assertAnswerIntegrity, trueFalseMark } from './answerIntegrity';
 import { latexTextToUnicode } from './latexToUnicode';
 import { materialDocxBlocks, sourceListDocxBlocks, templateMaterialOptions } from './materialDocx';
+import { createFigureRegistry } from './figureShare';
 import { assertExamRelease, ReleaseContext } from './releaseGate';
 import { buildExamTemplateDocx } from './examTemplateDocx';
 import { stripXmlInvalid } from './examTemplate';
+import { safeFileName, saveBlobAs } from './downloadFile';
 
 /**
  * Clean LaTeX / Markdown math into clean readable Unicode text for Word
@@ -1447,6 +1449,8 @@ export function buildStandardFormDocx(
   const mode = options.mode || 'full';
   const examCode = options.examCode || '101';
   const pageSize = config.pageSize || 'A4';
+  // Cùng một hình chỉ in đầy đủ ở câu đầu tiên dùng hình trong đề
+  const figures = createFigureRegistry();
 
   const department = (config.departmentName || 'PHÒNG GIÁO DỤC & ĐÀO TẠO TPHCM').trim();
   const school = (config.schoolName || 'TRƯỜNG THPT VÕ TRƯỜNG TOẢN').trim();
@@ -1755,7 +1759,7 @@ export function buildStandardFormDocx(
         })
       );
 
-      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full', figures, where: `Câu ${qNum}, Phần ${p1Roman}` }));
 
       // Render 4 options: 2 options per line in borderless 2-column table if short, or 1 per line
       if (q.options && q.options.length >= 4) {
@@ -1914,7 +1918,7 @@ export function buildStandardFormDocx(
         })
       );
 
-      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full', figures, where: `Câu ${qNum}, Phần ${p2Roman}` }));
       if (q.subItems && q.subItems.length > 0) {
         q.subItems.forEach((sub) => {
           children.push(
@@ -1989,7 +1993,7 @@ export function buildStandardFormDocx(
           ],
         })
       );
-      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full', figures, where: `Câu ${qNum}, Phần ${p3Roman}` }));
     }
   }
 
@@ -2037,7 +2041,7 @@ export function buildStandardFormDocx(
           ],
         })
       );
-      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full', figures, where: `Câu ${qNum}, Phần ${p4Roman}` }));
     }
   }
 
@@ -2674,16 +2678,8 @@ export async function downloadStandardFormDocx(
   const gradeSlug = config.grade || '9';
   const examTitleSlug = (config.examTitle || 'De_Kiem_Tra').trim().replace(/\s+/g, '_');
   const examCode = options.examCode || '101';
-  const filename = `${subjectSlug}_Khoid${gradeSlug}_${examTitleSlug}_MaDe${examCode}.docx`;
-
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  const filename = safeFileName(`${subjectSlug}_Khoi${gradeSlug}_${examTitleSlug}_MaDe${examCode}.docx`);
+  saveBlobAs(blob, filename);
 }
 
 export const downloadStandardExamDocx = downloadStandardFormDocx;
