@@ -1,26 +1,12 @@
 import React from 'react';
 import { ChuDeItem, CauItem, LuatConfig, NangLucItem } from '../types/exam';
-import { getUnifiedMatrixSpecData } from '../utils/cv7991Engine';
+import { getUnifiedMatrixSpecData, PRESETS } from '../utils/cv7991Engine';
 import {
   buildMatrixTemplateModel, formatMatrixPercent, formatMatrixScore, MATRIX_LEVEL_LABELS, MATRIX_LEVELS, MATRIX_TYPES,
 } from '../utils/matrixTemplate';
 
-const DEFAULT_LUAT: LuatConfig = {
-  nlcCount: 12,
-  nlcPrice: 0.25,
-  dsCount: 4,
-  dsSubItems: 4,
-  dsPricePerSub: 0.25,
-  tlnCount: 0,
-  tlnPrice: 0.5,
-  tlCount: 3,
-  tlUnit: 'cau',
-  tlPrice: 1.0,
-  bietTarget: 4.0,
-  hieuTarget: 3.0,
-  vanDungTarget: 3.0,
-  tolerance: 0,
-};
+// Bảng dự phòng khi thiếu cấu hình: mặc định theo mẫu 4-3-3 của giáo viên (16 NLC / 3 Đ/S / 0 TLN / 3 TL)
+const DEFAULT_LUAT: LuatConfig = { ...PRESETS['4-3-3'].luat };
 
 export interface OfficialMatrixTableProps {
   chuDeList?: ChuDeItem[];

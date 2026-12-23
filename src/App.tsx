@@ -38,7 +38,7 @@ import {
   WorkspaceTab,
 } from './utils/workspaceStorage';
 
-import { fillMissingTrueFalseExplanations, generateExamQuestions, translateErrorToVietnamese } from './services/aiGenerator';
+import { fillMissingTrueFalseExplanations, generateExamQuestions, mergeTfExplanationPatches, translateErrorToVietnamese } from './services/aiGenerator';
 import { reviewQuestionLevels } from './services/levelReviewer';
 import { expectedTrueFalseItems } from './utils/answerIntegrity';
 import { examReleaseError, ReleaseContext } from './utils/releaseGate';
@@ -858,12 +858,30 @@ export default function App() {
 
   /** AI viết bù giải thích các ý Đúng/Sai còn thiếu (chỉ điền explanation; lệch đáp án thì bỏ). */
   const handleFillTfExplanations = async () => {
+    const grade = activeGrade;
     try {
       const result = await fillMissingTrueFalseExplanations(currentTabState.generatedQuestions, config.subject, apiKey);
-      result.updated.forEach((q) => handleUpdateQuestion(q));
-      const note = result.rejected ? `; bỏ ${result.rejected} ý AI viết lệch đáp án hoặc chưa đạt (hãy tự viết ở nút Sửa)` : '';
-      if (result.filled) toast.success(`AI đã viết bù giải thích cho ${result.filled} ý${note}.`);
-      else toast.error(`AI chưa viết được giải thích hợp lệ${note || ''}.`);
+      // Số ý gộp được tính trên đề mới nhất (latestTabs) để báo; việc gộp thật làm trong hàm cập nhật state
+      const applied = result.patches.length
+        ? mergeTfExplanationPatches(latestTabs.current[grade]?.generatedQuestions ?? [], result.patches).applied
+        : 0;
+      if (applied) {
+        // Gộp vào đề MỚI NHẤT trong state (theo id câu + id ý), không ghi đè cả câu bằng bản chụp lúc bấm
+        setTabStates((prev) => {
+          const tab = prev[grade];
+          if (!tab) return prev;
+          const merged = mergeTfExplanationPatches(tab.generatedQuestions, result.patches);
+          if (!merged.applied) return prev;
+          return {
+            ...prev,
+            [grade]: { ...tab, generatedQuestions: merged.questions, shuffledCodes: reshuffleCodes(tab, merged.questions, grade) },
+          };
+        });
+      }
+      const skipped = result.rejected + (result.filled - applied);
+      const note = skipped ? `; bỏ ${skipped} ý (AI viết lệch đáp án/chưa đạt, hoặc ý đã đổi trong lúc chờ) — hãy tự viết ở nút Sửa` : '';
+      if (applied) toast.success(`AI đã viết bù giải thích cho ${applied} ý${note}.`);
+      else toast.error(`AI chưa viết được giải thích hợp lệ${note}.`);
     } catch (err) {
       toast.error(translateErrorToVietnamese(err instanceof Error ? err.message : String(err)));
     }

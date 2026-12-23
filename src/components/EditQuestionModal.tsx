@@ -4,7 +4,7 @@ import { QuestionItem, SubStatement, RubricStep } from '../types/exam';
 import MathToolbar from './MathToolbar';
 import PrincipleFieldsEditor from './PrincipleFieldsEditor';
 import {
-  checkCalcLine, isUnitlessConfirmed, rubricLineFingerprint, splitRubricLine, tfExplanationIssue,
+  checkCalcLine, isUnitlessConfirmed, rubricLineFingerprint, rubricLineIssues, splitRubricLine, tfExplanationIssue,
 } from '../utils/answerKeyRules';
 import { rubricGroups } from '../utils/essayAssessment';
 
@@ -154,6 +154,11 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
     </span>
   ) : null);
   const errors = useMemo(() => validate(normalized), [normalized, validate]);
+  const draftLineIssues = useMemo(
+    () => (kind === 'essay' ? rubricLineIssues({ ...question, rubric: draft.rubric }) : []),
+    [kind, question, draft.rubric]
+  );
+
 
   const set = (patch: Partial<QuestionItem>) => setDraft((prev) => ({ ...prev, ...patch }));
 
@@ -452,6 +457,8 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
               </div>
               {(draft.rubric ?? []).map((step, idx) => {
                 const calc = checkCalcLine(step.detail);
+                // Lý do khóa của chính dòng này (cùng luật với cổng xuất): điểm, công thức, thay số, kết quả, đơn vị
+                const lineMessages = draftLineIssues.filter((i) => i.index === idx).map((i) => i.message.replace(/^dòng \d+ /u, ''));
                 const needsUnit = calc.isCalc && calc.result && !calc.unit;
                 const splittable = cents(step.point) > 25 && cents(step.point) % 25 === 0;
                 return (
@@ -495,10 +502,10 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
                     <span className="w-[26px]" aria-hidden="true" />
                   )}
                 </div>
-                {(splittable || needsUnit || (cents(step.point) !== 25 && cents(step.point) > 0)) && (
+                {(splittable || needsUnit || lineMessages.length > 0) && (
                   <div className="ml-[5.5rem] flex flex-wrap items-center gap-2 text-[11px]">
-                    {cents(step.point) !== 25 && (
-                      <span className="font-semibold text-rose-700">Mẫu: mỗi dòng 0,25 điểm.</span>
+                    {lineMessages.length > 0 && (
+                      <span role="alert" className="font-semibold text-rose-700">Dòng {idx + 1} bị khóa: {lineMessages.join('; ')}.</span>
                     )}
                     {splittable && (
                       <button

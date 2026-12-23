@@ -669,9 +669,41 @@ export function ensureExactQuestionCount(
   return result;
 }
 
+/** Một giải thích AI viết bù cho đúng một ý (theo id câu + id ý); kèm nhận định/đáp án lúc gửi để đối chiếu. */
+export interface TfExplanationPatch {
+  questionId: string;
+  subId: string;
+  statement: string;
+  isCorrect: boolean;
+  explanation: string;
+}
+
+/**
+ * Gộp giải thích AI vào bản câu MỚI NHẤT (không ghi đè cả câu bằng bản chụp cũ): chỉ điền vào ý còn đúng id,
+ * nhận định và đáp án như lúc gửi, và ý đó vẫn đang thiếu/chưa đạt giải thích (giáo viên sửa trong lúc chờ thì giữ bản giáo viên).
+ */
+export function mergeTfExplanationPatches(questions: QuestionItem[], patches: TfExplanationPatch[]): { questions: QuestionItem[]; applied: number } {
+  let applied = 0;
+  const next = questions.map((q) => {
+    const mine = patches.filter((p) => p.questionId === q.id);
+    if (!mine.length || !q.subItems?.length) return q;
+    const stem = [q.passage, q.question].filter(Boolean).join('\n');
+    let changed = false;
+    const subItems = q.subItems.map((sub, i) => {
+      const patch = mine.find((p) => p.subId === (sub.id || sub.label || 'abcd'[i]));
+      if (!patch || sub.statement !== patch.statement || sub.isCorrect !== patch.isCorrect || !tfExplanationIssue(stem, sub)) return sub;
+      changed = true;
+      applied++;
+      return { ...sub, explanation: patch.explanation };
+    });
+    return changed ? { ...q, subItems } : q;
+  });
+  return { questions: next, applied };
+}
+
 export interface TfExplanationFillResult {
-  /** Câu đã điền thêm giải thích (chỉ trường explanation của ý thiếu thay đổi). */
-  updated: QuestionItem[];
+  /** Giải thích hợp lệ theo từng ý; gộp vào state mới nhất bằng mergeTfExplanationPatches. */
+  patches: TfExplanationPatch[];
   filled: number;
   /** Ý AI trả lệch đúng/sai hoặc giải thích vẫn chưa đạt → bỏ, giữ nguyên để giáo viên tự viết. */
   rejected: number;
@@ -702,7 +734,7 @@ export async function fillMissingTrueFalseExplanations(
         };
       });
   });
-  if (!targets.length) return { updated: [], filled: 0, rejected: 0 };
+  if (!targets.length) return { patches: [], filled: 0, rejected: 0 };
   const activeApiKey = resolveApiKey(apiKey);
   if (!activeApiKey) throw new Error('Chưa có Gemini API Key. Bấm "Cấu hình API Key" trên thanh Header.');
 
@@ -727,27 +759,24 @@ ${JSON.stringify(targets, null, 1)}`;
 
   let filled = 0;
   let rejected = 0;
-  const updated: QuestionItem[] = [];
+  const patches: TfExplanationPatch[] = [];
   for (const q of questions) {
     const mine = targets.filter((t) => t.questionId === q.id);
     if (!mine.length) continue;
     const stem = [q.passage, q.question].filter(Boolean).join('\n');
-    let changed = false;
-    const subItems = (q.subItems ?? []).map((sub, i) => {
+    (q.subItems ?? []).forEach((sub, i) => {
       const label = sub.label || 'abcd'[i];
-      if (!mine.some((t) => t.label === label)) return sub;
+      if (!mine.some((t) => t.label === label)) return;
       const reply = answers.find((a) => String(a?.questionId ?? '') === q.id && String(a?.label ?? '').trim().toLowerCase() === label);
       const explanation = safeString(reply?.explanation).trim();
       // Lệch đúng/sai so với đáp án đã chốt, hoặc vẫn chưa đạt luật giải thích → bỏ
       if (!reply || reply.isCorrect !== sub.isCorrect || tfExplanationIssue(stem, { statement: sub.statement, explanation })) {
         rejected++;
-        return sub;
+        return;
       }
       filled++;
-      changed = true;
-      return { ...sub, explanation };
+      patches.push({ questionId: q.id, subId: sub.id || label, statement: sub.statement, isCorrect: sub.isCorrect as boolean, explanation });
     });
-    if (changed) updated.push({ ...q, subItems });
   }
-  return { updated, filled, rejected };
+  return { patches, filled, rejected };
 }

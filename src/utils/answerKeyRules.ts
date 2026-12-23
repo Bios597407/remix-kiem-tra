@@ -146,18 +146,28 @@ export interface CalcLineCheck {
   unit: boolean;
 }
 
-/** Soát một dòng barem tính toán: công thức (chữ trước dấu "=" đầu), thay số, kết quả cuối kèm đơn vị. */
+/** Số kết quả: có thể có khoảng trắng hàng nghìn ("90 000", NBSP/U+202F đã thành khoảng trắng), thập phân, lũy thừa. */
+const RESULT_NUMBER = /^\s*[-−]?\s*\d+(?:[ \u00A0\u202F]\d{3})*(?:[.,]\d+)*(?:\s*\^\s*[-−]?\d+)?(?:\s*[.x×]\s*10\s*\^?\s*[-−]?\d+)?\s*/u;
+/** Vế có biểu thức công thức: chữ (ký hiệu đại lượng) kèm phép toán, vd "m.g.h", "A / t", "√(2gh)". */
+const FORMULA_EXPR = /\p{L}[^=]*?[.*/+\-−×·^√]\s*[\p{L}(√]|√/u;
+
+/**
+ * Soát một dòng barem tính toán:
+ * - công thức: có ký hiệu/chữ ở vế trái của MỘT dấu "=" bất kỳ trong dòng (vd "Ta có 2x + 3 = 7 nên x = 2");
+ * - thay số: chỉ bắt khi dòng có chuỗi "= biểu thức công thức = …" (vd "Wt = m.g.h = 60 J" thiếu thay số);
+ *   dòng chỉ một "=" mà vế phải là số (+ đơn vị) là dòng KẾT LUẬN, không đòi thay số ("W = 60 J", "Đổi 36 km/h = 10 m/s");
+ * - kết quả cuối là số (nhận khoảng trắng hàng nghìn) kèm đơn vị.
+ */
 export function checkCalcLine(detail: unknown): CalcLineCheck {
   const text = plainMath(cleanRubricDetail(detail).replace(/^\s*[a-zđ]\)\s*/iu, ''));
   if (!hasCalculation(text)) return { isCalc: false, formula: true, substitution: true, result: true, unit: true };
   const segments = text.split(/[=≈]/u);
-  const head = segments[0].trimEnd();
-  const symbol = /(\S+)$/u.exec(head)?.[1] ?? '';
-  const formula = LETTER.test(symbol);
+  const formula = segments.slice(0, -1).some((seg) => LETTER.test(/(\S+)\s*$/u.exec(seg)?.[1] ?? ''));
   const middle = segments.slice(1, -1);
-  const substitution = middle.some((seg) => DIGIT.test(seg));
+  const needsSubstitution = middle.some((seg) => FORMULA_EXPR.test(seg));
+  const substitution = !needsSubstitution || middle.some((seg) => DIGIT.test(seg));
   const last = segments[segments.length - 1] ?? '';
-  const num = /^\s*[-−]?\s*\d+(?:[.,]\d+)*(?:\s*\^\s*[-−]?\d+)?(?:\s*[.x×]\s*10\s*\^?\s*[-−]?\d+)?\s*/u.exec(last);
+  const num = RESULT_NUMBER.exec(last);
   const result = !!num;
   const unit = !!num && !!unitAt(last.slice(num[0].length));
   return { isCalc: true, formula, substitution, result, unit };
