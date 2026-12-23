@@ -17,6 +17,7 @@ import {
   EXTENSION_MAX_RATIO,
   CONTEXT_MIN_RATIO,
   MIN_VISUAL_QUESTIONS,
+  FIGURE_EVERY_N_QUESTIONS,
 } from '../utils/examPrinciples';
 
 export const SHORT_ANSWER_CONFIG_ERROR =
@@ -471,7 +472,7 @@ CHỈ ĐƯỢC dùng kiến thức, hình ảnh, hoạt động, thí nghiệm, 
 2. Môn ${profile.label}: ${profile.promptGuide}
    - Ghi "context" cho mỗi câu, một trong: ${allowed}, hoặc "ly_thuyet" nếu chỉ hỏi lí thuyết.
    - MỌI câu Vận dụng và ít nhất ${CONTEXT_MIN_RATIO * 100}% số câu toàn đề phải có bối cảnh thực tế thuộc danh sách trên (không phải "ly_thuyet").${required}
-3. Khai thác hình ảnh, sơ đồ, bảng dữ liệu hoặc đồ thị CÓ CĂN CỨ: ít nhất ${MIN_VISUAL_QUESTIONS} câu có "material"${profile.needsDataVisual ? ', trong đó ≥ 1 bảng số liệu ("bang") hoặc đồ thị ("do_thi") để phân tích làm minh chứng' : ''}. Mỗi "material" phải có "sourceNote" nêu căn cứ (Bảng/Hình/thí nghiệm nào trong SGK). Bảng và đồ thị: chép đúng số liệu từ tài liệu. Hình/sơ đồ: CHỈ ghi "figureRef" là tên hình có thật trong SGK (giáo viên sẽ gắn ảnh thật), TUYỆT ĐỐI không tự vẽ/tạo hình. Không viết "hình bên/bảng sau/đồ thị dưới đây" nếu câu không có "material" tương ứng.
+3. Khai thác hình ảnh, sơ đồ, bảng dữ liệu hoặc đồ thị CÓ CĂN CỨ: ít nhất ${MIN_VISUAL_QUESTIONS} câu có "material"${profile.needsDataVisual ? ', trong đó ≥ 1 bảng số liệu ("bang") hoặc đồ thị ("do_thi") để phân tích làm minh chứng' : ''}. Mỗi "material" phải có "sourceNote" nêu căn cứ (Bảng/Hình/thí nghiệm nào trong SGK). Bảng và đồ thị: chép đúng số liệu từ tài liệu. Hình/sơ đồ: CHỈ ghi "figureRef" là tên hình có thật trong SGK (giáo viên sẽ gắn ảnh thật), TUYỆT ĐỐI không tự vẽ/tạo hình. Không viết "hình bên/bảng sau/đồ thị dưới đây" nếu câu không có "material" tương ứng.${profile.group !== 'van_su' ? ` LUẬT CỨNG: trong MỖI phần, cứ ${FIGURE_EVERY_N_QUESTIONS} câu liên tiếp (câu 1–3, 4–6, …; cụm cuối có thể ít hơn) phải có ít nhất 1 câu HÌNH VẼ ("material" loại "hinh", "so_do" hoặc "do_thi"); hình là dữ kiện học sinh phải đọc mới trả lời được (chỉ ra bộ phận/chuyển động, đọc kích thước, nhận hiện tượng…), không để trang trí và không lộ đáp án.` : ''}
 4. Học sinh trung bình làm được phần cơ bản (câu Biết), học sinh khá thể hiện khả năng hiểu (câu Hiểu), học sinh giỏi có cơ hội thể hiện tư duy vận dụng: trong MỖI phần đánh dấu 1–2 câu ở vị trí mức Vận dụng là "highDifferentiation": true (vận dụng cao) và ghi "thinkingNote" nêu rõ yêu cầu tư duy (suy luận nhiều bước, phân tích số liệu, giải quyết tình huống mới).
 5. Câu phân hóa khó ở YÊU CẦU TƯ DUY, không khó do diễn đạt đánh đố: không phủ định kép; từ phủ định trong lệnh hỏi phải viết HOA (KHÔNG, SAI); câu dẫn ngắn gọn (Phần I ≤ 100 từ, số liệu dài đưa vào bảng); không dùng phương án "tất cả các đáp án trên", "không có đáp án nào đúng", "cả A và B"; 4 phương án không trùng nhau.
 6. Không trùng lặp kiến thức: mỗi câu hỏi một khía cạnh khác nhau, các câu cùng YCCĐ phải khác tình huống; mức nhận thức của từng câu phải ĐÚNG mức ghi trong bảng phân bổ (một chuyên gia độc lập sẽ chấm lại mức từng câu).

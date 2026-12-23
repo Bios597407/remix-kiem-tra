@@ -1227,6 +1227,53 @@ function docxConfigForTemplate(): ExamConfig {
 }
 
 /**
+ * 11. LUẬT "CỨ 3 CÂU CÓ 1 CÂU HÌNH VẼ" (P3): mỗi cụm 3 câu liên tiếp trong một phần phải có ≥ 1 câu hình/sơ đồ/đồ thị hợp lệ.
+ */
+export function runFigureEveryThreeTests(): TestGroupResult {
+  const logs: string[] = [];
+  let total = 0;
+  let passed = 0;
+  const check = (name: string, ok: boolean, detail = '') => {
+    total++;
+    if (ok) passed++;
+    logs.push(`${ok ? 'ĐẠT' : 'THẤT BẠI'} – ${name}${detail ? ` (${detail})` : ''}`);
+  };
+  const fig = { type: 'hinh' as const, title: 'Hình 1', figureRef: 'Hình 3.1 SGK', sourceNote: 'Bài 3, Hình 3.1',
+    image: { dataUrl: 'data:image/png;base64,AAAA', width: 800, height: 600 } };
+  const mk = (id: string, part: 'part1' | 'part2' | 'part4', withFig: boolean) => ({
+    id, part, type: part === 'part1' ? 'multiple_choice' : part === 'part2' ? 'true_false' : 'essay',
+    question: `Câu ${id}`, ...(withFig ? { material: fig } : {}),
+  }) as unknown as QuestionItem;
+  const figMsgs = (qs: QuestionItem[], subject = 'Công nghệ') => checkExamPrinciples(qs, { subject, docs: [] }).issues
+    .filter((i) => i.principle === 'P3' && /cứ 3 câu/.test(i.message)).map((i) => i.message);
+  const part1 = (figs: number[], n = 7) => Array.from({ length: n }, (_, k) => mk(`a${k + 1}`, 'part1', figs.includes(k + 1)));
+  const tail = [mk('b1', 'part2', true), mk('b2', 'part2', false), mk('b3', 'part2', false),
+    mk('c1', 'part4', false), mk('c2', 'part4', true), mk('c3', 'part4', false)];
+
+  check('Đủ hình ở mọi cụm (câu 2, 6, 7 Phần I; mỗi phần sau 1 hình) → không báo', figMsgs([...part1([2, 6, 7]), ...tail]).length === 0);
+  const m1 = figMsgs([...part1([2, 7]), ...tail]);
+  check('Cụm câu 4–6 Phần I không có hình → báo đúng cụm', m1.length === 1 && /Phần I, câu 4–6/.test(m1[0]), m1.join(' | '));
+  const m2 = figMsgs([...part1([2, 6]), ...tail]);
+  check('Cụm cuối lẻ (câu 7) không có hình → báo "câu 7"', m2.length === 1 && /Phần I, câu 7:/.test(m2[0]), m2.join(' | '));
+  const m3 = figMsgs([...part1([2, 6, 7]), ...tail.map((q) => (q.part === 'part4' ? { ...q, material: undefined } : q))]);
+  check('Đề 3 phần: Tự luận thiếu hình → ghi "Phần III" (không phải IV)', m3.length === 1 && /^Phần III, câu 1–3/.test(m3[0]), m3.join(' | '));
+  const tableOnly = part1([], 3).map((q, k) => (k === 0 ? { ...q, material: { type: 'bang', title: 'Bảng 1', sourceNote: 'Bảng 1.1',
+    table: { headers: ['A', 'B'], rows: [['1', '2']] } } } as unknown as QuestionItem : q));
+  check('Chỉ có bảng số liệu không tính là hình vẽ', figMsgs(tableOnly).length === 1);
+  const noImg = part1([], 3).map((q, k) => (k === 0 ? { ...q, material: { ...fig, image: undefined } } : q));
+  check('Hình chưa gắn ảnh thật không được tính', figMsgs(noImg).length === 1);
+  check('Ngữ văn không áp dụng luật hình vẽ', figMsgs(part1([], 6), 'Ngữ văn').length === 0);
+  return {
+    groupName: '11. Luật "cứ 3 câu có 1 câu hình vẽ" (P3)',
+    description: 'Mỗi cụm 3 câu liên tiếp trong từng phần phải có ≥ 1 câu kèm hình/sơ đồ/đồ thị có căn cứ và đã gắn ảnh; bảng không thay được hình; Ngữ văn/Lịch sử/GDCD không áp dụng.',
+    passed: passed === total,
+    totalRun: total,
+    passedRun: passed,
+    logs,
+  };
+}
+
+/**
  * Execute all test groups
  */
 export function runFullCv7991TestSuite(): FullTestSuiteResult {
@@ -1240,8 +1287,9 @@ export function runFullCv7991TestSuite(): FullTestSuiteResult {
   const g8 = runSourceQuoteTests();
   const g9 = runOcrSourceTests();
   const g10 = runTeacherTemplateAnswerKeyTests();
+  const g11 = runFigureEveryThreeTests();
 
-  const groups = [g1, g2, g3, g4, g5, g6, g7, g8, g9, g10];
+  const groups = [g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11];
   const passedAll = groups.every((g) => g.passed);
 
   return {
