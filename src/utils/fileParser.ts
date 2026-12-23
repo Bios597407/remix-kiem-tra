@@ -1,22 +1,63 @@
 import mammoth from 'mammoth';
 
+import type { OcrInfo } from '../types/exam';
+import { letterCount, MIN_READABLE_LETTERS, ocrDocContent } from './sourceMatcher';
+import { loadPdf, ocrImageFile, ocrPdf, pdfTextPages, type OcrProgress } from './ocr';
+
 /**
- * Utility to extract text from files in browser (TXT, DOCX via mammoth, PDF via pdf.js)
+ * Utility to extract text from files in browser (TXT, DOCX via mammoth, PDF via pdf.js tự phục vụ).
+ * Ảnh và PDF scan được đọc chữ bằng OCR cục bộ qua parseUploadedFile (src/utils/ocr.ts).
  */
-declare global {
-  interface Window {
-    pdfjsLib?: {
-      GlobalWorkerOptions: { workerSrc: string };
-      getDocument: (src: { data: Uint8Array }) => {
-        promise: Promise<{
-          numPages: number;
-          getPage: (pageNo: number) => Promise<{
-            getTextContent: () => Promise<{ items: Array<{ str?: string }> }>;
-          }>;
-        }>;
-      };
-    };
+
+const isImageFile = (file: File) => file.type.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(file.name);
+
+/** Số chữ cái tối thiểu để một trang PDF được coi là có lớp chữ. */
+const MIN_PAGE_LETTERS = 30;
+
+/** PDF không có lớp chữ (hoặc quá ít chữ / quá nửa số trang trống chữ) → coi là bản scan, cần OCR. */
+export function isScannedPdf(pageTexts: string[]): boolean {
+  if (!pageTexts.length) return false;
+  const total = pageTexts.reduce((n, t) => n + letterCount(t), 0);
+  const textPages = pageTexts.filter((t) => letterCount(t) >= MIN_PAGE_LETTERS).length;
+  return total < MIN_READABLE_LETTERS || textPages < pageTexts.length / 2;
+}
+
+const joinPdfPages = (pageTexts: string[]) => pageTexts.map((t, i) => `[Trang ${i + 1}]: ${t}`).join('\n\n');
+
+export interface ParsedUpload {
+  content: string;
+  mimeType?: string;
+  ocr?: OcrInfo;
+}
+
+export interface ParseUploadOptions {
+  onOcrProgress?: (p: OcrProgress) => void;
+  signal?: AbortSignal;
+}
+
+/**
+ * Đọc một tệp tải lên: Word/TXT/PDF có chữ như cũ; ảnh và PDF scan → OCR cục bộ (theo trang, hủy được).
+ * Hủy giữa chừng với PDF đã đọc được vài trang → ném OcrPartialError (mang kết quả một phần).
+ */
+export async function parseUploadedFile(file: File, opts: ParseUploadOptions = {}): Promise<ParsedUpload> {
+  const name = file.name.toLowerCase();
+  const mimeType = file.type || undefined;
+  if (isImageFile(file)) {
+    const ocr = await ocrImageFile(file, { onProgress: opts.onOcrProgress, signal: opts.signal });
+    return { content: ocrDocContent(ocr.pages), mimeType: mimeType ?? 'image/png', ocr };
   }
+  if (name.endsWith('.pdf')) {
+    const pdf = await loadPdf(await file.arrayBuffer());
+    try {
+      const texts = await pdfTextPages(pdf);
+      if (!isScannedPdf(texts)) return { content: joinPdfPages(texts), mimeType: 'application/pdf' };
+      const ocr = await ocrPdf(pdf, file.name, { onProgress: opts.onOcrProgress, signal: opts.signal });
+      return { content: ocrDocContent(ocr.pages), mimeType: 'application/pdf', ocr };
+    } finally {
+      void pdf.destroy();
+    }
+  }
+  return { content: await extractTextFromFile(file), mimeType };
 }
 
 export async function extractTextFromFile(file: File): Promise<string> {
@@ -83,31 +124,17 @@ export async function extractTextFromFile(file: File): Promise<string> {
     }
   }
 
-  // 3. PDF documents (.pdf) - client side text extraction attempt
+  // 3. PDF documents (.pdf) — lớp chữ qua pdf.js tự phục vụ (không gọi CDN)
   if (fileName.endsWith('.pdf')) {
-    if (window.pdfjsLib) {
+    try {
+      const pdf = await loadPdf(await file.arrayBuffer());
       try {
-        window.pdfjsLib.GlobalWorkerOptions.workerSrc =
-          'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
-
-        const arrayBuffer = await file.arrayBuffer();
-        const pdf = await window.pdfjsLib.getDocument({ data: new Uint8Array(arrayBuffer) }).promise;
-        const pageTexts: string[] = [];
-
-        for (let pageNum = 1; pageNum <= pdf.numPages; pageNum++) {
-          const page = await pdf.getPage(pageNum);
-          const textContent = await page.getTextContent();
-          const pageString = textContent.items
-            .map((item) => ('str' in item ? item.str : ''))
-            .filter(Boolean)
-            .join(' ');
-          pageTexts.push(`[Trang ${pageNum}]: ${pageString}`);
-        }
-
-        return pageTexts.join('\n\n');
-      } catch (err) {
-        console.warn('PDF.js text extraction failed, will rely on AI image/pdf processing if available.', err);
+        return joinPdfPages(await pdfTextPages(pdf));
+      } finally {
+        void pdf.destroy();
       }
+    } catch (err) {
+      console.warn('PDF.js text extraction failed, will rely on AI image/pdf processing if available.', err);
     }
   }
 

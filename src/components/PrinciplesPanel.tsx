@@ -1,6 +1,7 @@
 import React from 'react';
-import { CheckCircle2, XCircle, RotateCw, Pencil, ShieldCheck, AlertTriangle } from 'lucide-react';
-import { PrincipleReport, issueLabel } from '../utils/examPrinciples';
+import { CheckCircle2, XCircle, RotateCw, Pencil, ShieldCheck, AlertTriangle, ScanText } from 'lucide-react';
+import { PrincipleIssue, PrincipleReport, issueLabel } from '../utils/examPrinciples';
+import { normalizeStrict } from '../utils/sourceMatcher';
 import { PrincipleReviewState } from '../types/exam';
 
 interface PrinciplesPanelProps {
@@ -10,10 +11,54 @@ interface PrinciplesPanelProps {
   onConfirmLevel?: (questionId: string) => void;
   onRerunReview?: () => void;
   onReviewChanged?: () => void;
+  onOpenOcrPage?: (docId: string, page: number) => void;
+}
+
+/** Tô các từ chỉ có ở một bên (so khớp chặt, giữ dấu) — gợi ý chỗ máy đọc sai dấu. */
+function Marked({ text, others }: { text: string; others: Set<string> }) {
+  const parts = text.split(/(\s+)/);
+  return (
+    <>
+      {parts.map((w, i) => {
+        const key = normalizeStrict(w).replace(/ /g, '');
+        const diff = key && !others.has(key);
+        return diff ? <mark key={i} className="rounded bg-amber-200 px-0.5 text-amber-950">{w}</mark> : <React.Fragment key={i}>{w}</React.Fragment>;
+      })}
+    </>
+  );
+}
+
+const keySet = (text: string) => new Set(text.split(/\s+/).map((w) => normalizeStrict(w).replace(/ /g, '')).filter(Boolean));
+
+/** Đoạn trích của câu đặt cạnh đoạn chữ OCR gần giống nhất (dò không thấy). Không có nút "chấp nhận": chỉ sửa chữ OCR hoặc sửa câu. */
+function NearMatchBox({ near, onOpenOcrPage }: { near: NonNullable<PrincipleIssue['nearMatch']>; onOpenOcrPage?: (docId: string, page: number) => void }) {
+  const quoteKeys = keySet(near.quote);
+  const ocrKeys = keySet(near.text);
+  return (
+    <div data-testid="near-match" className="mt-1 w-full rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-slate-800 space-y-1">
+      <p><span className="font-bold text-slate-700">Đoạn trích của câu:</span> “<Marked text={near.quote} others={ocrKeys} />”</p>
+      <p>
+        <span className="font-bold text-amber-900">Chữ OCR gần giống nhất — {near.docName}, trang {near.page} (giống ~{Math.round(near.similarity * 100)}%):</span>{' '}
+        “<Marked text={near.text} others={quoteKeys} />”
+      </p>
+      <p className="text-slate-600">
+        Nếu sách in đúng như đoạn trích (máy đọc sai dấu/chữ), hãy sửa chữ OCR của trang này cho đúng sách; nếu sách khác, sửa đoạn trích/câu hỏi. App không tự cho đạt.
+      </p>
+      {near.docId && onOpenOcrPage && (
+        <button
+          type="button"
+          onClick={() => onOpenOcrPage(near.docId!, near.page)}
+          className="inline-flex items-center gap-1 rounded border border-sky-400 bg-white px-1.5 py-0.5 text-[10px] font-bold text-sky-800 hover:bg-sky-50 cursor-pointer"
+        >
+          <ScanText className="h-3 w-3" /> Mở trang {near.page} để sửa chữ OCR
+        </button>
+      )}
+    </div>
+  );
 }
 
 /** Bảng "Kiểm định 6 nguyên tắc" — luật cứng: còn mục Không đạt thì mọi đường xuất bị khóa. */
-export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({ report, review, onOpenQuestion, onConfirmLevel, onRerunReview, onReviewChanged }) => {
+export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({ report, review, onOpenQuestion, onConfirmLevel, onRerunReview, onReviewChanged, onOpenOcrPage }) => {
   const running = review?.status === 'running';
   const pendingReview = report.issues.filter((i) => i.needsReview).length;
   return (
@@ -91,6 +136,7 @@ export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({ report, review
                         Tôi đã kiểm, mức đúng
                       </button>
                     )}
+                    {issue.nearMatch && <NearMatchBox near={issue.nearMatch} onOpenOcrPage={onOpenOcrPage} />}
                   </li>
                 ))}
                 {r.issues.length > 12 && <li className="text-slate-500">… và {r.issues.length - 12} mục khác</li>}

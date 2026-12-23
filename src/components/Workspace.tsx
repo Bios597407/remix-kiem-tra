@@ -100,6 +100,8 @@ interface WorkspaceProps {
   onRerunReview?: () => void;
   /** Chấm lại riêng các câu chưa có kết quả phản biện hợp lệ (mới/đã sửa). */
   onReviewChanged?: () => void;
+  /** Mở khung sửa chữ OCR của tài liệu tại trang (từ gợi ý "đoạn gần giống" của P1). */
+  onOpenOcrPage?: (docId: string, page: number) => void;
 }
 
 export const Workspace: React.FC<WorkspaceProps> = ({
@@ -129,6 +131,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   onConfirmLevel,
   onRerunReview,
   onReviewChanged,
+  onOpenOcrPage,
 }) => {
   const toast = useToast();
   const gate = useReleaseGate();
@@ -768,6 +771,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               onConfirmLevel={onConfirmLevel}
               onRerunReview={onRerunReview}
               onReviewChanged={onReviewChanged}
+              onOpenOcrPage={onOpenOcrPage}
             />
           )}
 

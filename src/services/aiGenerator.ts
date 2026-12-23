@@ -10,7 +10,7 @@ import {
   formatAnswerIntegrityIssues,
   MISSING_RUBRIC_MESSAGE,
 } from '../utils/answerIntegrity';
-import { sourceGateError, MIN_QUOTE_WORDS } from '../utils/sourceMatcher';
+import { sourceGateError, MIN_QUOTE_WORDS, readableDocs } from '../utils/sourceMatcher';
 import {
   subjectProfile,
   CONTEXT_LABELS,
@@ -201,11 +201,22 @@ async function callGeminiAPI(
       const label = `=== TÀI LIỆU SỐ ${fileCounter}: ${doc.name} ===`;
       referenceContext += `\n${label}\n`;
       
+      const isBinary = doc.name.toLowerCase().endsWith('.pdf') || !!doc.mimeType?.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(doc.name);
       // For text-based docs (DOCX, TXT), use the pre-extracted content
-      if (doc.content && !doc.name.toLowerCase().endsWith('.pdf') && !doc.mimeType?.startsWith('image/')) {
+      if (doc.content && !isBinary) {
         referenceContext += `${doc.content}\n`;
       } else {
-        referenceContext += `(Xem dữ liệu binary/image đính kèm cho file này)\n`;
+        // Ảnh/PDF scan đã đọc chữ bằng OCR cục bộ (giáo viên đã soát) hoặc PDF có lớp chữ: gửi CHỮ để AI chép
+        // nguyên văn đúng văn bản app sẽ dò; ảnh/tệp gốc (nếu còn) chỉ để xem hình, sơ đồ, bảng.
+        const readable = readableDocs([doc]).length > 0;
+        if (doc.ocr && readable) {
+          referenceContext += `(VĂN BẢN DƯỚI ĐÂY do ứng dụng ĐỌC CHỮ TỪ ẢNH SCAN (OCR) ngay trên máy và giáo viên đã soát. `
+            + `Trường "source.trich" của câu dùng tài liệu này PHẢI CHÉP NGUYÊN VĂN từ văn bản dưới đây — ứng dụng dò đúng văn bản này; `
+            + `KHÔNG tự đọc lại chữ từ ảnh đính kèm, không sửa chính tả/dấu. "source.taiLieu" ghi đúng tên tệp "${doc.name}".)\n${doc.content}\n`;
+        } else if (readable) {
+          referenceContext += `(Lớp chữ trích từ PDF — "source.trich" chép nguyên văn từ văn bản này.)\n${doc.content}\n`;
+        }
+        referenceContext += readable ? `(Ảnh/tệp gốc đính kèm chỉ để xem hình, sơ đồ, bảng số liệu)\n` : `(Xem dữ liệu binary/image đính kèm cho file này)\n`;
         if (doc.id) {
           try {
             const b64Res = await getCachedFileAsBase64(doc.id);

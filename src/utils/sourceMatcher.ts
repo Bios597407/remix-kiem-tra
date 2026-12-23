@@ -1,6 +1,7 @@
 /**
  * Đối chiếu đoạn trích của câu hỏi với văn bản tài liệu SGK giáo viên đã tải (nguyên tắc 1).
- * - Chỉ dùng chữ trích được thật từ tệp (DOCX/TXT/PDF có lớp chữ); ảnh scan/PDF không có chữ không tính.
+ * - Chỉ dùng chữ trích được thật từ tệp (DOCX/TXT/PDF có lớp chữ) hoặc chữ đọc từ ảnh/PDF scan bằng OCR cục bộ
+ *   (tesseract.js, giáo viên xem & sửa được); ảnh/PDF scan đọc không ra chữ thì không tính.
  * - Chỉ bỏ qua khác biệt do trình bày: hoa/thường, dấu câu, khoảng trắng, xuống dòng, gạch nối ngắt dòng,
  *   kiểu viết số 1,5/1.5, kí hiệu độ (°). GIỮ NGUYÊN dấu thanh tiếng Việt.
  * - Mọi từ có chữ số và mọi từ phủ định/đảo nghĩa phải khớp tuyệt đối. Chỉ cho lệch tối đa 1 TỪ CHỨC NĂNG
@@ -48,11 +49,11 @@ export function readableDocs(docs: Array<{ name: string; content?: string }> = [
  */
 export function sourceGateError(docs: Array<{ name: string; content?: string }> = []): string | undefined {
   if (!docs.length) {
-    return 'Chưa tải tài liệu SGK của bài học. Bắt buộc tải tài liệu SGK (Word, TXT hoặc PDF có chữ) trước khi tạo đề để mọi câu hỏi có nguồn trích dẫn kiểm được.';
+    return 'Chưa tải tài liệu SGK của bài học. Bắt buộc tải tài liệu SGK (Word, TXT, PDF; ảnh chụp/PDF scan thì app tự đọc chữ ngay trên máy) trước khi tạo đề để mọi câu hỏi có nguồn trích dẫn kiểm được.';
   }
   if (!readableDocs(docs).length) {
     const names = docs.map((d) => d.name).join(', ');
-    return `Tài liệu đã tải (${names}) không có chữ đọc được (ảnh chụp/PDF scan). Cần tài liệu SGK có chữ (Word, TXT hoặc PDF có lớp chữ) để app dò được đoạn trích của từng câu.`;
+    return `Tài liệu đã tải (${names}) không có chữ đọc được (ảnh/PDF scan chưa đọc được chữ, đọc ra quá ít chữ hoặc đã hủy đọc). Cần tài liệu SGK có chữ (Word, TXT, PDF có lớp chữ) hoặc ảnh/PDF scan rõ nét để app đọc chữ và dò được đoạn trích của từng câu.`;
   }
   return undefined;
 }
@@ -261,4 +262,90 @@ export function checkQuote(quote: string | undefined, docName: string | undefine
       ? `không tìm thấy đoạn trích trong tệp "${docName}"`
       : 'không tìm thấy đoạn trích trong tài liệu SGK đã tải',
   };
+}
+
+// ===================== Chữ đọc từ ảnh (OCR) =====================
+
+/** Trang có độ tin cậy dưới ngưỡng này được tô vàng, nhắc giáo viên xem lại chữ máy đọc. */
+export const OCR_LOW_CONFIDENCE = 75;
+
+/** Văn bản dùng để dò trích dẫn của một tài liệu OCR: ghép các trang (đã sửa) kèm mốc trang như PDF có chữ. */
+export function ocrDocContent(pages: Array<{ page: number; text: string }>): string {
+  return pages.map((p) => `[Trang ${p.page}]:\n${p.text.trim()}`).join('\n\n');
+}
+
+interface LocTok { strict: string; loose: string; start: number; end: number }
+
+const WORD_RE = /[\p{L}\p{N}]+/gu;
+
+function locTokens(text: string): LocTok[] {
+  const out: LocTok[] = [];
+  const src = String(text ?? '').normalize('NFC');
+  for (const m of src.matchAll(WORD_RE)) {
+    const strict = normalizeStrict(m[0]).replace(/ /g, '');
+    if (!strict) continue;
+    out.push({ strict, loose: normalizeForMatch(m[0]).replace(/ /g, ''), start: m.index!, end: m.index! + m[0].length });
+  }
+  return out;
+}
+
+export interface NearPassage {
+  page: number;
+  /** Đoạn chữ OCR gần giống đoạn trích nhất (nguyên văn trên trang). */
+  text: string;
+  /** Độ giống 0–1 (chỉ để gợi ý; KHÔNG dùng để cho đạt). */
+  similarity: number;
+  /** Các từ (chuẩn hóa chặt) có trong đoạn OCR mà không có trong đoạn trích — gợi ý chỗ máy đọc sai. */
+  differing: string[];
+}
+
+/**
+ * Tìm đoạn trong chữ OCR giống đoạn trích nhất (chỉ để GỢI Ý cho giáo viên khi dò không thấy).
+ * Căn chỉnh theo từ (Sellers): khớp chặt 0, chỉ khác dấu thanh/dấu mũ 0,25, khác hẳn/thêm/bớt 1.
+ * Luật dò (checkQuote) không đổi — kết quả này không bao giờ làm một câu "đạt".
+ */
+export function nearestPassage(quote: string | undefined, pages: Array<{ page: number; text: string }>): NearPassage | undefined {
+  const q = locTokens(quote ?? '');
+  const m = q.length;
+  if (!m) return undefined;
+  let best: { cost: number; page: number; text: string; startTok: number; endTok: number; toks: LocTok[] } | undefined;
+  for (const pg of pages) {
+    const toks = locTokens(pg.text);
+    if (!toks.length) continue;
+    // prev[i]: giá nhỏ nhất khớp q[0..i) kết thúc tại vị trí j hiện tại; startPrev[i]: chỉ số từ bắt đầu tương ứng
+    let prev = new Float64Array(m + 1);
+    let cur = new Float64Array(m + 1);
+    let sPrev = new Int32Array(m + 1);
+    let sCur = new Int32Array(m + 1);
+    for (let i = 0; i <= m; i++) { prev[i] = i; sPrev[i] = 0; }
+    const consider = (cost: number, start: number, endTok: number) => {
+      if (!best || cost < best.cost - 1e-9) best = { cost, page: pg.page, text: pg.text, startTok: start, endTok, toks };
+    };
+    for (let j = 1; j <= toks.length; j++) {
+      cur[0] = 0;
+      sCur[0] = j;
+      const t = toks[j - 1];
+      for (let i = 1; i <= m; i++) {
+        const qt = q[i - 1];
+        const subCost = qt.strict === t.strict ? 0 : qt.loose === t.loose ? 0.25 : 1;
+        let v = prev[i - 1] + subCost;
+        let s = sPrev[i - 1];
+        if (cur[i - 1] + 1 < v) { v = cur[i - 1] + 1; s = sCur[i - 1]; }
+        if (prev[i] + 1 < v) { v = prev[i] + 1; s = sPrev[i]; }
+        cur[i] = v;
+        sCur[i] = s;
+      }
+      consider(cur[m], sCur[m], j);
+      [prev, cur] = [cur, prev];
+      [sPrev, sCur] = [sCur, sPrev];
+    }
+  }
+  if (!best) return undefined;
+  const b = best as { cost: number; page: number; text: string; startTok: number; endTok: number; toks: LocTok[] };
+  if (b.endTok <= b.startTok) return undefined;
+  const window = b.toks.slice(b.startTok, b.endTok);
+  const text = b.text.normalize('NFC').slice(window[0].start, window[window.length - 1].end).replace(/\s+/g, ' ').trim();
+  const qSet = new Set(q.map((t) => t.strict));
+  const differing = Array.from(new Set(window.map((t) => t.strict).filter((t) => !qSet.has(t))));
+  return { page: b.page, text, similarity: Math.max(0, 1 - b.cost / m), differing };
 }

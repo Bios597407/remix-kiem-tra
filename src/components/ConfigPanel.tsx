@@ -17,6 +17,8 @@ import {
   Download,
   ArrowDownRight,
   AlertCircle,
+  ScanText,
+  XCircle,
 } from 'lucide-react';
 import {
   ExamConfig,
@@ -26,7 +28,9 @@ import {
   NangLucItem,
   UploadedDocItem,
 } from '../types/exam';
-import { extractTextFromFile } from '../utils/fileParser';
+import { parseUploadedFile } from '../utils/fileParser';
+import { OcrCancelledError, OcrPartialError, OCR_MAX_PAGES, type OcrProgress } from '../utils/ocr';
+import { OCR_LOW_CONFIDENCE, ocrDocContent } from '../utils/sourceMatcher';
 import { useToast } from './Toast';
 import { extractStructuredContentFromDocs } from '../services/lessonAnalyzer';
 import { cacheFileObject, releaseCachedFile } from '../utils/memoryManager';
@@ -68,6 +72,8 @@ interface ConfigPanelProps {
   isGenerating: boolean;
   apiKey?: string;
   onClearOldContent?: () => void;
+  /** Mở khung "Xem & sửa chữ đọc từ ảnh" của một tài liệu OCR (tùy chọn: tới trang). */
+  onOpenOcrEditor?: (docId: string, page?: number) => void;
 }
 
 export const ConfigPanel: React.FC<ConfigPanelProps> = ({
@@ -96,6 +102,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   isGenerating,
   apiKey,
   onClearOldContent,
+  onOpenOcrEditor,
 }) => {
   const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -289,6 +296,8 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   };
 
   const [isDragging, setIsDragging] = useState(false);
+  const [ocrProgress, setOcrProgress] = useState<OcrProgress | null>(null);
+  const ocrAbortRef = useRef<AbortController | null>(null);
 
   const handleProcessFiles = async (fileList: FileList | File[]) => {
     if (!fileList || fileList.length === 0) return;
@@ -299,37 +308,67 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
     let countSuccess = 0;
     const errors: string[] = [];
 
+    const abort = new AbortController();
+    ocrAbortRef.current = abort;
+    const ocrNotes: string[] = [];
+
     for (let i = 0; i < fileList.length; i++) {
       const file = fileList[i];
+      if (abort.signal.aborted) {
+        ocrNotes.push(`Bỏ qua ${file.name} (đã hủy đọc chữ).`);
+        continue;
+      }
       try {
-        const text = await extractTextFromFile(file);
+        let parsed: Awaited<ReturnType<typeof parseUploadedFile>>;
+        try {
+          parsed = await parseUploadedFile(file, { onOcrProgress: setOcrProgress, signal: abort.signal });
+        } catch (err) {
+          if (err instanceof OcrPartialError) {
+            const info = err.info;
+            parsed = { content: ocrDocContent(info.pages), mimeType: 'application/pdf', ocr: info };
+            ocrNotes.push(`${file.name}: đã hủy, giữ ${info.pages.length}/${info.totalPages} trang đọc xong.`);
+          } else if (err instanceof OcrCancelledError) {
+            ocrNotes.push(`Đã hủy đọc chữ ${file.name}.`);
+            continue;
+          } else {
+            throw err;
+          }
+        } finally {
+          setOcrProgress(null);
+        }
+        if (parsed.ocr?.truncated && !parsed.ocr.cancelled) {
+          ocrNotes.push(`${file.name} có ${parsed.ocr.totalPages} trang — chỉ đọc chữ ${OCR_MAX_PAGES} trang đầu. Hãy tách tệp theo bài nếu cần các trang sau.`);
+        }
         const fileId = cacheFileObject(file);
+        const entry: UploadedDocItem = {
+          id: fileId,
+          name: file.name,
+          content: parsed.content,
+          size: file.size,
+          ...(parsed.mimeType ? { mimeType: parsed.mimeType } : {}),
+          ...(parsed.ocr ? { ocr: parsed.ocr } : {}),
+        };
 
         // Check duplicate by name and size to avoid accidental re-adds
         const existingIdx = newDocs.findIndex((d) => d.name === file.name && d.size === file.size);
         if (existingIdx !== -1) {
           // Update existing with new parsed text
-          newDocs[existingIdx] = {
-            id: fileId,
-            name: file.name,
-            content: text,
-            size: file.size,
-          };
-          countSuccess++;
+          newDocs[existingIdx] = entry;
         } else {
-          newDocs.push({
-            id: fileId,
-            name: file.name,
-            content: text,
-            size: file.size,
-          });
-          countSuccess++;
+          newDocs.push(entry);
+        }
+        countSuccess++;
+        if (parsed.ocr) {
+          const low = parsed.ocr.pages.filter((p) => p.confidence < OCR_LOW_CONFIDENCE).length;
+          toast.info(`Đã đọc chữ ${parsed.ocr.pages.length} trang từ ${file.name} (OCR trên máy)${low ? ` — ${low} trang độ tin cậy thấp, cần xem lại` : ''}. Bấm "Xem & sửa chữ" để soát.`);
         }
       } catch (err: any) {
         console.error('File parsing error', file.name, err);
         errors.push(file.name);
       }
     }
+    ocrAbortRef.current = null;
+    ocrNotes.forEach((n) => toast.info(n));
 
     if (errors.length > 0) {
       toast.error(`Không thể đọc được ${errors.length} file: ${errors.join(', ')}`);
@@ -480,7 +519,8 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
 
       onChangeConfig({
         ...config,
-        uploadedDocs: docsToAnalyze,
+        // Không ghi đè danh sách tài liệu bằng bản cũ (giữ chữ OCR giáo viên có thể đã sửa trong lúc phân tích)
+        uploadedDocs: undefined as unknown as UploadedDocItem[],
         gradeLevel: result.cap,
         grade: result.khoi,
         subject: result.mon,
@@ -854,9 +894,41 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                     </span>
                   </div>
                   <p className="text-[10px] text-slate-400 mt-0.5">
-                    Hỗ trợ chọn hoặc kéo thả nhiều file (Bài 1, Bài 2, đề cương...)
+                    Hỗ trợ chọn hoặc kéo thả nhiều file (Bài 1, Bài 2, đề cương...). Ảnh chụp/PDF scan: app tự đọc chữ ngay trên máy (OCR), thầy cô xem & sửa được.
                   </p>
                 </div>
+
+                {/* Tiến độ đọc chữ từ ảnh/PDF scan (OCR cục bộ) — theo trang, hủy được */}
+                {ocrProgress && (
+                  <div data-testid="ocr-progress" className="rounded-lg border border-sky-300 bg-sky-50 p-2 text-[11px] space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1 font-bold text-sky-900 min-w-0">
+                        <ScanText className="w-3.5 h-3.5 shrink-0 animate-pulse" />
+                        <span className="truncate" title={ocrProgress.fileName}>
+                          Đọc chữ (OCR trên máy): {ocrProgress.fileName}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => ocrAbortRef.current?.abort()}
+                        className="shrink-0 inline-flex items-center gap-0.5 rounded border border-rose-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-50 cursor-pointer"
+                      >
+                        <XCircle className="w-3 h-3" /> Hủy
+                      </button>
+                    </div>
+                    <div className="w-full bg-sky-200 rounded-full h-1.5 overflow-hidden">
+                      <div
+                        className="bg-sky-600 h-1.5 rounded-full transition-all duration-200"
+                        style={{ width: `${Math.round(((ocrProgress.page - 1 + ocrProgress.pageProgress) / Math.max(1, ocrProgress.totalPages)) * 100)}%` }}
+                      />
+                    </div>
+                    <p className="text-sky-900">
+                      <strong>Trang {ocrProgress.page}/{ocrProgress.totalPages}</strong> — {ocrProgress.status}
+                      {ocrProgress.pageProgress > 0 ? ` ${Math.round(ocrProgress.pageProgress * 100)}%` : '…'}
+                    </p>
+                    <p className="text-[10px] text-sky-700">Lần đầu cần nạp bộ đọc chữ (~5–7 MB, tải từ chính ứng dụng, không qua mạng ngoài); tối đa {OCR_MAX_PAGES} trang/tệp.</p>
+                  </div>
+                )}
 
                 {/* Attached Docs List with max height limit */}
                 {config.uploadedDocs && config.uploadedDocs.length > 0 ? (
@@ -889,6 +961,21 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                                 {doc.name}
                               </span>
                             </div>
+                            {doc.ocr && onOpenOcrEditor && (() => {
+                              const low = doc.ocr.pages.filter((p) => p.confidence < OCR_LOW_CONFIDENCE && !p.edited).length;
+                              return (
+                                <button
+                                  type="button"
+                                  data-testid="open-ocr-editor"
+                                  onClick={() => onOpenOcrEditor(doc.id)}
+                                  className={`mr-1 shrink-0 inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-bold cursor-pointer ${low ? 'border-amber-400 bg-amber-50 text-amber-900 hover:bg-amber-100' : 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'}`}
+                                  title="Chữ của tệp này do máy đọc từ ảnh (OCR) — xem và sửa theo từng trang"
+                                >
+                                  <ScanText className="w-3 h-3" />
+                                  OCR {doc.ocr.pages.length} tr.{low ? ` · ${low} cần xem` : ''} · Xem & sửa chữ
+                                </button>
+                              );
+                            })()}
                             <button
                               type="button"
                               onClick={() => removeDoc(idx)}
