@@ -24,6 +24,38 @@ export interface SavedWorkspace {
   tabStates: Record<string, GradeTabState>;
 }
 
+/**
+ * Ảnh học liệu (dataURL) lặp lại ở đề gốc và mọi mã đề → lưu một bản trong bảng `assets`,
+ * chỗ dùng thay bằng dấu tham chiếu (giảm dung lượng localStorage).
+ */
+const ASSET_MARK = '\u0001asset:';
+export function packAssets<T>(value: T): { body: T; assets: string[] } {
+  const assets: string[] = [];
+  const index = new Map<string, number>();
+  const body = JSON.parse(JSON.stringify(value, (_k, v) => {
+    if (typeof v === 'string' && v.startsWith('data:image/')) {
+      let i = index.get(v);
+      if (i === undefined) {
+        i = assets.push(v) - 1;
+        index.set(v, i);
+      }
+      return `${ASSET_MARK}${i}`;
+    }
+    return v;
+  })) as T;
+  return { body, assets };
+}
+export function unpackAssets<T>(value: T, assets: unknown): T {
+  if (!Array.isArray(assets) || !assets.length) return value;
+  return JSON.parse(JSON.stringify(value), (_k, v) => {
+    if (typeof v === 'string' && v.startsWith(ASSET_MARK)) {
+      const a = assets[Number(v.slice(ASSET_MARK.length))];
+      return typeof a === 'string' ? a : '';
+    }
+    return v;
+  }) as T;
+}
+
 const isObject = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v);
 const isArrayOf = (v: unknown, item: (x: any) => boolean) => Array.isArray(v) && v.every(item);
 
@@ -61,6 +93,7 @@ export function loadWorkspace(): { data?: SavedWorkspace; error?: string } {
   try {
     const data = JSON.parse(raw);
     if (!isObject(data) || data.version !== VERSION) throw new Error('version');
+    if (isObject(data.tabStates)) data.tabStates = unpackAssets(data.tabStates, data.assets);
     if (!isObject(data.tabStates) || !Object.keys(data.tabStates).length) throw new Error('tabs');
     for (const [grade, tab] of Object.entries(data.tabStates)) {
       if (!isValidTabState(tab) || tab.grade !== grade) throw new Error(`tab ${grade}`);
@@ -94,8 +127,12 @@ const isQuotaError = (e: unknown) =>
  * vẫn không đủ → trả về 'quota' để app báo nhẹ.
  */
 export function saveWorkspace(ws: Omit<SavedWorkspace, 'version' | 'savedAt'>): 'ok' | 'trimmed' | 'quota' | 'error' {
-  const write = (tabStates: Record<string, GradeTabState>) =>
-    localStorage.setItem(WORKSPACE_KEY, JSON.stringify({ ...ws, tabStates, version: VERSION, savedAt: Date.now() }));
+  const write = (tabStates: Record<string, GradeTabState>) => {
+    const packed = packAssets(tabStates);
+    localStorage.setItem(WORKSPACE_KEY, JSON.stringify({
+      ...ws, tabStates: packed.body, assets: packed.assets, version: VERSION, savedAt: Date.now(),
+    }));
+  };
   try {
     write(ws.tabStates);
     return 'ok';
@@ -122,6 +159,8 @@ export function clearWorkspace(): void {
 export function loadHistory(): ExamHistoryItem[] {
   try {
     const parsed = JSON.parse(localStorage.getItem(HISTORY_KEY) || '[]');
+    // Dạng mới { items, assets } (ảnh học liệu tách riêng); dạng cũ là mảng
+    if (isObject(parsed) && Array.isArray(parsed.items)) return sanitizeHistory(unpackAssets(parsed.items, parsed.assets));
     return sanitizeHistory(parsed);
   } catch {
     return [];
@@ -142,7 +181,8 @@ export function saveHistory(items: ExamHistoryItem[]): { saved: ExamHistoryItem[
   let list = items.slice(0, HISTORY_LIMIT);
   while (true) {
     try {
-      localStorage.setItem(HISTORY_KEY, JSON.stringify(list));
+      const packed = packAssets(list);
+      localStorage.setItem(HISTORY_KEY, JSON.stringify(packed.assets.length ? { items: packed.body, assets: packed.assets } : list));
       return { saved: list, dropped: items.length - list.length };
     } catch (e) {
       if (!isQuotaError(e) || list.length === 0) return { saved: list, dropped: items.length - list.length };

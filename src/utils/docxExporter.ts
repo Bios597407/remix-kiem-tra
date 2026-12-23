@@ -16,6 +16,10 @@ import {
 import { QuestionItem, ExamConfig, SubStatement } from '../types/exam';
 import { answerOrMissing, assertAnswerIntegrity, trueFalseMark } from './answerIntegrity';
 import { latexTextToUnicode } from './latexToUnicode';
+import { materialDocxBlocks, sourceListDocxBlocks, templateMaterialOptions } from './materialDocx';
+import { assertExamRelease, ReleaseContext } from './releaseGate';
+import { buildExamTemplateDocx } from './examTemplateDocx';
+import { stripXmlInvalid } from './examTemplate';
 
 /**
  * Clean LaTeX / Markdown math into clean readable Unicode text for Word
@@ -24,7 +28,8 @@ export function formatLatexToUnicode(text: string): string {
   if (!text) return '';
 
   // Công thức ($...$, $$...$$, \(...\), \[...\]) và lệnh LaTeX → Unicode, đọc theo lệnh nguyên vẹn
-  let cleaned = latexTextToUnicode(text);
+  // (bỏ ký tự không hợp lệ XML trước để file .docx luôn mở được)
+  let cleaned = latexTextToUnicode(stripXmlInvalid(text));
 
   // Strip markdown bold / italic markers
   cleaned = cleaned.replace(/\*\*([^*]+)\*\*/g, '$1').replace(/\*([^*]+)\*/g, '$1');
@@ -1750,6 +1755,8 @@ export function buildStandardFormDocx(
         })
       );
 
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
+
       // Render 4 options: 2 options per line in borderless 2-column table if short, or 1 per line
       if (q.options && q.options.length >= 4) {
         const rawOpts = q.options.slice(0, 4).map((opt, i) => {
@@ -1907,6 +1914,7 @@ export function buildStandardFormDocx(
         })
       );
 
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
       if (q.subItems && q.subItems.length > 0) {
         q.subItems.forEach((sub) => {
           children.push(
@@ -1981,6 +1989,7 @@ export function buildStandardFormDocx(
           ],
         })
       );
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
     }
   }
 
@@ -2028,6 +2037,7 @@ export function buildStandardFormDocx(
           ],
         })
       );
+      children.push(...materialDocxBlocks(q.material, contentW_dxa, { teacher: mode === 'full' }));
     }
   }
 
@@ -2603,6 +2613,8 @@ export function buildStandardFormDocx(
     }
   }
 
+  if (mode === 'full') children.push(...sourceListDocxBlocks(questions, contentW_dxa));
+
   // Final document assembly
   return new Document({
     styles: {
@@ -2647,10 +2659,14 @@ export function buildStandardFormDocx(
 export async function downloadStandardFormDocx(
   config: ExamConfig,
   questions: QuestionItem[],
-  options: DocxExportOptions = {}
+  options: DocxExportOptions,
+  /** Cổng phát hành: tính lại toàn bộ luật (đáp án, đặc tả, 6 nguyên tắc) tại lúc xuất. */
+  release: ReleaseContext
 ): Promise<void> {
+  assertExamRelease(release, questions);
   assertAnswerIntegrity(questions);
-  const doc = buildStandardFormDocx(config, questions, options);
+  // Dựng theo form chuẩn (PHẦN 1 đề + PHẦN 2 đáp án; examOnly = chỉ PHẦN 1) — xem examTemplateDocx.ts
+  const doc = buildExamTemplateDocx(config, questions, { ...options, ...templateMaterialOptions });
   const blob = await Packer.toBlob(doc);
 
   const rawSubject = (config.customSubject || config.subject || 'MonHoc').trim();

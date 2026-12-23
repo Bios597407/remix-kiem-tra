@@ -430,6 +430,61 @@ export function runCv7991Audit(
       : 'LỖI: Số liệu tổng ở hàng cuối Bản đặc tả không khớp với Ma trận!',
   });
 
+  // --- K16 [ERROR]: Luật P4 — mỗi phần có câu phải có ≥ 1 câu/ý mức Vận dụng ---
+  // Phần II (Đúng/Sai) tính theo ý (lệnh hỏi), như cách đếm của CV 7991.
+  const PART_OF: Array<{ dang: QuestionType; ten: string }> = [
+    { dang: 'NLC', ten: 'Phần I (nhiều lựa chọn)' },
+    { dang: 'DS', ten: 'Phần II (Đúng/Sai, tính theo ý)' },
+    { dang: 'TLN', ten: 'Phần III (trả lời ngắn)' },
+    { dang: 'TL', ten: 'Tự luận' },
+  ];
+  const partStats = PART_OF.map((p) => {
+    const rows = cauList.filter((c) => c && c.dang === p.dang);
+    const vdRows = rows.filter((c) => c.muc === 'VanDung');
+    const vdQuestions = p.dang === 'DS' || p.dang === 'TL'
+      ? new Set(vdRows.map((c) => c.cauSo ?? c.id)).size
+      : vdRows.length;
+    return { ...p, count: rows.length, vd: vdRows.length, vdQuestions };
+  }).filter((p) => p.count > 0);
+  const missingVd = partStats.filter((p) => p.vd === 0);
+  const vdContentExists = allNoiDung.some((nd) => getAvailableLevelsForNoiDung(nd.noiDung).VanDung);
+  const k16Fix = !vdContentExists
+    ? 'Chưa nội dung nào có YCCĐ mức Vận dụng: bổ sung YCCĐ mức Vận dụng cho nội dung (không được xếp câu Vận dụng vào YCCĐ thấp hơn — K8).'
+    : luat.vanDungTarget <= 0
+      ? 'Mục tiêu điểm Vận dụng đang bằng 0: đặt mục tiêu điểm Vận dụng > 0 (vd mẫu 3-4-3).'
+      : 'Đổi mẫu/cấu hình (số câu, đơn giá, mục tiêu điểm theo mức) để bộ phân bổ đặt được ≥ 1 câu Vận dụng vào mỗi phần, hoặc khi sửa tay bảng câu thì đổi một câu/ý của phần đó sang mức Vận dụng ở nội dung có YCCĐ mức Vận dụng.';
+  checks.push({
+    id: 'K16',
+    ten: 'Mỗi phần có câu đều có câu/ý mức Vận dụng (nguyên tắc 4 – phân hóa học sinh giỏi)',
+    type: 'ERROR',
+    passed: missingVd.length === 0,
+    cauTrucNhap: '≥ 1 câu/ý Vận dụng mỗi phần (khuyến nghị 1–2 câu)',
+    demDuoc: partStats.map((p) => `${p.ten}: ${p.vd} vị trí VD`).join('; ') || 'Chưa có câu',
+    formula: 'Với mỗi dạng có câu: đếm số dòng mức Vận dụng (Đúng/Sai đếm theo ý)',
+    sourceLabel: 'Quy tắc của ứng dụng',
+    calcMethod: 'Code tính',
+    details: missingVd.length === 0
+      ? 'ĐẠT: Mọi phần có câu đều có câu/ý mức Vận dụng để học sinh giỏi thể hiện tư duy vận dụng.'
+      : `LỖI: ${missingVd.map((p) => `${p.ten} có ${p.count} vị trí nhưng không có câu mức Vận dụng`).join('; ')}. Cách chỉnh: ${k16Fix}`,
+  });
+
+  // --- K17 [WARNING]: Hơn 2 câu Vận dụng trong một phần (khuyến nghị 1–2) ---
+  const overVd = partStats.filter((p) => p.vdQuestions > 2);
+  checks.push({
+    id: 'K17',
+    ten: 'Số câu Vận dụng mỗi phần theo khuyến nghị 1–2 câu',
+    type: 'WARNING',
+    passed: overVd.length === 0,
+    cauTrucNhap: '1–2 câu Vận dụng mỗi phần',
+    demDuoc: partStats.map((p) => `${p.ten}: ${p.vdQuestions} câu VD`).join('; ') || 'Chưa có câu',
+    formula: 'Đếm số câu (Đúng/Sai, tự luận theo câu lớn) mức Vận dụng trong từng phần',
+    sourceLabel: 'Quy tắc của ứng dụng',
+    calcMethod: 'Code tính',
+    details: overVd.length === 0
+      ? 'ĐẠT: Mỗi phần có không quá 2 câu Vận dụng.'
+      : `CẢNH BÁO: ${overVd.map((p) => `${p.ten} có ${p.vdQuestions} câu Vận dụng`).join('; ')} (khuyến nghị 1–2; với đơn giá 0,25 và mục tiêu 4,0/3,0/3,0 điểm, Phần I phải có bội số 4 câu Vận dụng). Đánh dấu 1–2 câu "vận dụng cao" trong đề để phân hóa.`,
+  });
+
   const errorCount = checks.filter((c) => c.type === 'ERROR' && !c.passed).length;
   const warningCount = checks.filter((c) => c.type === 'WARNING' && !c.passed).length;
   const passed = errorCount === 0;

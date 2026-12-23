@@ -10,6 +10,14 @@ import {
   formatAnswerIntegrityIssues,
   MISSING_RUBRIC_MESSAGE,
 } from '../utils/answerIntegrity';
+import { sourceGateError, MIN_QUOTE_WORDS } from '../utils/sourceMatcher';
+import {
+  subjectProfile,
+  CONTEXT_LABELS,
+  EXTENSION_MAX_RATIO,
+  CONTEXT_MIN_RATIO,
+  MIN_VISUAL_QUESTIONS,
+} from '../utils/examPrinciples';
 
 export interface GenerationProgressCallback {
   (step: number, message: string): void;
@@ -40,27 +48,11 @@ export async function generateExamQuestions(
 
   onProgress?.(4, `Đang gọi Gemini AI (${DEFAULT_MODEL}) để biên soạn đề thi thực tế...`);
 
-  const cleanKey = (k?: string) => {
-    if (!k) return '';
-    const trimmed = k.trim();
-    if (trimmed === 'undefined' || trimmed === 'null' || trimmed === '""') return '';
-    return trimmed;
-  };
+  // Luật cứng nguyên tắc 1: không có tài liệu SGK có chữ → không tạo đề (không để AI dựa trí nhớ)
+  const gate = sourceGateError(config.uploadedDocs);
+  if (gate) throw new Error(gate);
 
-  const userKey =
-    cleanKey(apiKey) ||
-    cleanKey(localStorage.getItem('exam_ai_gemini_key_v2') || '') ||
-    cleanKey(localStorage.getItem('exam_ai_gemini_key') || '') ||
-    cleanKey(localStorage.getItem('gemini_api_key') || '');
-
-  const envKey =
-    cleanKey(import.meta.env.VITE_GEMINI_API_KEY as string) ||
-    (typeof process !== 'undefined'
-      ? cleanKey(process.env?.GEMINI_API_KEY) || cleanKey(process.env?.VITE_GEMINI_API_KEY)
-      : '');
-
-  const activeApiKey = userKey || envKey;
-
+  const activeApiKey = resolveApiKey(apiKey);
   if (!activeApiKey) {
     throw new Error(
       'Chưa thể kết nối tới Google AI Studio! Vui lòng nhấn nút "🔑 Cấu hình API Key" trên thanh Header để nhập Gemini API Key cá nhân.'
@@ -110,9 +102,35 @@ export async function generateExamQuestions(
   }
 }
 
+/** Khóa Gemini: ưu tiên khóa người dùng nhập, sau đó biến môi trường. */
+export function resolveApiKey(apiKey?: string): string {
+  const cleanKey = (k?: string) => {
+    if (!k) return '';
+    const trimmed = k.trim();
+    if (trimmed === 'undefined' || trimmed === 'null' || trimmed === '""') return '';
+    return trimmed;
+  };
+  const read = (key: string) => {
+    try {
+      return localStorage.getItem(key) || '';
+    } catch {
+      return '';
+    }
+  };
+  const userKey = cleanKey(apiKey) || cleanKey(read('exam_ai_gemini_key_v2')) || cleanKey(read('exam_ai_gemini_key'))
+    || cleanKey(read('gemini_api_key'));
+  const envKey =
+    cleanKey(import.meta.env?.VITE_GEMINI_API_KEY as string) ||
+    (typeof process !== 'undefined'
+      ? cleanKey(process.env?.GEMINI_API_KEY) || cleanKey(process.env?.VITE_GEMINI_API_KEY)
+      : '');
+  return userKey || envKey;
+}
+
 export function translateErrorToVietnamese(errorText: string): string {
   const lower = String(errorText).toLowerCase();
-  if (lower.startsWith('ai trả về đề thiếu đáp án')) return errorText;
+  if (lower.startsWith('ai trả về đề thiếu đáp án') || lower.startsWith('chưa tải tài liệu sgk')
+    || lower.startsWith('tài liệu đã tải') || lower.startsWith('ai trả về thiếu câu')) return errorText;
 
   if (
     lower.includes('api_key_invalid') ||
@@ -273,9 +291,7 @@ ${tlCau.map((c, i) => {
 `;
   }
 
-  const noDocumentInstruction = !referenceContext.trim()
-    ? `BẮT BUỘC: Giáo viên KHÔNG tải tài liệu đính kèm. Bạn BẮT BUỘC phải dựa đúng vào kiến thức chuẩn Sách Giáo Khoa môn ${subject}, Lớp ${config.grade}, Bộ sách "${config.textbook}" thuộc Chương trình GDPT 2018 Việt Nam để biên soạn câu hỏi chuyên môn thực tế, có chiều sâu.`
-    : '';
+  const principlesInstruction = buildPrinciplesInstruction(subject, (config.uploadedDocs ?? []).map((d) => d.name));
 
   const isPrimary = config.gradeLevel === 'primary' || Number(config.grade) <= 5;
   const isVan = subject.toLowerCase().includes('văn') || subject.toLowerCase().includes('ngữ văn');
@@ -350,7 +366,7 @@ Nhiệm vụ: Hãy biên soạn DUY NHẤT MỘT (01) BỘ ĐỀ KIỂM TRA GỐ
 - Bộ sách: ${config.textbook} | Thời gian: ${config.durationMinutes} phút
 ${isEquivalent ? 'CHÚ Ý: Chế độ TẠO ĐỀ TƯƠNG ĐƯƠNG (Đề B): Giữ nguyên ma trận nhưng thay mới 100% số liệu và ngữ cảnh.' : ''}
 
-${noDocumentInstruction}
+${principlesInstruction}
 
 ${tierPromptRules}
 
@@ -384,7 +400,15 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
       {"step": "Bước 1", "point": 1.0, "detail": "..."},
       {"step": "Bước 2", "point": 1.0, "detail": "..."},
       {"step": "Bước 3", "point": 1.0, "detail": "..."}
-    ]
+    ],
+    "source": {"tai_lieu": "tên tệp tài liệu đã tải", "bai": "Bài ... (tên bài SGK)", "muc": "Mục ...", "tham_chieu": "Hình/Hoạt động/Thí nghiệm/Bảng ... trong SGK", "trich": "đoạn trích NGUYÊN VĂN ≥ ${MIN_QUOTE_WORDS} từ chép đúng từ tài liệu"},
+    "isExtension": false,
+    "context": "san_xuat" | "thi_nghiem" | "hien_tuong" | "thuc_te" | "ngu_lieu" | "ly_thuyet",
+    "material": null hoặc {"type": "bang", "title": "...", "table": {"headers": ["...", "..."], "rows": [["...", "..."]]}, "sourceNote": "căn cứ: Bảng ... SGK / số liệu thí nghiệm ... SGK"}
+              hoặc {"type": "do_thi", "title": "...", "chart": {"xLabel": "...", "yLabel": "...", "series": [{"name": "...", "points": [[0, 20], [2, 35]]}]}, "sourceNote": "..."}
+              hoặc {"type": "hinh" | "so_do", "title": "...", "figureRef": "Hình ... SGK (giáo viên sẽ gắn ảnh thật)", "sourceNote": "..."},
+    "highDifferentiation": false,
+    "thinkingNote": "vì sao câu khó ở yêu cầu tư duy (bắt buộc với câu vận dụng cao)"
   }
 ]
 `;
@@ -415,6 +439,30 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
 }
 
 
+
+const KHTN_TREND = `XU HƯỚNG ĐỀ KIỂM TRA MÔN KHOA HỌC TỰ NHIÊN (bắt buộc tuân theo): tập trung khai thác sâu kĩ năng thực hành thí nghiệm và khả năng giải thích các hiện tượng tự nhiên trong đời sống; loại bỏ lối tiếp cận lí thuyết giáo điều, hàn lâm; câu hỏi mang tính ứng dụng, tích hợp hệ thống thí nghiệm trong SGK cùng hình ảnh minh họa trực quan, sắc nét; không bỏ qua phân tích đồ thị hay bảng biến thiên để bổ sung minh chứng cho lời giải thích/câu trả lời; mỗi phần bố trí 1–2 câu vận dụng cao để phân hóa sâu, bảo đảm điểm 10 là thước đo cho học sinh có tư duy vượt trội.`;
+
+/** Đoạn prompt "SÁU NGUYÊN TẮC — LUẬT CỨNG" theo hồ sơ môn. */
+export function buildPrinciplesInstruction(subject: string, docNames: string[] = []): string {
+  const profile = subjectProfile(subject);
+  const allowed = profile.allowed.map((c) => `"${c}" (${CONTEXT_LABELS[c]})`).join(', ');
+  const required = profile.required.length
+    ? `\n   - Bắt buộc có ít nhất 1 câu mỗi loại bối cảnh: ${profile.required.map((c) => `"${c}"`).join(', ')}.`
+    : '';
+  return `
+=== SÁU NGUYÊN TẮC RA ĐỀ — LUẬT CỨNG (app sẽ tự kiểm từng câu, câu vi phạm bị khóa xuất) ===
+CHỈ ĐƯỢC dùng kiến thức, hình ảnh, hoạt động, thí nghiệm, số liệu, dẫn chứng CÓ TRONG TÀI LIỆU SGK ĐÃ TẢI${docNames.length ? ` (${docNames.join('; ')})` : ''}. KHÔNG dựa trí nhớ, KHÔNG hư cấu, KHÔNG xa rời thực tế.
+1. Bám sát kiến thức, hình ảnh và hoạt động học tập trong SGK; có thể MỞ RỘNG ra ngoài nhưng câu mở rộng phải đặt "isExtension": true, vẫn neo vào kiến thức SGK có trích dẫn, và không quá ${EXTENSION_MAX_RATIO * 100}% số câu/số điểm.
+   - MỖI câu bắt buộc có "source": tên tệp ("tai_lieu"), bài, mục, hình/hoạt động/thí nghiệm ("tham_chieu") và "trich" là đoạn CHÉP NGUYÊN VĂN ≥ ${MIN_QUOTE_WORDS} từ liên tiếp từ tài liệu (không diễn giải, không sửa chữ). App sẽ dò đoạn trích trong tài liệu; không tìm thấy là câu bị khóa.
+2. Môn ${profile.label}: ${profile.promptGuide}
+   - Ghi "context" cho mỗi câu, một trong: ${allowed}, hoặc "ly_thuyet" nếu chỉ hỏi lí thuyết.
+   - MỌI câu Vận dụng và ít nhất ${CONTEXT_MIN_RATIO * 100}% số câu toàn đề phải có bối cảnh thực tế thuộc danh sách trên (không phải "ly_thuyet").${required}
+3. Khai thác hình ảnh, sơ đồ, bảng dữ liệu hoặc đồ thị CÓ CĂN CỨ: ít nhất ${MIN_VISUAL_QUESTIONS} câu có "material"${profile.needsDataVisual ? ', trong đó ≥ 1 bảng số liệu ("bang") hoặc đồ thị ("do_thi") để phân tích làm minh chứng' : ''}. Mỗi "material" phải có "sourceNote" nêu căn cứ (Bảng/Hình/thí nghiệm nào trong SGK). Bảng và đồ thị: chép đúng số liệu từ tài liệu. Hình/sơ đồ: CHỈ ghi "figureRef" là tên hình có thật trong SGK (giáo viên sẽ gắn ảnh thật), TUYỆT ĐỐI không tự vẽ/tạo hình. Không viết "hình bên/bảng sau/đồ thị dưới đây" nếu câu không có "material" tương ứng.
+4. Học sinh trung bình làm được phần cơ bản (câu Biết), học sinh khá thể hiện khả năng hiểu (câu Hiểu), học sinh giỏi có cơ hội thể hiện tư duy vận dụng: trong MỖI phần đánh dấu 1–2 câu ở vị trí mức Vận dụng là "highDifferentiation": true (vận dụng cao) và ghi "thinkingNote" nêu rõ yêu cầu tư duy (suy luận nhiều bước, phân tích số liệu, giải quyết tình huống mới).
+5. Câu phân hóa khó ở YÊU CẦU TƯ DUY, không khó do diễn đạt đánh đố: không phủ định kép; từ phủ định trong lệnh hỏi phải viết HOA (KHÔNG, SAI); câu dẫn ngắn gọn (Phần I ≤ 100 từ, số liệu dài đưa vào bảng); không dùng phương án "tất cả các đáp án trên", "không có đáp án nào đúng", "cả A và B"; 4 phương án không trùng nhau.
+6. Không trùng lặp kiến thức: mỗi câu hỏi một khía cạnh khác nhau, các câu cùng YCCĐ phải khác tình huống; mức nhận thức của từng câu phải ĐÚNG mức ghi trong bảng phân bổ (một chuyên gia độc lập sẽ chấm lại mức từng câu).
+${profile.group === 'khtn' ? `\n${KHTN_TREND}\n` : ''}`;
+}
 
 function extractQuestionArray(parsed: unknown): QuestionItem[] | null {
   if (!parsed) return null;
@@ -544,8 +592,6 @@ export function ensureExactQuestionCount(
   const p3 = cauList && cauList.length > 0 ? cauList.filter(c => c.dang === 'TLN').length : (luat?.tlnCount ?? config.sectionCounts.part3 ?? 0);
   const p4 = cauList && cauList.length > 0 ? new Set(cauList.filter(c => c.dang === 'TL').map(c => c.cauSo || 1)).size : (luat?.tlCount ?? config.sectionCounts.part4 ?? 3);
 
-  const topic = config.topicTitle || config.customSubject || config.subject || 'Kiến thức trọng tâm';
-
   // 1. Strictly normalize part and type for all input questions
   const normalized = (Array.isArray(questions) ? questions : [])
     .filter(q => q && (safeString(q.question).trim().length > 1 || (q.part === 'part4' && q.essayParts?.length)))
@@ -585,103 +631,17 @@ export function ensureExactQuestionCount(
   const part3 = normalized.filter((q) => q.part === 'part3');
   const part4 = normalized.filter((q) => q.part === 'part4');
 
-  if (cauList?.length) {
-    const parts = [
-      { questions: part1, expected: p1, label: 'nhiều lựa chọn' },
-      { questions: part2, expected: p2, label: 'Đúng–Sai' },
-      { questions: part3, expected: p3, label: 'trả lời ngắn' },
-      { questions: part4, expected: p4, label: 'tự luận' },
-    ];
-    const mismatch = parts.filter((part) => part.questions.length !== part.expected);
-    if (mismatch.length) {
-      throw new Error(`Đề chưa đúng cấu trúc: ${mismatch.map((part) =>
-        `phần ${part.label} cần ${part.expected} câu, nhận được ${part.questions.length}`).join('; ')}.`);
-    }
-  }
-
-  // Fix Part 1
-  while (part1.length < p1) {
-    const idx = part1.length + 1;
-    part1.push({
-      id: `q_p1_fill_${Date.now()}_${idx}`,
-      part: 'part1',
-      type: 'mcq_single',
-      level: idx % 2 === 0 ? 'Thông hiểu' : 'Nhận biết',
-      topic,
-      question: `Cho chủ đề ${topic}, khẳng định nào sau đây là ĐÚNG khi xét tính chất cốt lõi của bài toán?`,
-      options: [
-        'Phương án A: Khẳng định đúng chuẩn bản chất kiến thức GDPT 2018.',
-        'Phương án B: Nhầm lẫn giữa khái niệm giả thiết và kết luận.',
-        'Phương án C: Bỏ quên điều kiện xác định cơ bản.',
-        'Phương án D: Tính toán sai dấu và đơn vị đo.',
-      ],
-      correctAnswer: 'A',
-      explanation: 'Phương án A đúng theo định lý và chuẩn kiến thức GDPT 2018.',
-      distractorAnalysis: {
-        B: 'Sai do nhầm lẫn điều kiện.',
-        C: 'Sai do thiếu điều kiện xác định.',
-        D: 'Sai do tính toán sai dấu.',
-      },
-      score: 0.25,
-    });
-  }
-
-  // Fix Part 2
-  while (part2.length < p2) {
-    const idx = part2.length + 1;
-    part2.push({
-      id: `q_p2_fill_${Date.now()}_${idx}`,
-      part: 'part2',
-      type: 'true_false_group',
-      level: 'Thông hiểu',
-      topic,
-      question: `Cho bối cảnh bài toán thuộc chủ đề ${topic}. Mức độ đúng/sai của các nhận định sau:`,
-      subItems: [
-        { id: 'a', label: 'a', statement: 'Mệnh đề a mô tả đúng định lý cốt lõi.', isCorrect: true, explanation: 'Mệnh đề a đúng.' },
-        { id: 'b', label: 'b', statement: 'Mệnh đề b khẳng định đúng tính chất.', isCorrect: true, explanation: 'Mệnh đề b đúng.' },
-        { id: 'c', label: 'c', statement: 'Mệnh đề c vi phạm điều kiện xác định.', isCorrect: false, explanation: 'Mệnh đề c sai.' },
-        { id: 'd', label: 'd', statement: 'Mệnh đề d tính toán sai đơn vị.', isCorrect: false, explanation: 'Mệnh đề d sai.' },
-      ],
-      correctAnswer: 'a:Đ | b:Đ | c:S | d:S',
-      explanation: 'Giải thích tổng quan các nhận định a, b, c, d.',
-      score: 1.0,
-    });
-  }
-
-  // Fix Part 3
-  while (part3.length < p3) {
-    const idx = part3.length + 1;
-    part3.push({
-      id: `q_p3_fill_${Date.now()}_${idx}`,
-      part: 'part3',
-      type: 'short_answer',
-      level: 'Vận dụng',
-      topic,
-      question: `Xét bài toán thuộc chủ đề ${topic}. Tính giá trị biểu thức $S$ và điền kết quả số làm tròn đến hàng phần mười.`,
-      correctAnswer: '12.5',
-      explanation: 'Áp dụng công thức giải nhanh thu được kết quả $S = 12.5$.',
-      score: 0.5,
-    });
-  }
-
-  // Fix Part 4
-  while (part4.length < p4) {
-    const idx = part4.length + 1;
-    part4.push({
-      id: `q_p4_fill_${Date.now()}_${idx}`,
-      part: 'part4',
-      type: 'essay',
-      level: 'Vận dụng cao',
-      topic,
-      question: `Trình bày chi tiết các bước giải bài toán thực tế thuộc chủ đề ${topic}.`,
-      correctAnswer: 'Hướng dẫn chấm tự luận chi tiết.',
-      explanation: 'Giải thích chi tiết quy trình giải.',
-      rubric: [
-        { step: 'Bước 1', point: 0.5, detail: 'Lập biểu thức và đặt điều kiện' },
-        { step: 'Bước 2', point: 1.0, detail: 'Biến đổi, tính toán và kết luận' },
-      ],
-      score: 1.5,
-    });
+  // Không bịa câu đệm: thiếu câu so với cấu trúc → báo lỗi để giáo viên tạo lại (thừa câu thì cắt bớt như cũ)
+  const parts = [
+    { questions: part1, expected: p1, label: 'nhiều lựa chọn' },
+    { questions: part2, expected: p2, label: 'Đúng–Sai' },
+    { questions: part3, expected: p3, label: 'trả lời ngắn' },
+    { questions: part4, expected: p4, label: 'tự luận' },
+  ];
+  const mismatch = parts.filter((part) => part.questions.length < part.expected);
+  if (mismatch.length) {
+    throw new Error(`Đề chưa đúng cấu trúc: ${mismatch.map((part) =>
+      `phần ${part.label} cần ${part.expected} câu, nhận được ${part.questions.length}`).join('; ')}. Hãy tạo lại đề (app không tự bịa câu bù).`);
   }
 
   // Trim excesses if any to match exact section count
