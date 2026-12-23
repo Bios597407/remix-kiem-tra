@@ -18,13 +18,20 @@ const ALL_PRESETS = { ...PRESETS, ...LEGACY_TLN_PRESETS };
 import { runCv7991Audit } from '../utils/cv7991Audit';
 import { ensureExactQuestionCount, applyScoringRules, mergeTfExplanationPatches, buildDsLevelRulePrompt, buildReferenceDocs, pdfTextDocNote, SCAN_DOC_PROMPT, scanDocNote } from '../services/aiGenerator';
 import { exportToAzotaFormat } from '../utils/azotaExporter';
-import { buildStandardExamDocx } from '../utils/docxExporter';
+import { buildStandardExamDocx, buildStandardFormDocx } from '../utils/docxExporter';
+import { Packer } from 'docx';
+import JSZip from 'jszip';
+import { templateMaterialOptions } from '../utils/materialDocx';
+import { buildExamTemplateDocx } from '../utils/examTemplateDocx';
+import { attachFigureToAll, figureGroupKey, figureNumber, questionsMissingFigure } from '../utils/figureShare';
+import { safeFileName } from '../utils/downloadFile';
+import { docxImageSize } from '../utils/materialRender';
 import { generateShuffledCodes } from '../utils/examShuffler';
 import {
   checkQuote, isScanDoc, migrateLegacyScanDoc, readableDocs, SCAN_DOC_LABEL, SCAN_NEEDS_RELOAD_MESSAGE, sourceGateError,
 } from '../utils/sourceMatcher';
 import { cacheFileObject, releaseCachedFile } from '../utils/memoryManager';
-import { checkExamPrinciples, wordingIssues, questionContentHash, questionsNeedingReview } from '../utils/examPrinciples';
+import { checkExamPrinciples, groupMissingFigureIssues, wordingIssues, questionContentHash, questionsNeedingReview } from '../utils/examPrinciples';
 import { isScannedPdf, parseUploadedFile, scanUpload } from '../utils/fileParser';
 import { answerIntegrityError, checkAnswerIntegrity } from '../utils/answerIntegrity';
 import {
@@ -1877,6 +1884,103 @@ export async function runAiPageReaderFlowTests(): Promise<TestGroupResult> {
 }
 
 /**
+ * 15. MỘT HÌNH DÙNG CHO NHIỀU CÂU: gắn ảnh một lần cho mọi câu cùng hình; xuất Word in hình một lần ở câu đầu tiên dùng hình
+ *     (theo thứ tự của từng đề/mã đề), câu sau in "(Xem Hình … ở Câu k, Phần …)"; luật P3 vẫn tính là câu hình vẽ.
+ */
+export async function runSharedFigureTests(): Promise<TestGroupResult> {
+  const logs: string[] = [];
+  let passed = 0;
+  let total = 0;
+  const check = (label: string, ok: boolean, detail = '') => {
+    total++;
+    if (ok) passed++;
+    logs.push(`${label}: ${ok ? 'ĐẠT' : 'THẤT BẠI'}${detail ? ` (${detail})` : ''}`);
+  };
+  check('Chuẩn hóa số hình: "Hình 11.2" = "hình 11,2" = "H11.2" = "H.11.2 SGK"; "Hình 11.12" khác; "sơ đồ" không số → không có',
+    ['Hình 11.2 SGK Công nghệ 11 – trang 54', 'hình 11,2', 'H11.2', 'H.11.2 SGK'].every((t) => figureNumber(t) === '11.2')
+    && figureNumber('Hình 11.12') === '11.12' && figureNumber('Sơ đồ quá trình sản xuất') === undefined && figureNumber('Thép C45') === undefined);
+  const refs = ['Hình 11.2 SGK Công nghệ 11 – trang 54', 'hình 11,2', 'H11.2', 'Hình 11.2'];
+  const fig = (i: number) => ({ type: 'so_do' as const, title: 'Sơ đồ quá trình sản xuất cơ khí', figureRef: refs[i % refs.length], sourceNote: 'Hình 11.2 SGK' });
+  const mcqQ = (i: number, material: QuestionItem['material']) => ({
+    id: `f${i}`, part: 'part1', type: 'mcq_single', level: 'Biết', topic: 'Bài 11', question: `Q${i}: Theo Hình 11.2, bước thứ ${i} là gì?`,
+    options: ['Chế tạo phôi', 'Gia công', 'Xử lí', 'Lắp ráp'], correctAnswer: 'ABCD'[i % 4], explanation: '', score: 0.25, material,
+    source: { bai: 'Bài 11', muc: 'I', trich: 'Hình 11.2 trình bày sơ đồ tổng quát của quá trình sản xuất cơ khí.' },
+  }) as unknown as QuestionItem;
+  const IMG = { dataUrl: 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==', width: 800, height: 1200, name: 'hinh_11_2.png' };
+  const other = { ...fig(0), figureRef: 'Hình 11.3', title: 'Hình 11.3' };
+  const qs = [...Array.from({ length: 14 }, (_, i) => mcqQ(i + 1, fig(i))), mcqQ(15, other)];
+  const issues = checkExamPrinciples(qs, { subject: 'Công nghệ', docs: [] }).issues.filter((i) => i.principle === 'P3');
+  const rows = groupMissingFigureIssues(issues);
+  const figRows = rows.filter((r) => r.kind === 'figure');
+  check('Bảng kiểm định P3: 14 câu chưa gắn Hình 11.2 gom thành 1 dòng "Hình 11.2 — 14 câu"; Hình 11.3 dòng riêng',
+    figRows.length === 2 && figRows[0].kind === 'figure' && figRows[0].label === 'Hình 11.2' && figRows[0].issues.length === 14
+    && figRows[1].kind === 'figure' && figRows[1].label === 'Hình 11.3' && figRows[1].issues.length === 1,
+    figRows.map((r) => (r.kind === 'figure' ? `${r.label}:${r.issues.length}` : '')).join(', '));
+  const key = figureGroupKey(qs[0].material)!;
+  const updated = attachFigureToAll(qs, key, IMG);
+  check('Gắn một lần: 14 câu cùng Hình 11.2 (mọi cách ghi) được gắn ảnh, câu Hình 11.3 không bị gắn',
+    updated.length === 14 && updated.every((q) => q.material?.image?.dataUrl === IMG.dataUrl) && !updated.some((q) => q.id === 'f15'));
+  const after = qs.map((q) => updated.find((u) => u.id === q.id) ?? q);
+  check('Câu đã có ảnh không bị ghi đè; câu đang sửa được loại khỏi danh sách "cùng hình"',
+    questionsMissingFigure(after, key).length === 0 && questionsMissingFigure(qs, key, 'f1').length === 13);
+  const p3After = checkExamPrinciples(after.slice(0, 14), { subject: 'Công nghệ', docs: [] }).issues
+    .filter((i) => i.principle === 'P3' && /cứ 3 câu|chưa gắn ảnh/.test(i.message));
+  check('Luật P3 không đổi: câu dùng chung hình vẫn tính là câu hình vẽ (không báo thiếu hình)', p3After.length === 0, p3After.map((i) => i.message).join(' | '));
+
+  const cfg: ExamConfig = {
+    schoolName: 'Trường Test', examTitle: 'Đề kiểm tra thử', examType: 'Giữa kì 1', gradeLevel: 'THPT', grade: '11', subject: 'Công nghệ',
+    textbook: 'Kết nối tri thức', durationMinutes: 45, totalScore: 10, academicYear: '2026 - 2027', luat: PRESETS['3-4-3'].luat,
+    nangLuc: [], uploadedDocs: [], sectionCounts: { part1: 14, part2: 0, part3: 0, part4: 0 },
+  };
+  const docxInfo = async (doc: import('docx').Document) => {
+    const zip = await JSZip.loadAsync(await Packer.toBuffer(doc));
+    const xml = await zip.file('word/document.xml')!.async('string');
+    const text = Array.from(xml.matchAll(/<w:t[^>]*>([^<]*)<\/w:t>/g)).map((m) => m[1]).join('');
+    return { media: Object.keys(zip.files).filter((f) => f.startsWith('word/media/') && !zip.files[f].dir).length, drawings: (xml.match(/<w:drawing>/g) ?? []).length, xml, text };
+  };
+  const only14 = after.slice(0, 14);
+  const plain = only14.map((q) => ({ ...q, material: undefined }));
+  for (const mode of ['examOnly', 'full'] as const) {
+    const base = await docxInfo(buildExamTemplateDocx(cfg, plain, { mode, examCode: '101', ...templateMaterialOptions }));
+    const d = await docxInfo(buildExamTemplateDocx(cfg, only14, { mode, examCode: '101', ...templateMaterialOptions }));
+    check(`Word form chuẩn (${mode === 'full' ? 'đề GV' : 'đề HS'}): 14 câu cùng Hình 11.2 → 1 ảnh; câu sau có dòng "Xem Hình 11.2 ở Câu 1, Phần I"`,
+      d.media === base.media + 1 && d.drawings === base.drawings + 1 && (d.text.match(/\(Xem Hình 11\.2 ở Câu 1, Phần I\)/g) ?? []).length === 13, `ảnh hình=${d.drawings - base.drawings}, tệp ảnh thêm=${d.media - base.media}`);
+  }
+  const tall = docxImageSize(800, 1540);
+  check('Ảnh sơ đồ dọc (800×1540) thu nhỏ giữ tỉ lệ cho vừa một trang (cao ≤ 500 px ≈ 13 cm)', tall.height === 500 && Math.abs(tall.width / tall.height - 800 / 1540) < 0.01, `${tall.width}×${tall.height}`);
+  // Số trang ghi ở tiêu đề "(Đề có N trang)" tính hình dùng chung một lần
+  const pagesShared = buildExamTemplateModel(cfg, only14).part1Pages;
+  const pagesEach = buildExamTemplateModel(cfg, only14.map((q, k) => ({ ...q, material: { ...q.material!, figureRef: `Hình 9.${k + 1}`, image: { ...IMG, dataUrl: `${IMG.dataUrl}${'A'.repeat(0)}#${k}` } } }))).part1Pages;
+  check('"Đề có N trang" tính hình dùng chung một lần (ít trang hơn hẳn khi mỗi câu một hình khác)', pagesShared * 3 < pagesEach, `chung hình: ${pagesShared} trang; 14 hình khác nhau: ${pagesEach} trang`);
+  // Mã trộn: thứ tự khác → hình in ở câu ĐẦU TIÊN của mã đó (Q14 đứng đầu)
+  const shuffled = [...only14].reverse();
+  const ds = await docxInfo(buildExamTemplateDocx(cfg, shuffled, { mode: 'examOnly', examCode: '102', ...templateMaterialOptions }));
+  const c1 = ds.text.indexOf('Câu 1.'); const c2 = ds.text.indexOf('Câu 2.');
+  const firstStem = ds.text.slice(c1, c2);
+  const drawingAt = ds.xml.indexOf('<w:drawing>'); const c2Xml = ds.xml.indexOf('Câu 2.');
+  check('Mã trộn khác thứ tự: hình in ở Câu 1 của mã đó (câu Q14), các câu sau "Xem … ở Câu 1, Phần I"',
+    /Q14/.test(firstStem) && ds.drawings === 1 && drawingAt > 0 && drawingAt < c2Xml && (ds.text.match(/Xem Hình 11\.2 ở Câu 1, Phần I/g) ?? []).length === 13);
+  // Ảnh trùng dữ liệu nhưng ghi tên hình khác (không có số) → vẫn chỉ in một lần
+  const noNum = only14.slice(0, 3).map((q) => ({ ...q, material: { ...q.material!, figureRef: 'Sơ đồ SGK', title: 'Sơ đồ' } }));
+  const dn = await docxInfo(buildExamTemplateDocx(cfg, noNum, { mode: 'examOnly', examCode: '101', ...templateMaterialOptions }));
+  check('Trùng dữ liệu ảnh (không có số hình) → 1 ảnh', dn.drawings === 1 && /Xem Sơ đồ SGK ở Câu 1, Phần I/.test(dn.text));
+  // Bộ dựng Word cũ (buildStandardFormDocx) cũng in một lần
+  const dl = await docxInfo(buildStandardFormDocx(cfg, only14, { mode: 'examOnly', examCode: '101' }));
+  check('Bộ dựng Word cũ (buildStandardFormDocx): 1 ảnh, câu sau có dòng "Xem Hình 11.2"', dl.drawings === 1 && /Xem Hình 11\.2 ở Câu 1, Phần I/.test(dl.text), `ảnh=${dl.drawings}`);
+  check('Tên tệp Word: "Khoi" (không còn "Khoid"), có đuôi .docx; bỏ dấu và kí tự cấm (trình duyệt nào cũng giữ được tên)',
+    safeFileName('Công nghệ_Khoi11_ĐỀ KIỂM TRA: GIỮA KỲ/I_MaDe101.docx') === 'Cong_nghe_Khoi11_DE_KIEM_TRA_GIUA_KYI_MaDe101.docx',
+    safeFileName('Công nghệ_Khoi11_ĐỀ KIỂM TRA: GIỮA KỲ/I_MaDe101.docx'));
+  return {
+    groupName: '15. Một hình dùng cho nhiều câu: gắn một lần, Word in hình một lần',
+    description: 'Chuẩn hóa số hình; gắn một ảnh cho mọi câu cùng hình; P3 gom dòng theo hình; Word (form chuẩn, mã trộn, bộ dựng cũ) chỉ in hình ở câu đầu tiên dùng hình, câu sau ghi "Xem Hình … ở Câu k, Phần …"; luật P3 không đổi.',
+    passed: passed === total,
+    totalRun: total,
+    passedRun: passed,
+    logs,
+  };
+}
+
+/**
  * Execute all test groups
  */
 export function runFullCv7991TestSuite(): FullTestSuiteResult {
@@ -1909,6 +2013,7 @@ export function runFullCv7991TestSuite(): FullTestSuiteResult {
 export async function runFullCv7991TestSuiteAsync(): Promise<FullTestSuiteResult> {
   const base = runFullCv7991TestSuite();
   const flow = await runAiPageReaderFlowTests();
-  const groups = [...base.groups, flow];
+  const shared = await runSharedFigureTests();
+  const groups = [...base.groups, flow, shared];
   return { timestamp: Date.now(), passedAll: groups.every((g) => g.passed), groups };
 }

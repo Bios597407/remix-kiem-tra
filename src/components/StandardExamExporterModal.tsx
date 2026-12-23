@@ -790,7 +790,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
         {/* Modal Bottom Bar */}
         <div className="no-print px-6 py-3 bg-white border-t border-slate-300 flex justify-between items-center text-xs">
           <span className="text-slate-500 font-medium">
-            Tên file Word tự động: <strong>{rawSubject.replace(/\s+/g, '_')}_Khoid{config.grade || '9'}_{examTitle.replace(/\s+/g, '_')}_MaDe{examCode}.docx</strong>
+            Tên file Word tự động: <strong>{rawSubject.replace(/\s+/g, '_')}_Khoi{config.grade || '9'}_{examTitle.replace(/\s+/g, '_')}_MaDe{examCode}.docx</strong>
           </span>
           <button
             onClick={onClose}

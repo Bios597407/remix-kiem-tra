@@ -61,6 +61,9 @@ import { checkExamPrinciples, PrincipleContext, principleIssuesByQuestion } from
 import { answerVerifyReport } from '../utils/answerVerification';
 import { textOnlyExportError } from '../utils/releaseGate';
 import PrinciplesPanel from './PrinciplesPanel';
+import { compressImageFile } from '../utils/materialRender';
+import { MIN_IMAGE_SHORT_EDGE } from '../utils/examPrinciples';
+import { figureGroupKey, figureLabel, questionsMissingFigure, withFigureImage } from '../utils/figureShare';
 import { QuestionMaterialView, QuestionSourceNote } from './QuestionMaterialView';
 import { useReleaseGate } from './ReleaseGate';
 
@@ -362,6 +365,25 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
   };
 
+  /** Gắn MỘT ảnh cho mọi câu cùng hình (vd "Hình 11.2") còn thiếu ảnh. */
+  const attachFigureToGroup = async (key: string, file: File) => {
+    if (!onUpdateQuestion) return;
+    const targets = questionsMissingFigure(questions, key);
+    if (!targets.length) return;
+    try {
+      const img = await compressImageFile(file);
+      if (Math.min(img.width, img.height) < MIN_IMAGE_SHORT_EDGE) {
+        toast.error(`Ảnh ${img.width}×${img.height}px quá nhỏ: cạnh ngắn cần ≥ ${MIN_IMAGE_SHORT_EDGE}px để in rõ.`);
+        return;
+      }
+      const image = { dataUrl: img.dataUrl, width: img.width, height: img.height, name: file.name };
+      targets.forEach((q) => onUpdateQuestion(withFigureImage(q, image)));
+      toast.success(`Đã gắn ảnh ${figureLabel(targets[0].material)} cho ${targets.length} câu.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : String(err));
+    }
+  };
+
   const handleExportDocx = async (mode: 'full' | 'examOnly') => {
     const blocked = gate.error();
     if (blocked || !activeQuestions || activeQuestions.length === 0) {
@@ -498,8 +520,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           trueFalseItems={trueFalseItems}
           validate={validateDraft}
           onClose={() => setEditing(null)}
-          onSave={(updated) => {
+          sameFigureCandidates={questions}
+          onSave={(updated, opts) => {
             onUpdateQuestion(updated);
+            // Gắn cùng ảnh cho các câu khác tham chiếu cùng hình còn thiếu ảnh (giáo viên chọn trong hộp sửa)
+            const shared = opts?.shareFigure && updated.material?.image
+              ? questionsMissingFigure(questions, figureGroupKey(updated.material), updated.id) : [];
+            shared.forEach((q) => onUpdateQuestion(withFigureImage(q, updated.material!.image!)));
+            if (shared.length) toast.success(`Đã gắn cùng ảnh ${figureLabel(updated.material)} cho ${shared.length} câu khác.`);
             setEditing(null);
             const remaining = validateDraft(updated);
             if (remaining.length) toast.error(`Đã lưu, nhưng câu này còn thiếu: ${remaining.join('; ')}.`);
@@ -814,6 +842,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               onConfirmLevel={onConfirmLevel}
               onRerunReview={onRerunReview}
               onReviewChanged={onReviewChanged}
+              onAttachFigure={onUpdateQuestion ? attachFigureToGroup : undefined}
               answerReport={answerReport}
               answerVerifyState={answerVerify?.state}
               onRerunAnswerVerify={answerVerify?.onRerun}

@@ -20,6 +20,7 @@ import {
   VerticalAlign,
   WidthType,
 } from 'docx';
+import { createFigureRegistry, FigureRegistry } from './figureShare';
 import { ExamConfig, QuestionItem } from '../types/exam';
 import {
   EssayItem,
@@ -47,7 +48,10 @@ export interface ExamTemplateDocxOptions extends ExamTemplateOptions {
    * Móc chèn học liệu (bảng số liệu, đồ thị, hình…) của câu hỏi ngay SAU câu dẫn, trước phương án/ý.
    * Trả về các phần tử docx (vd từ materialDocx.ts). Không truyền → không chèn gì.
    */
-  renderMaterial?: (question: QuestionItem, ctx: { pageSize: 'A4' | 'Letter'; contentWidth: number }) => Block[] | undefined;
+  renderMaterial?: (
+    question: QuestionItem,
+    ctx: { pageSize: 'A4' | 'Letter'; contentWidth: number; figures?: FigureRegistry; where?: string },
+  ) => Block[] | undefined;
   /** Móc thêm khối cuối PHẦN 2 (chỉ bản 'full'), vd bảng nguồn SGK của từng câu cho giáo viên. */
   part2Appendix?: (questions: QuestionItem[], ctx: { pageSize: 'A4' | 'Letter'; contentWidth: number }) => Block[] | undefined;
 }
@@ -196,10 +200,15 @@ function sectionTitle(title: string, notes: string[], first: boolean, noteSize: 
   });
 }
 
-function materialBlocks(it: TemplateItem, opts: ExamTemplateDocxOptions, model: ExamTemplateModel, W: number): Block[] {
+/** Tùy chọn nội bộ khi dựng PHẦN 1: sổ hình đã in (mỗi tệp một sổ) + số La Mã của phần đang dựng. */
+type PartOpts = ExamTemplateDocxOptions & { figures?: FigureRegistry; roman?: string };
+
+function materialBlocks(it: TemplateItem, opts: PartOpts, model: ExamTemplateModel, W: number): Block[] {
   if (!opts.renderMaterial) return [];
   // Không nuốt lỗi: học liệu không dựng được (vd hình chưa gắn ảnh thật) thì không xuất Word.
-  return opts.renderMaterial(it.question, { pageSize: model.pageSize, contentWidth: W }) ?? [];
+  return opts.renderMaterial(it.question, {
+    pageSize: model.pageSize, contentWidth: W, figures: opts.figures, where: `Câu ${it.number}, Phần ${opts.roman ?? ''}`.trim(),
+  }) ?? [];
 }
 
 function passageBlock(it: TemplateItem): Block[] {
@@ -292,9 +301,13 @@ function essayBlocks(it: EssayItem, model: ExamTemplateModel, W: number, opts: E
 
 function part1Blocks(model: ExamTemplateModel, W: number, opts: ExamTemplateDocxOptions): Block[] {
   const out: Block[] = [...headerBlocks(model, W), partTitle('PHẦN 1: ĐỀ KIỂM TRA')];
+  // Một sổ hình cho cả đề: cùng hình chỉ in đầy đủ ở câu đầu tiên dùng hình (theo thứ tự đề này/mã đề này)
+  const figures = createFigureRegistry();
   model.sections.forEach((sec, si) => {
     out.push(sectionTitle(sec.title, sec.instruction ? [sec.instruction] : [], si === 0, 20));
+    const opts2: PartOpts = { ...opts, figures, roman: sec.roman };
     for (const it of sec.items) {
+      const opts = opts2;
       if (it.kind === 'mcq') out.push(...mcqBlocks(it, model, W, opts));
       else if (it.kind === 'tf') out.push(...tfBlocks(it, model, W, opts));
       else if (it.kind === 'short') out.push(...shortBlocks(it, model, W, opts));

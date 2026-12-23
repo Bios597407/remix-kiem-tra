@@ -7,6 +7,7 @@ import {
   QuestionMaterial,
 } from '../types/exam';
 import { normalizeSubject } from './subjectInference';
+import { figureGroupKey, figureLabel } from './figureShare';
 import { partRomanMap } from './answerIntegrity';
 import { checkQuote, docBaseName, GateDoc, isScanDoc, readableDocs, SourceDoc, strictTokens, tokenize } from './sourceMatcher';
 
@@ -250,6 +251,33 @@ export interface PrincipleIssue {
   needsReview?: boolean;
   /** Số La Mã của phần theo các phần có mặt trong đề (đề không có Trả lời ngắn: Tự luận là Phần III). */
   roman?: string;
+  /** Câu dùng hình SGK chưa gắn ảnh: khóa hình (theo số hình) để gom các câu cùng hình và gắn một lần. */
+  missingFigure?: { key: string; label: string };
+}
+
+export type IssueRow =
+  | { kind: 'issue'; issue: PrincipleIssue }
+  | { kind: 'figure'; key: string; label: string; issues: PrincipleIssue[] };
+
+/**
+ * Gom các mục "chưa gắn ảnh thật của Hình X" cùng hình thành MỘT dòng (giữ thứ tự xuất hiện đầu tiên);
+ * các mục khác giữ nguyên.
+ */
+export function groupMissingFigureIssues(issues: PrincipleIssue[]): IssueRow[] {
+  const rows: IssueRow[] = [];
+  const byKey = new Map<string, Extract<IssueRow, { kind: 'figure' }>>();
+  for (const issue of issues) {
+    const f = issue.missingFigure;
+    if (!f?.key) { rows.push({ kind: 'issue', issue }); continue; }
+    const row = byKey.get(f.key);
+    if (row) row.issues.push(issue);
+    else {
+      const created = { kind: 'figure' as const, key: f.key, label: f.label, issues: [issue] };
+      byKey.set(f.key, created);
+      rows.push(created);
+    }
+  }
+  return rows;
 }
 
 export interface PrincipleResult {
@@ -598,7 +626,9 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
 
   // ---------- P3 ----------
   for (const q of list) {
-    materialIssues(q.material).forEach((m) => push('P3', q, m));
+    materialIssues(q.material).forEach((m) => push('P3', q, m, m.startsWith('chưa gắn ảnh thật')
+      ? { missingFigure: { key: figureGroupKey(q.material) ?? '', label: figureLabel(q.material) } }
+      : {}));
     referenceIssues(q).forEach((m) => push('P3', q, m));
   }
   // Ngữ văn/Lịch sử/GDCD: ngữ liệu văn bản có nguồn (đoạn trích tác phẩm/tư liệu ≥ 20 từ, câu có nguồn) tính là học liệu

@@ -12,6 +12,7 @@ import { rubricGroups } from './essayAssessment';
 import { latexTextToUnicode } from './latexToUnicode';
 import { sanitizeInlineHtml } from './safeHtml';
 import { materialHeightTw } from './materialRender';
+import { createFigureRegistry } from './figureShare';
 
 // ───────────────────────── Thông số đo từ mẫu (word/document.xml) ─────────────────────────
 /** Đơn vị twip (1/20 pt). Mẫu: lề trên/dưới 1080, trái/phải 1152; Times New Roman 11 pt. */
@@ -474,6 +475,8 @@ export function estimatePart1Pages(model: ExamTemplateModel, lineEm: number = WO
   type Para = { b: number; h: number; a: number };
   const P = (lines: number, b: number, a: number, size: number = TPL.size): Para => ({ b, h: lines * lineTw(size, lineEm), a });
   const blocks: Para[][] = [];
+  // Cùng một hình chỉ in đầy đủ ở câu đầu tiên dùng hình; câu sau chỉ một dòng "(Xem Hình … ở Câu k, Phần …)"
+  const figures = createFigureRegistry();
 
   // Bảng tiêu đề (tối thiểu 1301): ô trái 1 đoạn 3 dòng + "(Đề có N trang)"; ô phải 3 dòng + dòng thời gian.
   blocks.push([{ b: 0, h: Math.max(TPL.headerTable.rowHeight, 3 * lineTw(TPL.size, lineEm) + lineTw(19, lineEm) + 2 * TPL.paraAfter), a: 0 }]);
@@ -512,8 +515,10 @@ export function estimatePart1Pages(model: ExamTemplateModel, lineEm: number = WO
           sum + linesOf(`${p.label}) (${viScore(p.point ?? 0)} điểm) ${plainText(p.text)}`, W), 0);
         block.push(P(lines, 80, TPL.paraAfter));
       }
-      const mh = materialHeightTw(it.question.material, lineTw(TPL.size, lineEm));
-      if (mh) block.push({ b: 60, h: mh, a: 40 });
+      const mat = it.question.material;
+      const printedAt = mat ? figures.claim(mat, `Câu ${it.number}, Phần ${sec.roman}`) : undefined;
+      const mh = printedAt ? lineTw(TPL.size, lineEm) : materialHeightTw(mat, lineTw(TPL.size, lineEm));
+      if (mh) block.push({ b: printedAt ? 40 : 60, h: mh, a: 40 });
       blocks.push(block);
     });
   });

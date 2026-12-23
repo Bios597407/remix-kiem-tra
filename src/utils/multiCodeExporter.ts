@@ -26,6 +26,7 @@ import {
 import { formatLatexToUnicode } from './docxExporter';
 import { generateMasterComparisonMatrix } from './examShuffler';
 import { buildExamTemplateDocx } from './examTemplateDocx';
+import { safeFileName, saveBlobAs } from './downloadFile';
 
 const FONT_FAMILY = 'Times New Roman';
 const THIN_BORDER = { style: BorderStyle.SINGLE, size: 4, color: '808080' };
@@ -293,7 +294,7 @@ export async function downloadComparisonMatrixDocx(
 
   const rawSubject = (config.customSubject || config.subject || 'MonHoc').trim().replace(/\s+/g, '_');
   const gradeSlug = config.grade || '12';
-  const filename = `${rawSubject}_K12_Bang_Dap_An_Doi_Chieu_${shuffledCodes.map((c) => c.code).join('-')}.docx`;
+  const filename = `${rawSubject}_Khoi${gradeSlug}_Bang_Dap_An_Doi_Chieu_${shuffledCodes.map((c) => c.code).join('-')}.docx`;
 
   triggerBlobDownload(blob, filename);
 }
@@ -330,7 +331,7 @@ export async function downloadAllExamCodesZip(
     });
     const blob = await Packer.toBlob(doc);
     const codeFileName = `De_Kiem_Tra_${rawSubject}_Khoi${gradeSlug}_MaDe_${variant.code}.docx`;
-    zip.file(codeFileName, blob);
+    zip.file(safeFileName(codeFileName), blob);
   }
 
   // 2. Generate Comparison Matrix Docx
@@ -365,12 +366,5 @@ HƯỚNG DẪN THẦY / CÔ:
 }
 
 function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = filename;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  saveBlobAs(blob, filename);
 }

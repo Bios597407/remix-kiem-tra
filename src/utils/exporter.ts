@@ -13,6 +13,7 @@ import { sanitizeInlineHtml } from './safeHtml';
 import { getUnifiedMatrixSpecData, UnifiedTableData, MatrixCellData } from './cv7991Engine';
 import { answerOrMissing, trueFalseMark } from './answerIntegrity';
 import { latexTextToUnicode } from './latexToUnicode';
+import { saveBlobAs } from './downloadFile';
 
 const WORD_HEADER_STYLE = `
   <style>
@@ -1221,14 +1222,7 @@ function fallbackPrint(htmlContent: string, documentTitle: string) {
 
   // If window.open is blocked, trigger download as HTML file
   const blob = new Blob([htmlContent], { type: 'text/html;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `Ban_In_${documentTitle.replace(/\s+/g, '_')}.html`;
-  document.body.appendChild(a);
-  a.click();
-  document.body.removeChild(a);
-  URL.revokeObjectURL(url);
+  saveBlobAs(blob, `Ban_In_${documentTitle.replace(/\s+/g, '_')}.html`);
 }
 
 /**
@@ -1352,14 +1346,7 @@ function downloadBlob(content: string, filename: string): void {
   const blob = new Blob(['\ufeff', content], {
     type: 'application/msword;charset=utf-8',
   });
-  const url = URL.createObjectURL(blob);
-  const downloadLink = document.createElement('a');
-  downloadLink.href = url;
-  downloadLink.download = filename;
-  document.body.appendChild(downloadLink);
-  downloadLink.click();
-  document.body.removeChild(downloadLink);
-  URL.revokeObjectURL(url);
+  saveBlobAs(blob, filename);
 }
 
 function renderExamHeader(school: string, code: string, title: string, subject: string, gradeStr: string, config: ExamConfig): string {

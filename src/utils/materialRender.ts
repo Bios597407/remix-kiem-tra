@@ -74,12 +74,14 @@ export function chartGeometry(chart: MaterialChart, width = 520, height = 300): 
 
 /** Bề rộng tối đa ảnh trong Word (px ở 96 dpi ≈ 15 cm) và kích thước ảnh đồ thị chèn vào Word (px). */
 export const DOCX_MAX_IMAGE_PX = 560;
+/** Chiều cao tối đa ảnh trong Word (px ≈ 13,2 cm): ảnh dọc (sơ đồ cao) không tràn quá một trang và còn chỗ cho câu dẫn. */
+export const DOCX_MAX_IMAGE_HEIGHT_PX = 500;
 export const DOCX_CHART_PX = { width: 520, height: 300 } as const;
 const TWIP_PER_PX = 15;
 
-/** Kích thước (px) ảnh chèn vào Word sau khi thu cho vừa bề rộng tối đa. */
+/** Kích thước (px) ảnh chèn vào Word sau khi thu cho vừa bề rộng và chiều cao tối đa (giữ tỉ lệ). */
 export function docxImageSize(width: number, height: number): { width: number; height: number } {
-  const ratio = Math.min(1, DOCX_MAX_IMAGE_PX / Math.max(1, width));
+  const ratio = Math.min(1, DOCX_MAX_IMAGE_PX / Math.max(1, width), DOCX_MAX_IMAGE_HEIGHT_PX / Math.max(1, height));
   return { width: Math.round(width * ratio), height: Math.round(height * ratio) };
 }
 
