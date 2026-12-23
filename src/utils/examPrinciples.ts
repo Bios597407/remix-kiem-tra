@@ -323,6 +323,8 @@ export interface PrincipleContext {
   docs?: GateDoc[];
   cauList?: CauItem[];
   review?: PrincipleReviewState;
+  /** AI đã lập danh mục tệp SGK đang dùng và xác nhận không có bảng số liệu nào (GV chọn: khi đó miễn điều kiện bảng của P3). */
+  sourceHasNoDataTable?: boolean;
 }
 
 export function issueLabel(issue: PrincipleIssue): string {
@@ -678,7 +680,11 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
     });
   }
   if (profile.needsDataVisual && !visuals.some((q) => q.material?.type === 'bang' || q.material?.type === 'do_thi')) {
-    push('P3', undefined, `Môn ${profile.label} cần ≥ 1 câu phân tích bảng số liệu hoặc đồ thị (bảng biến thiên) làm minh chứng.`);
+    if (ctx.sourceHasNoDataTable) {
+      push('P3', undefined, `SGK đã tải không có bảng số liệu nào — miễn điều kiện ≥ 1 câu bảng số liệu/đồ thị của môn ${profile.label} (app không bịa số liệu).`, { warning: true });
+    } else {
+      push('P3', undefined, `Môn ${profile.label} cần ≥ 1 câu phân tích bảng số liệu hoặc đồ thị (bảng biến thiên) làm minh chứng.`);
+    }
   }
 
   // ---------- P4 ----------

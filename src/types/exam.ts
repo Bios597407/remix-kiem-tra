@@ -448,6 +448,8 @@ export interface GradeTabState {
   approvedSpecRevision?: number;
   examRevision: number;
   examOrigin?: ExamOrigin;
+  /** Số bảng số liệu có số hiệu trong tệp SGK (do AI lập danh mục thành công), gắn với bộ tệp docsKey. */
+  sgkTableCount?: { docsKey: string; count: number };
   examNeedsRegeneration?: boolean;
   grade: string;
   subject: string;

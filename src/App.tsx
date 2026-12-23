@@ -38,7 +38,7 @@ import {
 
 import { fillMissingTrueFalseExplanations, generateExamQuestions, mergeTfExplanationPatches, resolveApiKey, translateErrorToVietnamese } from './services/aiGenerator';
 import { autoFixFigures, autoFixLevels, FigureFixReport, safeSourceInventory } from './services/examAutoFix';
-import { cachedSourceInventory } from './services/sourceFigures';
+import { cachedSourceInventory, sourceDocsKey } from './services/sourceFigures';
 import { shareExistingImages } from './utils/figureAuto';
 import { reviewQuestionLevels } from './services/levelReviewer';
 import { solveExamQuestions } from './services/answerVerifier';
@@ -784,6 +784,7 @@ export default function App() {
             ...tab,
             examOrigin: { grade: config.grade, subject: config.subject },
             examNeedsRegeneration: false,
+            sgkTableCount: tableCountOf(config.uploadedDocs) ?? tab.sgkTableCount,
             generatedQuestions: generated,
             principleReview: { status: 'running' },
             answerVerify: { status: 'running' },
@@ -855,6 +856,13 @@ export default function App() {
   };
 
   /** Nút "Tự cắt hình từ SGK" (P3): bổ sung câu hình cho cụm thiếu + cắt hình; rồi chấm lại/giải lại câu đã đổi. */
+  /** Số bảng trong SGK — chỉ khi AI đã lập danh mục THÀNH CÔNG cho đúng bộ tệp (lỗi/hết hạn mức → không có). */
+  function tableCountOf(docs: UploadedDocItem[] = []): { docsKey: string; count: number } | undefined {
+    const docsKey = sourceDocsKey(docs);
+    const inv = docsKey ? cachedSourceInventory(docs) : undefined;
+    return inv ? { docsKey, count: inv.tables.length } : undefined;
+  }
+
   const handleAutoFigures = async (grade: string = activeGrade) => {
     const tab = latestTabs.current[grade];
     const key = resolveApiKey(apiKey);
@@ -864,6 +872,8 @@ export default function App() {
       const sent = tab.generatedQuestions;
       const fix = await autoFixFigures(sent, { subject: tab.subject, grade, uploadedDocs: tab.uploadedDocs }, key);
       announceFigureFix(fix);
+      const counted = tableCountOf(tab.uploadedDocs);
+      if (counted) setTabStates((prev) => (prev[grade] ? { ...prev, [grade]: { ...prev[grade], sgkTableCount: counted } } : prev));
       if (!fix.inventory.figures.length) toast.warning('Không tìm thấy hình có số hiệu nào trong tệp SGK đã tải.');
       if (applyReplacements(grade, sent, fix.questions)) {
         await afterCommit();
@@ -1052,6 +1062,13 @@ export default function App() {
     : currentTabState.examOrigin?.grade !== config.grade || currentTabState.examOrigin?.subject !== config.subject
       ? 'Đề đang mở không thuộc khối/môn của cấu hình hiện tại. Hãy tạo lại đề trước khi xuất.'
       : undefined;
+  /** SGK đang dùng (đúng bộ tệp) đã được AI lập danh mục và không có bảng số liệu nào → miễn điều kiện bảng của P3. */
+  const sourceHasNoDataTable = (() => {
+    const docsKey = sourceDocsKey(config.uploadedDocs);
+    if (!docsKey) return false;
+    const counted = tableCountOf(config.uploadedDocs) ?? currentTabState.sgkTableCount;
+    return !!counted && counted.docsKey === docsKey && counted.count === 0;
+  })();
   /** Dữ liệu cổng phát hành DUY NHẤT (mọi nút xuất/in tính lại lỗi từ đây tại lúc bấm). */
   const releaseCtx: ReleaseContext = {
     baseQuestions: currentTabState.generatedQuestions,
@@ -1060,6 +1077,7 @@ export default function App() {
     subject: config.subject,
     docs: config.uploadedDocs,
     review: currentTabState.principleReview,
+    sourceHasNoDataTable,
     answerVerify: currentTabState.answerVerify,
     trueFalseItems,
     blockedReason: stateBlockedReason,
@@ -1310,6 +1328,7 @@ export default function App() {
                 docs: config.uploadedDocs,
                 cauList: currentTabState.cauList,
                 review: currentTabState.principleReview,
+                sourceHasNoDataTable,
               }}
               onConfirmLevel={handleConfirmLevel}
               onRerunReview={currentTabState.generatedQuestions.length ? () => runLevelReview(activeGrade) : undefined}

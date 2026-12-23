@@ -10,6 +10,8 @@ import { checkExamPrinciples, formatPrincipleIssues, PrincipleReport } from './e
  * Gộp: khớp đặc tả tự luận + đủ đáp án (đề gốc và từng mã) + AI giải lại đề (đề gốc) + sáu nguyên tắc ra đề (trên đề gốc).
  */
 export interface ReleaseContext {
+  /** Danh mục SGK (AI) xác nhận tệp không có bảng số liệu — miễn điều kiện bảng của P3. */
+  sourceHasNoDataTable?: boolean;
   /** Đề gốc (thứ tự theo ma trận). */
   baseQuestions: QuestionItem[];
   codes?: ShuffledExamCode[];
@@ -63,6 +65,7 @@ export function principleReportFor(ctx: ReleaseContext): PrincipleReport {
     docs: ctx.docs,
     cauList: ctx.cauList,
     review: ctx.review,
+    sourceHasNoDataTable: ctx.sourceHasNoDataTable,
   });
 }
 

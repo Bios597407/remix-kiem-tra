@@ -91,6 +91,8 @@ Trả về DUY NHẤT một đối tượng JSON:
 }
 
 const cacheKeyOf = (docs: UploadedDocItem[]) => figureSourceDocs(docs).map((d) => d.id).join('|');
+/** Khóa bộ tệp SGK dùng để lập danh mục hình/bảng (rỗng nếu không có tệp nào). */
+export const sourceDocsKey = (docs: UploadedDocItem[] = []) => cacheKeyOf(docs);
 
 /** Danh mục đã lập trong phiên (không gọi AI) — để gắn/cắt lại hình sau mỗi lần đề đổi. */
 export function cachedSourceInventory(docs: UploadedDocItem[] = []): SourceInventory | undefined {

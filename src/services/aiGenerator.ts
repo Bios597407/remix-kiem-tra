@@ -359,6 +359,9 @@ ${figureListText(figures)}
 === DANH MỤC BẢNG SỐ LIỆU CÓ THẬT TRONG SGK ĐÃ TẢI ===
 ${tableListText(tables)}
 - Câu dùng bảng ("material" loại "bang") CHỈ dùng bảng trong danh mục này, chép ĐÚNG tiêu đề cột và số liệu; KHÔNG tự tạo bảng/số liệu.
+` : figures.length ? `
+=== SGK ĐÃ TẢI KHÔNG CÓ BẢNG SỐ LIỆU NÀO ===
+- KHÔNG tạo câu dùng bảng số liệu ("material" loại "bang"), KHÔNG tự bịa bảng/số liệu; điều kiện "≥ 1 bảng số liệu" được miễn. Dùng hình/sơ đồ trong danh mục hình.
 ` : '');
 
   const isPrimary = config.gradeLevel === 'primary' || Number(config.grade) <= 5;
