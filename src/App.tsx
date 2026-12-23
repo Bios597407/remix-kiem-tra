@@ -38,14 +38,14 @@ import {
   WorkspaceTab,
 } from './utils/workspaceStorage';
 
-import { generateExamQuestions, translateErrorToVietnamese } from './services/aiGenerator';
+import { fillMissingTrueFalseExplanations, generateExamQuestions, mergeTfExplanationPatches, translateErrorToVietnamese } from './services/aiGenerator';
 import { reviewQuestionLevels } from './services/levelReviewer';
 import { expectedTrueFalseItems } from './utils/answerIntegrity';
 import { examReleaseError, ReleaseContext } from './utils/releaseGate';
 import { ocrDocContent, sourceGateError } from './utils/sourceMatcher';
 import { questionContentHash, questionsNeedingReview } from './utils/examPrinciples';
 import { ReleaseGateContext } from './components/ReleaseGate';
-import { generateCauAllocation } from './utils/cv7991Engine';
+import { generateCauAllocation, PRESETS } from './utils/cv7991Engine';
 import { buildManualAssessmentPlan } from './utils/manualAssessmentPlan';
 import { runCv7991Audit } from './utils/cv7991Audit';
 import { initializeAndClearModelCache } from './utils/geminiModels';
@@ -86,26 +86,8 @@ function getSystemAcademicYear(): string {
   return month >= 9 ? `${year} - ${year + 1}` : `${year - 1} - ${year}`;
 }
 
-const DEFAULT_LUAT: LuatConfig = {
-  nlcCount: 12,
-  nlcPrice: 0.25,
-  dsCount: 4,
-  dsSubItems: 4,
-  dsPricePerSub: 0.25,
-  tlnCount: 0,
-  tlnPrice: 0.5,
-  tlCount: 3,
-  tlUnit: 'cau',
-  tlPrice: 1.0,
-  bietTarget: 4.0,
-  hieuTarget: 3.0,
-  vanDungTarget: 3.0,
-  tolerance: 0,
-  presetName: '3-4-3',
-  showTlnColumnsIfZero: false,
-  groupYccdMode: 'by_level',
-  showQuestionColInSpec: false,
-};
+// Mặc định theo mẫu đề của giáo viên: 16 câu TN (4đ) + 3 câu Đ/S (3đ) + 3 câu Tự luận × 1đ (3đ), không có Trả lời ngắn
+const DEFAULT_LUAT: LuatConfig = { ...PRESETS['4-3-3'].luat };
 
 const DEFAULT_CONFIG: ExamConfig = {
   schoolName: 'TRƯỜNG THPT VÕ TRƯỜNG TOẢN',
@@ -128,8 +110,8 @@ const DEFAULT_CONFIG: ExamConfig = {
   nangLuc: [],
   uploadedDocs: [],
   sectionCounts: {
-    part1: 12,
-    part2: 4,
+    part1: 16,
+    part2: 3,
     part3: 0,
     part4: 3,
   },
@@ -874,6 +856,37 @@ export default function App() {
     });
   };
 
+  /** AI viết bù giải thích các ý Đúng/Sai còn thiếu (chỉ điền explanation; lệch đáp án thì bỏ). */
+  const handleFillTfExplanations = async () => {
+    const grade = activeGrade;
+    try {
+      const result = await fillMissingTrueFalseExplanations(currentTabState.generatedQuestions, config.subject, apiKey);
+      // Số ý gộp được tính trên đề mới nhất (latestTabs) để báo; việc gộp thật làm trong hàm cập nhật state
+      const applied = result.patches.length
+        ? mergeTfExplanationPatches(latestTabs.current[grade]?.generatedQuestions ?? [], result.patches).applied
+        : 0;
+      if (applied) {
+        // Gộp vào đề MỚI NHẤT trong state (theo id câu + id ý), không ghi đè cả câu bằng bản chụp lúc bấm
+        setTabStates((prev) => {
+          const tab = prev[grade];
+          if (!tab) return prev;
+          const merged = mergeTfExplanationPatches(tab.generatedQuestions, result.patches);
+          if (!merged.applied) return prev;
+          return {
+            ...prev,
+            [grade]: { ...tab, generatedQuestions: merged.questions, shuffledCodes: reshuffleCodes(tab, merged.questions, grade) },
+          };
+        });
+      }
+      const skipped = result.rejected + (result.filled - applied);
+      const note = skipped ? `; bỏ ${skipped} ý (AI viết lệch đáp án/chưa đạt, hoặc ý đã đổi trong lúc chờ) — hãy tự viết ở nút Sửa` : '';
+      if (applied) toast.success(`AI đã viết bù giải thích cho ${applied} ý${note}.`);
+      else toast.error(`AI chưa viết được giải thích hợp lệ${note}.`);
+    } catch (err) {
+      toast.error(translateErrorToVietnamese(err instanceof Error ? err.message : String(err)));
+    }
+  };
+
   const openStandardExporter = () => {
     if (releaseBlocked) {
       toast.error(releaseMessage);
@@ -1047,6 +1060,7 @@ export default function App() {
               }}
               trueFalseItems={trueFalseItems}
               onUpdateQuestion={handleUpdateQuestion}
+              onFillTfExplanations={handleFillTfExplanations}
               principleContext={{
                 subject: config.subject,
                 docs: config.uploadedDocs,

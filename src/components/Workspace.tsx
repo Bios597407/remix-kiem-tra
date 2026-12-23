@@ -48,7 +48,8 @@ import {
 import { exportMatrixSpecDocx } from '../utils/matrixSpecDocx';
 import { downloadStandardExamDocx } from '../utils/docxExporter';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
-import { answerOrMissing, checkAnswerIntegrity, trueFalseMark } from '../utils/answerIntegrity';
+import { answerOrMissing, checkAnswerIntegrity, partRomanMap, trueFalseMark } from '../utils/answerIntegrity';
+import { cleanRubricDetail, rubricLineIssues, tfExplanationIssues } from '../utils/answerKeyRules';
 import { essayReleaseError } from '../utils/essayAssessment';
 import EditQuestionModal, { questionKind } from './EditQuestionModal';
 import { generateShuffledCodes } from '../utils/examShuffler';
@@ -94,6 +95,8 @@ interface WorkspaceProps {
   trueFalseItems?: number;
   /** Lưu câu đã sửa tay vào đề gốc (App trộn lại các mã đề). */
   onUpdateQuestion?: (updated: QuestionItem) => void;
+  /** AI viết bù giải thích cho các ý Đúng/Sai còn thiếu (không đổi đáp án, không đổi nhận định). */
+  onFillTfExplanations?: () => Promise<void>;
   /** Dữ liệu kiểm 6 nguyên tắc (môn, tài liệu SGK, bảng câu, trạng thái phản biện). */
   principleContext?: PrincipleContext;
   onConfirmLevel?: (questionId: string) => void;
@@ -127,6 +130,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   onLoadSampleExam,
   trueFalseItems,
   onUpdateQuestion,
+  onFillTfExplanations,
   principleContext,
   onConfirmLevel,
   onRerunReview,
@@ -141,6 +145,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const [isGeneratingGuide, setIsGeneratingGuide] = useState(false);
   const [isExportingDocx, setIsExportingDocx] = useState(false);
   const [isExportingZip, setIsExportingZip] = useState(false);
+  const [isFillingExplanations, setIsFillingExplanations] = useState(false);
 
   // Active code selection (or 'matrix_comparison' to show master comparison matrix)
   const [selectedSubTab, setSelectedSubTab] = useState<string>('101');
@@ -165,7 +170,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const activeCodeDisplay = activeVariant ? activeVariant.code : '101';
 
   // ===== Sửa tay từng câu (đề gốc) =====
-  const PART_ROMAN: Record<string, string> = { part1: 'I', part2: 'II', part3: 'III', part4: 'IV' };
+  // Mẫu 3 phần: I Trắc nghiệm, II Đúng/Sai, III Tự luận (đề cũ còn Trả lời ngắn thì Tự luận là IV và bị khóa xuất)
+  const PART_ROMAN = useMemo(() => partRomanMap(questions), [questions]);
   const partKey = (q: QuestionItem) =>
     ({ mcq: 'part1', tf: 'part2', short: 'part3', essay: 'part4' } as const)[questionKind(q)];
 
@@ -198,6 +204,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   );
 
   const issuesById = useMemo(() => collectIssues(questions), [collectIssues, questions]);
+  const missingTfExplanations = useMemo(
+    () => questions.reduce((n, q) => n + (questionKind(q) === 'tf' ? tfExplanationIssues(q).length : 0), 0),
+    [questions]
+  );
 
   /** Số thứ tự câu trong đề gốc theo từng phần (để nhảy tới câu lỗi). */
   const baseNumbers = useMemo(() => {
@@ -286,7 +296,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white"
             title={issues.join('; ')}
           >
-            {issues.some((m) => /^\[P\d\]/.test(m)) ? 'Cần sửa (6 nguyên tắc)' : questionKind(q) === 'essay' ? 'Cần sửa barem' : 'Thiếu đáp án'}
+            {issues.some((m) => /^\[P\d\]/.test(m)) ? 'Cần sửa (6 nguyên tắc)' : questionKind(q) === 'essay' ? 'Cần sửa barem' : questionKind(q) === 'tf' ? 'Cần sửa đáp án/giải thích' : 'Thiếu đáp án'}
           </span>
         )}
         {levelMismatchIds.has(q.id) && onConfirmLevel && (
@@ -423,6 +433,23 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       {releaseMessage && (
         <div role="status" className="rounded-lg border border-amber-300 bg-amber-50 px-4 py-3 text-sm text-amber-900 space-y-2">
           <p>{releaseMessage}</p>
+          {onFillTfExplanations && missingTfExplanations > 0 && (
+            <div className="no-print flex flex-wrap items-center gap-2 text-xs">
+              <button
+                type="button"
+                disabled={isFillingExplanations}
+                onClick={async () => {
+                  setIsFillingExplanations(true);
+                  try { await onFillTfExplanations(); } finally { setIsFillingExplanations(false); }
+                }}
+                className="flex items-center gap-1 rounded-lg border border-purple-300 bg-white px-2 py-1 font-bold text-purple-700 hover:bg-purple-50 cursor-pointer disabled:opacity-60"
+              >
+                <Sparkles className="h-3 w-3" />
+                <span>{isFillingExplanations ? 'AI đang viết bù…' : `AI viết bù giải thích các ý thiếu (${missingTfExplanations} ý)`}</span>
+              </button>
+              <span className="text-amber-800">Chỉ điền giải thích; không đổi Đúng/Sai hay nội dung ý. Kết quả lệch đáp án bị bỏ.</span>
+            </div>
+          )}
           {onUpdateQuestion && issuesById.size > 0 && (
             <div className="no-print flex flex-wrap items-center gap-1.5 text-xs">
               <span className="font-semibold">Sửa ngay:</span>
@@ -987,7 +1014,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                           <div className="space-y-4 pt-4 border-t-2 border-slate-300">
                             <div className="border-b-2 border-slate-800 pb-1.5">
                               <h4 className="font-black text-sm uppercase tracking-wide text-slate-900">
-                                PHẦN IV. TỰ LUẬN ({fmtScore(p4Score)} điểm)
+                                PHẦN {PART_ROMAN.part4}. TỰ LUẬN ({fmtScore(p4Score)} điểm)
                               </h4>
                               <p className="text-xs italic text-slate-600 mt-0.5">
                                 Thí sinh trình bày chi tiết lời giải từ Câu 1 đến Câu {p4.length} vào giấy làm bài.
@@ -1288,11 +1315,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                       </div>
                     )}
 
-                    {/* Phần IV answers table */}
+                    {/* Phần Tự luận (III theo mẫu 3 phần) answers table */}
                     {p4.length > 0 && (
                       <div className="space-y-2 pt-2">
                         <div className="font-bold text-xs uppercase text-slate-800 bg-slate-100 p-2 rounded-lg border border-slate-200 flex items-center justify-between">
-                          <span>Phần IV: Tự luận (Từ Câu 1 đến Câu {p4.length})</span>
+                          <span>Phần {PART_ROMAN.part4}: Tự luận (Từ Câu 1 đến Câu {p4.length})</span>
                           <span className="text-slate-600">Xem hướng dẫn chấm chi tiết ở tab HƯỚNG DẪN CHẤM</span>
                         </div>
                         <div className="overflow-x-auto">
@@ -1320,7 +1347,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     <td className="p-2 text-center font-bold text-slate-800">Câu {idx + 1}</td>
                                     {displayCodes.length > 1 && !activeVariant?.isBase && (
                                       <td className="p-2 text-center text-slate-500 font-mono text-[11px]">
-                                        Phần IV - Câu {baseStt}
+                                        Phần {PART_ROMAN.part4} - Câu {baseStt}
                                       </td>
                                     )}
                                     <td className="p-2 font-mono">
@@ -1349,26 +1376,84 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       )}
 
       {/* Tab 4: HƯỚNG DẪN CHẤM */}
-      {activeTab === 'rubric' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 text-xs">
-          <h3 className="font-bold text-slate-800 text-sm uppercase">Hướng Dẫn Chấm Tự Luận Step-by-Step</h3>
-          <div className="space-y-3">
-            {activeQuestions
-              .filter((q) => q.part === 'part4' || q.type === 'essay')
-              .map((q, idx) => (
-                <div key={q.id || idx} className="p-4 border rounded-xl bg-slate-50 space-y-2">
-                  <p className="font-bold">
-                    Câu Tự Luận {idx + 1} ({q.score} điểm): <MathRenderer text={q.question} />
-                  </p>
-                  <div className="text-slate-700 bg-white p-3 rounded border space-y-1">
-                    <p className="font-semibold text-slate-800">Hướng dẫn chấm & Thang điểm:</p>
-                    <MathRenderer text={q.explanation} />
+      {activeTab === 'rubric' && (() => {
+        const tfList = activeQuestions.filter((q) => questionKind(q) === 'tf');
+        const essayList = activeQuestions.filter((q) => questionKind(q) === 'essay');
+        const roman = partRomanMap(activeQuestions);
+        const viPoint = (n: number) => (Math.round((Number(n) || 0) * 100) / 100).toLocaleString('vi-VN');
+        return (
+        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-5 text-xs">
+          <h3 className="font-bold text-slate-800 text-sm uppercase">Đáp án – Hướng dẫn chấm (theo mẫu)</h3>
+          {tfList.length > 0 && (
+            <div className="space-y-2">
+              <p className="font-bold text-slate-900 uppercase">{roman.part2}. Đáp án phần trắc nghiệm Đúng / Sai</p>
+              <table className="w-full border-collapse border border-slate-300">
+                <thead>
+                  <tr className="bg-slate-100 font-bold">
+                    <th className="border border-slate-300 p-1.5 w-20">Câu hỏi</th>
+                    <th className="border border-slate-300 p-1.5 w-16">Lệnh hỏi</th>
+                    <th className="border border-slate-300 p-1.5 w-16">Đáp án</th>
+                    <th className="border border-slate-300 p-1.5">Hướng dẫn giải thích ngắn gọn</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {tfList.map((q, qi) => {
+                    const bad = new Map(tfExplanationIssues(q).map((i) => [i.index, i.message]));
+                    return (q.subItems ?? []).map((sub, si) => (
+                      <tr key={`${q.id}_${sub.id || si}`}>
+                        {si === 0 && (
+                          <td rowSpan={q.subItems!.length} className="border border-slate-300 p-1.5 text-center font-bold align-middle">
+                            Câu {qi + 1}<br />({viPoint(q.score)} điểm)
+                          </td>
+                        )}
+                        <td className="border border-slate-300 p-1.5 text-center font-bold">{sub.label || 'abcd'[si]})</td>
+                        <td className={`border border-slate-300 p-1.5 text-center font-black ${sub.isCorrect === true ? 'text-emerald-700' : sub.isCorrect === false ? 'text-rose-700' : ''}`}>
+                          {sub.isCorrect === true ? 'ĐÚNG' : sub.isCorrect === false ? 'SAI' : '?'}
+                        </td>
+                        <td className={`border border-slate-300 p-1.5 ${bad.has(si) ? 'bg-rose-50' : ''}`}>
+                          {sub.explanation ? <MathRenderer text={sub.explanation} /> : null}
+                          {bad.has(si) && <p className="font-semibold text-rose-700">⚠ {bad.get(si)}</p>}
+                        </td>
+                      </tr>
+                    ));
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
+          {essayList.length > 0 && (
+            <div className="space-y-3">
+              <p className="font-bold text-slate-900 uppercase">{roman.part4}. Đáp án và thang điểm phần tự luận</p>
+              {essayList.map((q, idx) => {
+                const lineIssues = rubricLineIssues(q);
+                return (
+                  <div key={q.id || idx} className="space-y-1">
+                    <p className="font-bold">Câu {idx + 1} ({viPoint(q.score)} điểm): <span className="font-normal"><MathRenderer text={q.question} /></span></p>
+                    <table className="w-full border-collapse border border-slate-300">
+                      <tbody>
+                        {(q.rubric ?? []).map((step, si) => {
+                          const msgs = lineIssues.filter((i) => i.index === si).map((i) => i.message);
+                          return (
+                            <tr key={si} className={msgs.length ? 'bg-rose-50' : ''}>
+                              <td className="border border-slate-300 p-1.5">
+                                • <MathRenderer text={cleanRubricDetail(step.detail)} />
+                                {msgs.map((m) => <p key={m} className="font-semibold text-rose-700">⚠ {m}</p>)}
+                              </td>
+                              <td className="border border-slate-300 p-1.5 w-24 text-center font-bold">{viPoint(step.point)} điểm</td>
+                            </tr>
+                          );
+                        })}
+                      </tbody>
+                    </table>
                   </div>
-                </div>
-              ))}
-          </div>
+                );
+              })}
+            </div>
+          )}
+          {!tfList.length && !essayList.length && <p className="text-slate-500">Đề chưa có câu Đúng/Sai hoặc Tự luận.</p>}
         </div>
-      )}
+        );
+      })()}
 
       {/* Tab 5: ĐỀ CƯƠNG ÔN TẬP */}
       {activeTab === 'study_guide' && (

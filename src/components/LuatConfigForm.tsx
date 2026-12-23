@@ -180,46 +180,24 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
           </p>
         </div>
 
-        {/* 3. Short Answer TLN */}
-        <div className="p-3 bg-white rounded-lg border border-slate-200 space-y-2">
-          <div className="flex items-center justify-between">
-            <span className="font-bold text-slate-900">3. Trả lời ngắn (TLN)</span>
-            <span className="text-[9.5px] bg-slate-100 text-slate-600 px-1.5 py-0.5 rounded font-semibold">
-              Tổ/trường tự chọn
-            </span>
+        {/* Trả lời ngắn: mẫu đề của giáo viên chỉ có 3 phần → không nhập số câu TLN (luôn 0) */}
+        {luat.tlnCount > 0 && (
+          <div role="alert" className="p-3 bg-rose-50 rounded-lg border border-rose-300 space-y-2 text-rose-900">
+            <p className="font-bold">Cấu hình đang có {luat.tlnCount} câu Trả lời ngắn — không theo mẫu 3 phần.</p>
+            <button
+              type="button"
+              onClick={() => onChangeLuat({ ...luat, tlnCount: 0, presetName: 'custom' })}
+              className="rounded border border-rose-400 bg-white px-2 py-1 font-bold hover:bg-rose-100"
+            >
+              Đặt số câu Trả lời ngắn = 0
+            </button>
           </div>
-          <div className="grid grid-cols-2 gap-2">
-            <div>
-              <label className="text-[10px] text-slate-500 font-semibold">Số câu:</label>
-              <input
-                type="number"
-                min="0"
-                max="20"
-                value={luat.tlnCount}
-                onChange={(e) => onChangeLuat({ ...luat, tlnCount: Number(e.target.value) || 0, presetName: 'custom' })}
-                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center"
-              />
-            </div>
-            <div>
-              <label className="text-[10px] text-slate-500 font-semibold">Đơn giá (đ):</label>
-              <input
-                type="number"
-                step="0.05"
-                value={luat.tlnPrice}
-                onChange={(e) => onChangeLuat({ ...luat, tlnPrice: Number(e.target.value) || 0.5, presetName: 'custom' })}
-                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center"
-              />
-            </div>
-          </div>
-          <p className="text-[10px] font-semibold text-blue-700">
-            {luat.tlnCount === 0 ? 'Không sử dụng (0,0đ)' : `Thành tiền: ${(luat.tlnCount * luat.tlnPrice).toFixed(2).replace('.', ',')} điểm`}
-          </p>
-        </div>
+        )}
 
         {/* 4. Essay TL */}
         <div className="p-3 bg-white rounded-lg border border-slate-200 space-y-2">
           <div className="flex items-center justify-between">
-            <span className="font-bold text-slate-900">4. Tự luận (TL)</span>
+            <span className="font-bold text-slate-900">3. Tự luận (TL)</span>
             <span className="text-[9.5px] bg-indigo-100 text-indigo-800 px-1.5 py-0.5 rounded font-semibold">
               Suy từ mẫu
             </span>

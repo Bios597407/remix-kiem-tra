@@ -1,5 +1,5 @@
 import { CauItem, PrincipleReviewState, QuestionItem, ShuffledExamCode } from '../types/exam';
-import { answerIntegrityError } from './answerIntegrity';
+import { answerIntegrityError, partOf, partRomanMap } from './answerIntegrity';
 import { essayReleaseError } from './essayAssessment';
 import { checkExamPrinciples, formatPrincipleIssues, PrincipleReport } from './examPrinciples';
 
@@ -38,8 +38,9 @@ export function shuffleInvariantFingerprint(q: QuestionItem): string {
     norm(q.passage),
     [...opts].sort(),
     correctText,
-    (q.subItems ?? []).map((s) => `${norm(s.statement)}|${String(s.isCorrect)}`).sort(),
-    (q.rubric ?? []).map((r) => `${norm(r.detail)}|${r.point}`),
+    // Giải thích đi theo ý khi trộn ý: dấu gồm cả giải thích của từng ý
+    (q.subItems ?? []).map((s) => `${norm(s.statement)}|${String(s.isCorrect)}|${norm(s.explanation)}`).sort(),
+    (q.rubric ?? []).map((r) => `${norm(r.detail)}|${r.point}|${r.unitlessConfirmed ?? ''}`),
     (q.essayParts ?? []).map((p) => norm(p.question)),
     q.material ?? null,
     q.source ?? null,
@@ -61,10 +62,22 @@ export function principleReportFor(ctx: ReleaseContext): PrincipleReport {
   });
 }
 
+export const SHORT_ANSWER_TEMPLATE_ERROR =
+  'Đề có phần Trả lời ngắn, không theo mẫu 3 phần (I. Trắc nghiệm nhiều lựa chọn, II. Đúng/Sai, III. Tự luận). '
+  + 'Đề cũ được giữ nguyên; hãy đặt số câu Trả lời ngắn = 0 và tạo lại đề trước khi xuất.';
+
+/** Mẫu đề của giáo viên chỉ có 3 phần: đề còn câu Trả lời ngắn thì khóa xuất (không tự xóa câu). */
+export function shortAnswerTemplateError(questions: QuestionItem[] = []): string | undefined {
+  return questions.some((q) => q && partOf(q) === 'part3') ? SHORT_ANSWER_TEMPLATE_ERROR : undefined;
+}
+
 export function examReleaseError(ctx: ReleaseContext | undefined): string | undefined {
   if (!ctx) return 'Thiếu dữ liệu kiểm định đề — không được xuất.';
   if (!ctx.baseQuestions?.length) return 'Chưa có câu hỏi. Hãy tạo đề trước khi xuất.';
   if (ctx.blockedReason) return ctx.blockedReason;
+  const shortError = shortAnswerTemplateError(ctx.baseQuestions)
+    || (ctx.codes ?? []).map((code) => shortAnswerTemplateError(code.questions)).find(Boolean);
+  if (shortError) return shortError;
   const codes = ctx.codes ?? [];
   return essayReleaseError(ctx.baseQuestions, ctx.cauList)
     || codes.map((code) => essayReleaseError(code.questions, ctx.cauList)).find(Boolean)
@@ -91,7 +104,7 @@ export function assertExamRelease(ctx: ReleaseContext | undefined, exported?: Qu
 export function textOnlyExportError(questions: QuestionItem[]): string | undefined {
   const counters: Record<string, number> = {};
   const hits: string[] = [];
-  const roman: Record<string, string> = { part1: 'I', part2: 'II', part3: 'III', part4: 'IV' };
+  const roman = partRomanMap(questions);
   questions.forEach((q) => {
     const part = q.part || 'part1';
     counters[part] = (counters[part] ?? 0) + 1;

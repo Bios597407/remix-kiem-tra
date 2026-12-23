@@ -6,7 +6,7 @@ import {
   MasterComparisonRow,
   ExamCodeMappingItem,
 } from '../types/exam';
-import { answerOrMissing, trueFalseMark } from './answerIntegrity';
+import { answerOrMissing, partRomanMap, trueFalseMark } from './answerIntegrity';
 
 export const DEFAULT_SHUFFLE_OPTIONS: ShuffleOptions = {
   variantCount: 4,
@@ -368,6 +368,7 @@ export function generateMasterComparisonMatrix(
 
   const baseCode = shuffledCodes[0];
   const codes = shuffledCodes.map((c) => c.code);
+  const essayRoman = partRomanMap(baseCode.questions).part4;
 
   const rows: MasterComparisonRow[] = baseCode.questions.map((baseQ, baseIdx) => {
     const baseStt = baseIdx + 1;
@@ -408,7 +409,7 @@ export function generateMasterComparisonMatrix(
     } else if (baseQ.part === 'part3' || baseQ.type === 'short_answer') {
       partTitle = 'Phần III: Trắc nghiệm Trả Lời Ngắn';
     } else if (baseQ.part === 'part4' || baseQ.type === 'essay') {
-      partTitle = 'Phần IV: Tự Luận';
+      partTitle = `Phần ${essayRoman}: Tự Luận`;
     }
 
     // Clean preview

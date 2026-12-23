@@ -3,6 +3,10 @@ import { X, Check, AlertTriangle, Plus, Trash2 } from 'lucide-react';
 import { QuestionItem, SubStatement, RubricStep } from '../types/exam';
 import MathToolbar from './MathToolbar';
 import PrincipleFieldsEditor from './PrincipleFieldsEditor';
+import {
+  checkCalcLine, isUnitlessConfirmed, rubricLineFingerprint, rubricLineIssues, splitRubricLine, tfExplanationIssue,
+} from '../utils/answerKeyRules';
+import { rubricGroups } from '../utils/essayAssessment';
 
 const LETTERS = ['A', 'B', 'C', 'D'] as const;
 const SUB_LABELS: SubStatement['label'][] = ['a', 'b', 'c', 'd'];
@@ -19,8 +23,8 @@ export function questionKind(q: QuestionItem): QuestionKind {
 const KIND_LABEL: Record<QuestionKind, string> = {
   mcq: 'Phần I – Trắc nghiệm nhiều phương án',
   tf: 'Phần II – Đúng/Sai',
-  short: 'Phần III – Trả lời ngắn',
-  essay: 'Phần IV – Tự luận',
+  short: 'Trả lời ngắn (không thuộc mẫu 3 phần)',
+  essay: 'Phần III – Tự luận',
 };
 
 const cents = (n: number) => Math.round((Number.isFinite(n) ? n : 0) * 100);
@@ -52,8 +56,10 @@ export interface EssayLink { labels: string[]; stem: string }
  */
 export function essayLinkOf(q: QuestionItem): EssayLink | undefined {
   const parts = q.essayParts ?? [];
-  if (!parts.length || !Array.isArray(q.rubric) || q.rubric.length !== parts.length) return undefined;
-  const labels = q.rubric.map((step) => (step?.step ?? '').trim());
+  // Mỗi ý có thể gồm nhiều dòng barem liền nhau cùng nhãn (mẫu: 0,25 điểm/dòng)
+  const groups = Array.isArray(q.rubric) ? rubricGroups(q.rubric) : [];
+  if (!parts.length || groups.length !== parts.length) return undefined;
+  const labels = groups.map((g) => g.step);
   if (labels.some((y) => !/^[a-zđ]$/iu.test(y))) return undefined;
   const block = labels.map((y, i) => `${y}) ${(parts[i]?.question ?? '').trim()}`).join('\n');
   const text = (q.question ?? '').trimEnd();
@@ -97,12 +103,12 @@ export function normalizeDraft(
       const texts = link.labels.map((_, i) => (partTexts[i] ?? '').trim());
       next.question = [next.question, ...link.labels.map((y, i) => `${y}) ${texts[i]}`)].filter(Boolean).join('\n');
       next.essayParts = (original.essayParts ?? []).map((part, i) => ({ ...part, question: texts[i] }));
-      next.rubric = next.rubric.map((step, i) => {
-        const y = link.labels[i];
-        const fixed = original.rubric?.[i];
-        if (!y || !fixed) return step;
+      // Nhãn và điểm từng dòng không sửa tay được ở chế độ gắn ý (chỉ "Tách dòng" giữ nguyên tổng của ý)
+      next.rubric = next.rubric.map((step) => {
+        const y = (step.step ?? '').trim();
+        if (!link.labels.includes(y)) return step;
         const body = step.detail.replace(/^\s*[a-zđ]\)\s*/iu, '');
-        return { ...step, step: fixed.step, point: fixed.point, detail: `${y}) ${body}` };
+        return { ...step, detail: `${y}) ${body}` };
       });
     }
   }
@@ -122,6 +128,7 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
   const kind = questionKind(question);
   const keepPrefix = kind === 'mcq' && (question.options ?? []).some((o) => OPTION_PREFIX.test(o ?? ''));
   const [link] = useState(() => (kind === 'essay' ? essayLinkOf(question) : undefined));
+  const [splitNote, setSplitNote] = useState('');
   const [partTexts, setPartTexts] = useState<string[]>(() => (question.essayParts ?? []).map((p) => p.question ?? ''));
   const [draft, setDraft] = useState<QuestionItem>(() => ({
     ...question,
@@ -147,6 +154,11 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
     </span>
   ) : null);
   const errors = useMemo(() => validate(normalized), [normalized, validate]);
+  const draftLineIssues = useMemo(
+    () => (kind === 'essay' ? rubricLineIssues({ ...question, rubric: draft.rubric }) : []),
+    [kind, question, draft.rubric]
+  );
+
 
   const set = (patch: Partial<QuestionItem>) => setDraft((prev) => ({ ...prev, ...patch }));
 
@@ -180,7 +192,7 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
 
   const addStep = () => {
     const rubric = [...(draft.rubric ?? [])];
-    rubric.push({ step: `Bước ${rubric.length + 1}`, point: 0, detail: '' });
+    rubric.push({ step: `Bước ${rubric.length + 1}`, point: 0.25, detail: '' });
     set({ rubric });
   };
 
@@ -189,6 +201,20 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
     if ((draft.rubric?.length ?? 0) <= 1) return;
     set({ rubric: (draft.rubric ?? []).filter((_, i) => i !== idx) });
   };
+  /** Tách dòng k×0,25 điểm thành k dòng 0,25 khi nội dung tự có đủ vế; không đủ → để giáo viên sửa (không bịa). */
+  const splitStep = (idx: number) => {
+    const rubric = [...(draft.rubric ?? [])];
+    const pieces = splitRubricLine(rubric[idx]);
+    if (!pieces) {
+      setSplitNote(`Dòng ${idx + 1} không đủ vế để tách tự động (cần các ý ngăn bằng dấu ";" hoặc xuống dòng). Hãy sửa nội dung và điểm từng dòng.`);
+      return;
+    }
+    rubric.splice(idx, 1, ...pieces);
+    setSplitNote('');
+    set({ rubric });
+  };
+  const toggleUnitless = (idx: number, on: boolean) =>
+    setStep(idx, { unitlessConfirmed: on ? rubricLineFingerprint(draft.rubric?.[idx]?.detail) : undefined });
   const parsePoint = (value: string) => {
     const n = parseFloat(value.replace(',', '.'));
     return Number.isFinite(n) && n > 0 ? n : 0;
@@ -331,9 +357,11 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
                   </button>
                 )}
               </div>
-              {(draft.subItems ?? []).map((sub, idx) => (
+              {(draft.subItems ?? []).map((sub, idx) => {
+                const explanationIssue = tfExplanationIssue([draft.passage, draft.question].filter(Boolean).join(' '), sub);
+                return (
+                <div key={sub.id || idx} className="space-y-1">
                 <div
-                  key={sub.id || idx}
                   className={`flex items-center gap-2 rounded-lg border p-2.5 ${
                     typeof sub.isCorrect === 'boolean' ? 'border-slate-200 bg-slate-50' : 'border-rose-300 bg-rose-50'
                   }`}
@@ -376,7 +404,20 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
                 </div>
-              ))}
+                <textarea
+                  rows={2}
+                  aria-label={`Giải thích ý ${SUB_LABELS[idx]}`}
+                  placeholder="Hướng dẫn giải thích ngắn gọn (bắt buộc; ý có số liệu ghi phép tính, vd: W = m.g.h = 50.10.3,2 = 1600 J)"
+                  value={sub.explanation ?? ''}
+                  onChange={(e) => setSub(idx, { explanation: e.target.value })}
+                  className={`ml-6 w-[calc(100%-1.5rem)] rounded border p-1.5 text-xs ${explanationIssue ? 'border-rose-400 bg-rose-50' : 'border-slate-300'}`}
+                />
+                {explanationIssue && (
+                  <p className="ml-6 text-[11px] font-semibold text-rose-700">Ý {SUB_LABELS[idx]}: {explanationIssue}</p>
+                )}
+                </div>
+                );
+              })}
             </fieldset>
           )}
 
@@ -398,7 +439,7 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
             </div>
           )}
 
-          {/* Phần IV: barem */}
+          {/* Phần III (Tự luận): barem */}
           {kind === 'essay' && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
@@ -414,8 +455,15 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
                   </button>
                 )}
               </div>
-              {(draft.rubric ?? []).map((step, idx) => (
-                <div key={idx} className="flex items-start gap-2">
+              {(draft.rubric ?? []).map((step, idx) => {
+                const calc = checkCalcLine(step.detail);
+                // Lý do khóa của chính dòng này (cùng luật với cổng xuất): điểm, công thức, thay số, kết quả, đơn vị
+                const lineMessages = draftLineIssues.filter((i) => i.index === idx).map((i) => i.message.replace(/^dòng \d+ /u, ''));
+                const needsUnit = calc.isCalc && calc.result && !calc.unit;
+                const splittable = cents(step.point) > 25 && cents(step.point) % 25 === 0;
+                return (
+                <div key={idx} className="space-y-1">
+                <div className="flex items-start gap-2">
                   <input
                     type="text"
                     aria-label={`Tên bước ${idx + 1}`}
@@ -454,7 +502,36 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
                     <span className="w-[26px]" aria-hidden="true" />
                   )}
                 </div>
-              ))}
+                {(splittable || needsUnit || lineMessages.length > 0) && (
+                  <div className="ml-[5.5rem] flex flex-wrap items-center gap-2 text-[11px]">
+                    {lineMessages.length > 0 && (
+                      <span role="alert" className="font-semibold text-rose-700">Dòng {idx + 1} bị khóa: {lineMessages.join('; ')}.</span>
+                    )}
+                    {splittable && (
+                      <button
+                        type="button"
+                        onClick={() => splitStep(idx)}
+                        className="rounded border border-blue-300 bg-white px-2 py-0.5 font-bold text-blue-700 hover:bg-blue-50"
+                      >
+                        Tách dòng
+                      </button>
+                    )}
+                    {needsUnit && (
+                      <label className="flex items-center gap-1 font-semibold text-slate-700">
+                        <input
+                          type="checkbox"
+                          checked={isUnitlessConfirmed(step)}
+                          onChange={(e) => toggleUnitless(idx, e.target.checked)}
+                        />
+                        <span>Kết quả dòng {idx + 1} là đại lượng không có đơn vị (tôi đã kiểm)</span>
+                      </label>
+                    )}
+                  </div>
+                )}
+                </div>
+                );
+              })}
+              {splitNote && <p className="text-[11px] font-semibold text-amber-800">{splitNote}</p>}
               <p className={`text-xs font-semibold ${rubricMismatch ? 'text-rose-700' : 'text-slate-600'}`}>
                 Tổng barem: {fmt(rubricTotal)} / {fmt(question.score || 0)} điểm
                 {rubricMismatch && ' — tổng barem khác điểm câu, nút xuất đề sẽ bị khóa.'}

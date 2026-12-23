@@ -120,6 +120,8 @@ export interface RubricStep {
   step: string;
   point: number;
   detail: string;
+  /** Giáo viên xác nhận dòng tính toán này "không có đơn vị" (dấu nội dung dòng lúc xác nhận; sửa dòng là mất). */
+  unitlessConfirmed?: string;
 }
 
 /** Nguồn SGK của câu hỏi (nguyên tắc 1): bài, mục, hình/hoạt động/thí nghiệm và đoạn trích nguyên văn. */

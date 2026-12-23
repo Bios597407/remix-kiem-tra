@@ -136,8 +136,8 @@ export const MasterComparisonMatrixView: React.FC<MasterComparisonMatrixViewProp
               { id: 'all', label: 'Tất cả' },
               { id: 'part1', label: 'Phần I (NLC)' },
               { id: 'part2', label: 'Phần II (Đ/S)' },
-              { id: 'part3', label: 'Phần III (TLN)' },
-              { id: 'part4', label: 'Phần IV (TL)' },
+              ...(matrix.rows.some((r) => r.part === 'part3') ? [{ id: 'part3', label: 'Phần III (TLN)' }] : []),
+              { id: 'part4', label: `Phần ${matrix.rows.some((r) => r.part === 'part3') ? 'IV' : 'III'} (TL)` },
             ].map((p) => (
               <button
                 key={p.id}
@@ -228,7 +228,7 @@ export const MasterComparisonMatrixView: React.FC<MasterComparisonMatrixViewProp
                 partShort = 'Phần III';
               } else if (row.part === 'part4') {
                 partBadgeBg = 'bg-purple-100 text-purple-800';
-                partShort = 'Phần IV';
+                partShort = matrix.rows.some((r) => r.part === 'part3') ? 'Phần IV' : 'Phần III';
               }
 
               const displayBaseStt = row.baseSttInPart ?? row.baseStt;

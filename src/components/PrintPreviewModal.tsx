@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { PRESETS } from '../utils/cv7991Engine';
 import {
   Printer,
   Download,
@@ -31,22 +32,8 @@ import OfficialSpecificationTable from './OfficialSpecificationTable';
 
 export type PrintDocType = 'exam' | 'answers' | 'matrix' | 'spec' | 'study_guide' | 'full';
 
-const DEFAULT_LUAT: LuatConfig = {
-  nlcCount: 12,
-  nlcPrice: 0.25,
-  dsCount: 4,
-  dsSubItems: 4,
-  dsPricePerSub: 0.25,
-  tlnCount: 0,
-  tlnPrice: 0.5,
-  tlCount: 3,
-  tlUnit: 'cau',
-  tlPrice: 1.0,
-  bietTarget: 4.0,
-  hieuTarget: 3.0,
-  vanDungTarget: 3.0,
-  tolerance: 0,
-};
+// Bảng dự phòng khi thiếu cấu hình: mặc định theo mẫu 4-3-3 của giáo viên (16 NLC / 3 Đ/S / 0 TLN / 3 TL)
+const DEFAULT_LUAT: LuatConfig = { ...PRESETS['4-3-3'].luat };
 
 interface PrintPreviewModalProps {
   isOpen: boolean;
@@ -291,11 +278,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       </div>
                     )}
 
-                    {/* Phần IV */}
+                    {/* Phần Tự luận (III theo mẫu 3 phần) */}
                     {p4.length > 0 && (
                       <div className="space-y-3 pt-2 border-t border-slate-200">
                         <div className="font-bold text-sm uppercase border-b pb-1 text-slate-800">
-                          PHẦN IV. TỰ LUẬN ({fmtScore(p4.reduce((s, q) => s + (q.score || 1.0), 0))} điểm)
+                          PHẦN {p3.length ? 'IV' : 'III'}. TỰ LUẬN ({fmtScore(p4.reduce((s, q) => s + (q.score || 1.0), 0))} điểm)
                         </div>
                         <p className="text-xs italic text-slate-600">
                           Thí sinh trình bày chi tiết lời giải từ Câu 1 đến Câu {p4.length} vào giấy làm bài.
@@ -408,7 +395,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
                   {p4.length > 0 && (
                     <div className="space-y-2 pt-3">
-                      <div className="font-bold text-xs uppercase text-slate-700">Phần IV: Tự luận (Từ Câu 1 đến Câu {p4.length})</div>
+                      <div className="font-bold text-xs uppercase text-slate-700">Phần {p3.length ? 'IV' : 'III'}: Tự luận (Từ Câu 1 đến Câu {p4.length})</div>
                       <table className="w-full text-xs text-left border-collapse border border-slate-300">
                         <thead>
                           <tr className="bg-slate-100 font-bold">

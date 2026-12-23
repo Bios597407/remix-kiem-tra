@@ -8,9 +8,9 @@ import {
   checkAnswerIntegrity,
   expectedTrueFalseItems,
   formatAnswerIntegrityIssues,
-  MISSING_RUBRIC_MESSAGE,
 } from '../utils/answerIntegrity';
 import { sourceGateError, MIN_QUOTE_WORDS, readableDocs } from '../utils/sourceMatcher';
+import { MIN_TF_EXPLANATION_WORDS, tfExplanationIssue, tfExplanationIssues, tfItemNeedsCalculation } from '../utils/answerKeyRules';
 import {
   subjectProfile,
   CONTEXT_LABELS,
@@ -18,6 +18,10 @@ import {
   CONTEXT_MIN_RATIO,
   MIN_VISUAL_QUESTIONS,
 } from '../utils/examPrinciples';
+
+export const SHORT_ANSWER_CONFIG_ERROR =
+  'Mẫu đề 3 phần (I. Trắc nghiệm nhiều lựa chọn, II. Đúng/Sai, III. Tự luận) không có phần Trả lời ngắn. '
+  + 'Hãy chọn lại preset (số câu Trả lời ngắn = 0) và lập lại ma trận trước khi tạo đề.';
 
 export interface GenerationProgressCallback {
   (step: number, message: string): void;
@@ -51,6 +55,9 @@ export async function generateExamQuestions(
   // Luật cứng nguyên tắc 1: không có tài liệu SGK có chữ → không tạo đề (không để AI dựa trí nhớ)
   const gate = sourceGateError(config.uploadedDocs);
   if (gate) throw new Error(gate);
+  // Mẫu đề của giáo viên chỉ có 3 phần (I Trắc nghiệm, II Đúng/Sai, III Tự luận): không ra câu Trả lời ngắn
+  const shortCount = cauList?.length ? cauList.filter((c) => c.dang === 'TLN').length : (luat?.tlnCount ?? 0);
+  if (shortCount > 0) throw new Error(SHORT_ANSWER_CONFIG_ERROR);
 
   const activeApiKey = resolveApiKey(apiKey);
   if (!activeApiKey) {
@@ -84,7 +91,8 @@ export async function generateExamQuestions(
     // Barem tự luận rỗng/thiếu không làm hỏng cả lượt sinh: đề vẫn vào app, bị khóa xuất cho tới khi GV bổ sung barem
     const answerError = formatAnswerIntegrityIssues(
       checkAnswerIntegrity(generatedQuestions, { trueFalseItems: expectedTrueFalseItems(cauList, luat?.dsSubItems) })
-        .filter((issue) => !(issue.part === 'part4' && issue.message === MISSING_RUBRIC_MESSAGE))
+        // Giải thích Đ/S và dòng barem theo mẫu: không hủy lượt sinh, đề vào app và bị khóa xuất tới khi sửa/viết bù
+        .filter((issue) => issue.kind === 'answer')
     );
     if (answerError) throw new Error(`AI trả về đề thiếu đáp án: ${answerError}`);
     const total = generatedQuestions.reduce((sum, q) => sum + Math.round(q.score * 100), 0);
@@ -180,7 +188,6 @@ async function callGeminiAPI(
 ): Promise<QuestionItem[]> {
   const p1 = cauList && cauList.length > 0 ? cauList.filter(c => c.dang === 'NLC').length : (luat?.nlcCount ?? config.sectionCounts.part1 ?? 12);
   const p2 = cauList && cauList.length > 0 ? new Set(cauList.filter(c => c.dang === 'DS').map(c => c.cauSo || 1)).size : (luat?.dsCount ?? config.sectionCounts.part2 ?? 4);
-  const p3 = cauList && cauList.length > 0 ? cauList.filter(c => c.dang === 'TLN').length : (luat?.tlnCount ?? config.sectionCounts.part3 ?? 0);
   const p4 = cauList && cauList.length > 0 ? new Set(cauList.filter(c => c.dang === 'TL').map(c => c.cauSo || 1)).size : (luat?.tlCount ?? config.sectionCounts.part4 ?? 3);
 
   const subject = config.customSubject || config.subject || 'Môn học';
@@ -262,7 +269,6 @@ async function callGeminiAPI(
 
     const nlcCau = cauList.filter(c => c.dang === 'NLC');
     const dsCau = cauList.filter(c => c.dang === 'DS');
-    const tlnCau = cauList.filter(c => c.dang === 'TLN');
     const tlCau = cauList.filter(c => c.dang === 'TL');
 
     questionBlueprint = `
@@ -285,14 +291,7 @@ ${Array.from(new Set(dsCau.map(c => c.cauSo || 1))).sort((a,b) => a-b).map(qNum 
   return `   - Câu ${qNum}: Bối cảnh chung cho 4 nhận định thuộc Nội dung "${ndName}". Chi tiết các ý: ${subDesc}`;
 }).join('\n')}
 
-3. PHẦN III (Trả lời ngắn - ${tlnCau.length} câu):
-${tlnCau.map((c, i) => {
-  const nd = ndMap.get(c.noiDungId);
-  const ndName = nd ? nd.ten : c.noiDungId;
-  return `   - Câu ${i + 1}: Mức ${c.muc}, Nội dung "${ndName}", YCCĐ: [${c.maYCCD?.join(', ')}], Điểm: ${c.diem}đ`;
-}).join('\n')}
-
-4. PHẦN IV (Tự luận - ${p4} câu):
+3. PHẦN III (Tự luận - ${p4} câu):
 ${tlCau.map((c, i) => {
   const nd = ndMap.get(c.noiDungId);
   const ndName = nd ? nd.ten : c.noiDungId;
@@ -312,7 +311,7 @@ QUY CHUẨN ĐỀ THI GDPT 2018 (CV 7991):
 1. Không hiển thị bất kỳ số tổng điểm nào do AI tự tính toán (Code của hệ thống sẽ kiểm soát 100% điểm số).
 2. Tên chương, nội dung và YCCĐ bám sát danh mục đã cung cấp.
 3. Đúng - Sai: Mỗi câu lớn có 4 nhận định a, b, c, d liên quan đến một ngữ cảnh chung.
-4. Tự luận: Có bảng tiêu chí và barem bước giải chi tiết.
+4. Tự luận: Có barem bước giải chi tiết, mỗi dòng 0,25 điểm.
 `;
   if (isPrimary) {
     tierPromptRules = `
@@ -323,7 +322,7 @@ QUY CHUẨN KHẢO THÍ TIỂU HỌC (THEO THÔNG TƯ 27/2020/TT-BGDĐT):
    - "Mức 3" (Vận dụng): Vận dụng vào tình huống mới hoặc liên hệ giải quyết vấn đề thực tế (chiếm ~20-30%).
 2. ĐỊNH DẠNG CÂU HỎI TIỂU HỌC:
    - Trắc nghiệm 4 lựa chọn đơn giản (Phần I).
-   - Tự luận viết ngắn, điền khuyết, hoặc bài toán có lời văn (Phần IV).
+   - Tự luận viết ngắn, điền khuyết, hoặc bài toán có lời văn (Phần III).
 3. ĐỘNG TỪ BẢN ĐẶC TẢ:
    - Mức 1: Đọc được, viết được, nhận biết được, tính nhẩm trực tiếp.
    - Mức 2: Thực hiện phép tính có nhớ, tóm tắt bài toán, so sánh số, điền dấu.
@@ -342,16 +341,12 @@ QUY CHUẨN MÔN NGỮ VĂN THCS & THPT (THEO CÔNG VĂN 7991/BGDĐT-GDTrH):
   } else {
     tierPromptRules = `
 QUY CHUẨN THCS & THPT (THEO CÔNG VĂN 7991/BGDĐT-GDTrH & THÔNG TƯ 22/2021/TT-BGDĐT):
-1. CẤU TRÚC ĐIỂM SỐ BẮT BUỘC KHẢO THÍ:
-   - Tổng điểm = 10,0 điểm (Trắc nghiệm = 7,0 điểm + Tự luận = 3,0 điểm).
-   - Phần I (Trắc nghiệm Nhiều lựa chọn): 12 câu × 0,25đ = 3,0 điểm (30%).
-   - Phần II (Trắc nghiệm Đúng – Sai): 4 câu lớn (16 ý nhỏ a,b,c,d) × 0,25đ/ý = 4,0 điểm (40%).
-   - Phần III (Trả lời ngắn): 0 câu (0,0đ - KHÔNG SỬ DỤNG DẠNG NÀY).
-   - Phần IV (Tự luận): 3,0 điểm (30%).
-2. TỶ LỆ MỨC ĐỘ NHẬN THỨC BẮT BUỘC (40% - 30% - 30%):
-   - Mức Biết: 40% = 4,0 điểm (3,0đ Trắc nghiệm + 1,0đ Tự luận).
-   - Mức Hiểu: 30% = 3,0 điểm (3,0đ Trắc nghiệm + 0,0đ Tự luận).
-   - Mức Vận dụng: 30% = 3,0 điểm (1,0đ Trắc nghiệm ở Phần II + 2,0đ Tự luận ở Phần IV).
+1. CẤU TRÚC ĐỀ THEO MẪU 3 PHẦN CỦA GIÁO VIÊN (KHÔNG có phần Trả lời ngắn):
+   - Phần I (Trắc nghiệm nhiều lựa chọn): ${p1} câu.
+   - Phần II (Trắc nghiệm Đúng – Sai): ${p2} câu lớn, mỗi câu 4 ý a, b, c, d.
+   - Phần III (Tự luận): ${p4} câu.
+   - Điểm từng câu do CODE gán theo cấu hình (tổng 10,0 điểm), AI không tự tính điểm.
+2. TỶ LỆ MỨC ĐỘ NHẬN THỨC (theo bảng phân bổ đã chốt): Biết – Hiểu – Vận dụng; mỗi phần đều có câu/ý Vận dụng.
    - ĐIỀU KIỆN TIÊN QUYẾT: Mức Vận dụng MUST xuất hiện ở CẢ Trắc nghiệm LẪN Tự luận!
 3. YÊU CẦU NỘI DUNG VÀ YCCĐ (NGUYÊN TẮC KHÔNG TỰ SÁNG TÁC):
    - Tên chương, đơn vị kiến thức và YCCĐ CHỈ ĐƯỢC LẤY từ thông tin/tài liệu giáo viên đã cung cấp.
@@ -384,11 +379,18 @@ ${tierPromptRules}
 ${questionBlueprint}
 ${essayJsonInstruction}
 
-CẤU TRÚC SỐ LƯỢNG CÂU BẮT BUỘC (PHẢI KHỚP 100%):
-- Phần I (Trắc nghiệm nhiều lựa chọn): ${p1} câu.
-- Phần II (Trắc nghiệm Đúng/Sai 4 ý): ${p2} câu.
-- Phần III (Trả lời ngắn): ${p3} câu.
-- Phần IV (Tự luận): ${p4} câu. Giữ các ý a/b/... trong cùng câu lớn theo bảng phân bổ; thể hiện từng ý trong đề và hướng dẫn chấm.
+CẤU TRÚC SỐ LƯỢNG CÂU BẮT BUỘC (PHẢI KHỚP 100%) — ĐÚNG 3 PHẦN NHƯ MẪU, KHÔNG có phần Trả lời ngắn (không dùng "part3"/"short_answer"):
+- Phần I (Trắc nghiệm nhiều lựa chọn, "part1"): ${p1} câu.
+- Phần II (Trắc nghiệm Đúng/Sai 4 ý, "part2"): ${p2} câu.
+- Phần III (Tự luận, "part4"): ${p4} câu. Giữ các ý a/b/... trong cùng câu lớn theo bảng phân bổ; thể hiện từng ý trong đề và hướng dẫn chấm.
+
+ĐÁP ÁN – HƯỚNG DẪN CHẤM THEO MẪU (LUẬT CỨNG, app tự kiểm, thiếu là khóa xuất):
+- Phần I: chỉ cần "correctAnswer" (A/B/C/D).
+- Phần II: MỖI ý a, b, c, d bắt buộc có "explanation" = hướng dẫn giải thích ngắn gọn một câu (≥ ${MIN_TF_EXPLANATION_WORDS} từ) nêu vì sao ý đó ĐÚNG/SAI, khớp đúng "isCorrect".
+  Ý có số liệu (nhận định hoặc câu dẫn có số kèm đơn vị/phép tính) thì "explanation" PHẢI ghi phép tính có dấu "=", thay số và kết quả kèm đơn vị, ví dụ: "W = m.g.h = 50.10.3,2 = 1600 J … v = 8 m/s".
+- Phần III (Tự luận): "rubric" là các dòng chấm, MỖI dòng "point": 0.25 (đúng 0,25 điểm), số dòng = điểm câu / 0,25 (câu 1,0 điểm → 4 dòng; 1,5 điểm → 6 dòng). Tuyệt đối không có dòng 0,5 hay 1,0 điểm.
+  "detail" của dòng tính toán ghi đủ công thức (ký hiệu đại lượng trước dấu "="), thay số và kết quả kèm đơn vị, ví dụ: "Wt = m.g.h = 1,2 . 10 . 5 = 60 J". Dòng lập luận ghi ngắn gọn ý cần đạt.${essayGroups.length ? `
+  Với "essayParts", trường "answer" của mỗi ý viết thành các dòng "• nội dung | 0,25 điểm" (mỗi dòng một ý chấm, tổng bằng điểm ý).` : ''}
 
 YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
 [
@@ -398,19 +400,20 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
     "correctAnswer": "A",
     "explanation": "Lời giải chi tiết và căn cứ khoa học...",
     "level": "${isPrimary ? 'Mức 1' : 'Nhận biết'}" hoặc "${isPrimary ? 'Mức 2' : 'Thông hiểu'}" hoặc "${isPrimary ? 'Mức 3' : 'Vận dụng'}",
-    "part": "part1" hoặc "part2" hoặc "part3" hoặc "part4",
-    "type": "mcq_single" hoặc "true_false_group" hoặc "short_answer" hoặc "essay",
+    "part": "part1" hoặc "part2" hoặc "part4",
+    "type": "mcq_single" hoặc "true_false_group" hoặc "essay",
     "topic": "Tên chủ đề/bài học trọng tâm",
     "subItems": [
-      {"id": "a", "label": "a", "statement": "...", "isCorrect": true, "explanation": "..."},
-      {"id": "b", "label": "b", "statement": "...", "isCorrect": false, "explanation": "..."},
+      {"id": "a", "label": "a", "statement": "...", "isCorrect": true, "explanation": "Giải thích ngắn gọn vì sao ý a đúng ..."},
+      {"id": "b", "label": "b", "statement": "...", "isCorrect": false, "explanation": "W = m.g.h = 50.10.3,2 = 1600 J nên ý b sai"},
       {"id": "c", "label": "c", "statement": "...", "isCorrect": true, "explanation": "..."},
       {"id": "d", "label": "d", "statement": "...", "isCorrect": false, "explanation": "..."}
     ],
     "rubric": [
-      {"step": "Bước 1", "point": 1.0, "detail": "..."},
-      {"step": "Bước 2", "point": 1.0, "detail": "..."},
-      {"step": "Bước 3", "point": 1.0, "detail": "..."}
+      {"step": "1", "point": 0.25, "detail": "Viết công thức / nêu ý chấm 1 ..."},
+      {"step": "2", "point": 0.25, "detail": "Wt = m.g.h = 1,2 . 10 . 5 = 60 J"},
+      {"step": "3", "point": 0.25, "detail": "..."},
+      {"step": "4", "point": 0.25, "detail": "..."}
     ],
     "source": {"tai_lieu": "tên tệp tài liệu đã tải", "bai": "Bài ... (tên bài SGK)", "muc": "Mục ...", "tham_chieu": "Hình/Hoạt động/Thí nghiệm/Bảng ... trong SGK", "trich": "đoạn trích NGUYÊN VĂN ≥ ${MIN_QUOTE_WORDS} từ chép đúng từ tài liệu"},
     "isExtension": false,
@@ -664,4 +667,116 @@ export function ensureExactQuestionCount(
   const result = [...finalPart1, ...finalPart2, ...finalPart3, ...finalPart4];
   applyScoringRules(result, config, cauList, luat);
   return result;
+}
+
+/** Một giải thích AI viết bù cho đúng một ý (theo id câu + id ý); kèm nhận định/đáp án lúc gửi để đối chiếu. */
+export interface TfExplanationPatch {
+  questionId: string;
+  subId: string;
+  statement: string;
+  isCorrect: boolean;
+  explanation: string;
+}
+
+/**
+ * Gộp giải thích AI vào bản câu MỚI NHẤT (không ghi đè cả câu bằng bản chụp cũ): chỉ điền vào ý còn đúng id,
+ * nhận định và đáp án như lúc gửi, và ý đó vẫn đang thiếu/chưa đạt giải thích (giáo viên sửa trong lúc chờ thì giữ bản giáo viên).
+ */
+export function mergeTfExplanationPatches(questions: QuestionItem[], patches: TfExplanationPatch[]): { questions: QuestionItem[]; applied: number } {
+  let applied = 0;
+  const next = questions.map((q) => {
+    const mine = patches.filter((p) => p.questionId === q.id);
+    if (!mine.length || !q.subItems?.length) return q;
+    const stem = [q.passage, q.question].filter(Boolean).join('\n');
+    let changed = false;
+    const subItems = q.subItems.map((sub, i) => {
+      const patch = mine.find((p) => p.subId === (sub.id || sub.label || 'abcd'[i]));
+      if (!patch || sub.statement !== patch.statement || sub.isCorrect !== patch.isCorrect || !tfExplanationIssue(stem, sub)) return sub;
+      changed = true;
+      applied++;
+      return { ...sub, explanation: patch.explanation };
+    });
+    return changed ? { ...q, subItems } : q;
+  });
+  return { questions: next, applied };
+}
+
+export interface TfExplanationFillResult {
+  /** Giải thích hợp lệ theo từng ý; gộp vào state mới nhất bằng mergeTfExplanationPatches. */
+  patches: TfExplanationPatch[];
+  filled: number;
+  /** Ý AI trả lệch đúng/sai hoặc giải thích vẫn chưa đạt → bỏ, giữ nguyên để giáo viên tự viết. */
+  rejected: number;
+}
+
+/**
+ * AI viết bù "Hướng dẫn giải thích ngắn gọn" cho các ý Đúng/Sai còn thiếu.
+ * Chỉ gửi các ý thiếu; KHÔNG đổi isCorrect hay statement. Kết quả AI có isCorrect lệch đáp án đã chốt thì bỏ.
+ */
+export async function fillMissingTrueFalseExplanations(
+  questions: QuestionItem[],
+  subject: string,
+  apiKey?: string,
+): Promise<TfExplanationFillResult> {
+  const targets = questions.flatMap((q) => {
+    const stem = [q.passage, q.question].filter(Boolean).join('\n');
+    return tfExplanationIssues(q)
+      .filter((issue) => typeof q.subItems?.[issue.index]?.isCorrect === 'boolean')
+      .map((issue) => {
+        const sub = q.subItems![issue.index];
+        return {
+          questionId: q.id,
+          label: sub.label || 'abcd'[issue.index],
+          stem,
+          statement: sub.statement,
+          isCorrect: sub.isCorrect as boolean,
+          needsCalculation: tfItemNeedsCalculation(stem, sub.statement),
+        };
+      });
+  });
+  if (!targets.length) return { patches: [], filled: 0, rejected: 0 };
+  const activeApiKey = resolveApiKey(apiKey);
+  if (!activeApiKey) throw new Error('Chưa có Gemini API Key. Bấm "Cấu hình API Key" trên thanh Header.');
+
+  const prompt = `Bạn là giáo viên môn ${subject}. Viết "Hướng dẫn giải thích ngắn gọn" cho từng ý Đúng/Sai dưới đây, theo mẫu đáp án của Bộ GD&ĐT.
+LUẬT:
+- Mỗi ý một câu giải thích (≥ ${MIN_TF_EXPLANATION_WORDS} từ) nêu vì sao ý đó ĐÚNG hoặc SAI. ĐÁP ÁN ĐÃ CHỐT, TUYỆT ĐỐI không đổi: giải thích phải khớp "isCorrect" đã cho.
+- Ý có "needsCalculation": true bắt buộc ghi phép tính có dấu "=", thay số và kết quả kèm đơn vị, ví dụ "W = m.g.h = 50.10.3,2 = 1600 J".
+- Không sửa nội dung nhận định, không thêm ý mới.
+Trả về JSON mảng: [{"questionId": "...", "label": "a", "isCorrect": true, "explanation": "..."}] đúng thứ tự và đủ ${targets.length} ý.
+DANH SÁCH Ý:
+${JSON.stringify(targets, null, 1)}`;
+
+  const { data } = await fetchGeminiWithFallback(
+    { contents: [{ parts: [{ text: prompt }] }] },
+    activeApiKey,
+    { temperature: 0.2, responseMimeType: 'application/json', maxOutputTokens: 8192 },
+  );
+  const parsed = safeJsonParse(extractTextFromGeminiResponse(data) || '[]');
+  const answers: Array<Record<string, unknown>> = Array.isArray(parsed)
+    ? parsed as Array<Record<string, unknown>>
+    : (extractQuestionArray(parsed) as unknown as Array<Record<string, unknown>> | null) ?? [];
+
+  let filled = 0;
+  let rejected = 0;
+  const patches: TfExplanationPatch[] = [];
+  for (const q of questions) {
+    const mine = targets.filter((t) => t.questionId === q.id);
+    if (!mine.length) continue;
+    const stem = [q.passage, q.question].filter(Boolean).join('\n');
+    (q.subItems ?? []).forEach((sub, i) => {
+      const label = sub.label || 'abcd'[i];
+      if (!mine.some((t) => t.label === label)) return;
+      const reply = answers.find((a) => String(a?.questionId ?? '') === q.id && String(a?.label ?? '').trim().toLowerCase() === label);
+      const explanation = safeString(reply?.explanation).trim();
+      // Lệch đúng/sai so với đáp án đã chốt, hoặc vẫn chưa đạt luật giải thích → bỏ
+      if (!reply || reply.isCorrect !== sub.isCorrect || tfExplanationIssue(stem, { statement: sub.statement, explanation })) {
+        rejected++;
+        return;
+      }
+      filled++;
+      patches.push({ questionId: q.id, subId: sub.id || label, statement: sub.statement, isCorrect: sub.isCorrect as boolean, explanation });
+    });
+  }
+  return { patches, filled, rejected };
 }

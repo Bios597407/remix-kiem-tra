@@ -159,7 +159,8 @@ export function questionContentHash(q: QuestionItem): string {
   // Bỏ nhãn mức ma trận (người phản biện chấm mù, không thấy mức) và kết quả phản biện/xác nhận
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
   const { levelReview, levelConfirmed, level, ...rest } = q;
-  const text = JSON.stringify(rest);
+  // Xác nhận "không có đơn vị" ở dòng barem không đổi nội dung câu → không làm mất xác nhận mức
+  const text = JSON.stringify(rest.rubric ? { ...rest, rubric: rest.rubric.map(({ unitlessConfirmed: _u, ...step }) => step) } : rest);
   let h = 0x811c9dc5;
   for (let i = 0; i < text.length; i++) {
     h ^= text.charCodeAt(i);

@@ -12,6 +12,7 @@ import {
 } from 'docx';
 import { MaterialChart, MaterialTable, QuestionItem, QuestionMaterial } from '../types/exam';
 import { stripXmlInvalid } from './examTemplate';
+import { partRomanMap } from './answerIntegrity';
 import { dataUrlToBytes, docxImageSize, formatTick, imageTypeOf, renderChartPng } from './materialRender';
 
 /**
@@ -130,7 +131,7 @@ export function materialDocxBlocks(
 
 /** Bảng "Nguồn SGK của từng câu" — chỉ dùng cho bản giáo viên/đáp án. */
 export function sourceListDocxBlocks(questions: QuestionItem[], widthDxa: number): Array<Paragraph | Table> {
-  const roman: Record<string, string> = { part1: 'I', part2: 'II', part3: 'III', part4: 'IV' };
+  const roman = partRomanMap(questions);
   const counters: Record<string, number> = {};
   const rows = questions.map((q) => {
     const part = q.part || 'part1';

@@ -6,15 +6,24 @@ import {
   QuestionItem,
   ExamConfig,
 } from '../types/exam';
-import { generateCauAllocation, getUnifiedMatrixSpecData, PRESETS } from '../utils/cv7991Engine';
+import { generateCauAllocation, getUnifiedMatrixSpecData, LEGACY_TLN_PRESETS, PRESETS } from '../utils/cv7991Engine';
+// Mẫu 3 phần của giáo viên: preset hiển thị không còn Trả lời ngắn; bộ giải vẫn kiểm cấu hình có TLN qua preset cũ (nội bộ)
+const ALL_PRESETS = { ...PRESETS, ...LEGACY_TLN_PRESETS };
 import { runCv7991Audit } from '../utils/cv7991Audit';
-import { ensureExactQuestionCount, applyScoringRules } from '../services/aiGenerator';
+import { ensureExactQuestionCount, applyScoringRules, mergeTfExplanationPatches } from '../services/aiGenerator';
 import { exportToAzotaFormat } from '../utils/azotaExporter';
 import { buildStandardExamDocx } from '../utils/docxExporter';
 import { generateShuffledCodes } from '../utils/examShuffler';
 import { checkQuote, nearestPassage, ocrDocContent, readableDocs, sourceGateError } from '../utils/sourceMatcher';
 import { checkExamPrinciples, wordingIssues } from '../utils/examPrinciples';
 import { isScannedPdf } from '../utils/fileParser';
+import { answerIntegrityError, checkAnswerIntegrity } from '../utils/answerIntegrity';
+import {
+  isUnitlessConfirmed, rubricLineFingerprint, rubricLineIssues, splitRubricLine, tfExplanationIssues,
+} from '../utils/answerKeyRules';
+import { balanceRubric, essayReleaseError } from '../utils/essayAssessment';
+import { examReleaseError, shuffleInvariantFingerprint, SHORT_ANSWER_TEMPLATE_ERROR } from '../utils/releaseGate';
+import { buildExamTemplateModel } from '../utils/examTemplate';
 
 export interface TestGroupResult {
   groupName: string;
@@ -66,7 +75,7 @@ export function runAdaptationTests(): TestGroupResult {
     ];
 
     const luat: LuatConfig = {
-      ...(tc.showTln ? PRESETS['3-2-2-3'].luat : PRESETS['3-4-3'].luat),
+      ...(tc.showTln ? ALL_PRESETS['3-2-2-3'].luat : PRESETS['3-4-3'].luat),
       presetName: tc.showTln ? '3-2-2-3' : '3-4-3',
     };
 
@@ -273,7 +282,7 @@ export function runRandomConfigurationsTest(runCount = 1000): TestGroupResult {
       },
     ];
 
-    const basePreset = PRESETS[selectedPreset]?.luat || PRESETS['3-4-3'].luat;
+    const basePreset = ALL_PRESETS[selectedPreset]?.luat || PRESETS['3-4-3'].luat;
     const luat: LuatConfig = {
       ...basePreset,
       presetName: selectedPreset,
@@ -801,8 +810,8 @@ export function runPrinciple4MatrixTests(): TestGroupResult {
     .filter((d) => cauList.some((c) => c.dang === d) && !cauList.some((c) => c.dang === d && c.muc === 'VanDung'));
 
   // (1) Cả 4 mẫu ma trận: bộ phân bổ đặt ≥ 1 câu/ý Vận dụng ở mỗi phần, K16 đạt, không còn lỗi chặn duyệt
-  for (const key of Object.keys(PRESETS)) {
-    const luat = PRESETS[key].luat;
+  for (const key of Object.keys(ALL_PRESETS)) {
+    const luat = ALL_PRESETS[key].luat;
     const alloc = generateCauAllocation(chuDe, luat);
     const audit = runCv7991Audit(chuDe, alloc.cauList, luat, { grade: '12', subject: 'Toán' });
     const k16 = audit.checks.find((c) => c.id === 'K16');
@@ -965,6 +974,259 @@ export function runOcrSourceTests(): TestGroupResult {
 }
 
 /**
+ * 10. MẪU ĐỀ CỦA GIÁO VIÊN (ĐỀ KIỂM TRA - RÚT GỌN - CHUẨN CHỈNH): Q1 3 phần, Q3 giải thích Đ/S, Q4 barem 0,25/dòng.
+ * Dữ liệu thử tự soạn (môn KHTN/Vật lí), không phải đề thật.
+ */
+export function runTeacherTemplateAnswerKeyTests(): TestGroupResult {
+  const logs: string[] = [];
+  let total = 0;
+  let passed = 0;
+  const check = (name: string, ok: boolean, detail = '') => {
+    total++;
+    if (ok) passed++;
+    logs.push(`${ok ? 'ĐẠT' : 'THẤT BẠI'} – ${name}${detail ? ` (${detail})` : ''}`);
+  };
+
+  // ── Q1: đúng 3 phần như mẫu ──
+  const presetKeys = Object.keys(PRESETS);
+  check('Q1 preset hiển thị đều có TLN = 0', presetKeys.every((k) => PRESETS[k].luat.tlnCount === 0), presetKeys.join(','));
+  const def = PRESETS[presetKeys[0]].luat;
+  check('Q1 preset mặc định đứng đầu = mẫu 16 NLC + 3 Đ/S + 3 TL × 1đ',
+    presetKeys[0] === '4-3-3' && def.nlcCount === 16 && def.dsCount === 3 && def.tlCount === 3 && def.tlPrice === 1 && def.tlnCount === 0);
+  const chuDe: ChuDeItem[] = [{ id: 'CD1', ten: 'Năng lượng', noiDung: [1, 2, 3].map((n) => ({
+    id: `ND${n}`, ten: `Bài ${n}`, trongSo: 1,
+    yccd: [
+      { ma: `ND${n}.1`, noiDung: `Nêu được khái niệm ${n}`, mucToiDa: 'Biet' as const },
+      { ma: `ND${n}.2`, noiDung: `Giải thích được hiện tượng ${n}`, mucToiDa: 'Hieu' as const },
+      { ma: `ND${n}.3`, noiDung: `Vận dụng tính được đại lượng ${n}`, mucToiDa: 'VanDung' as const },
+    ],
+  })) }];
+  const alloc = generateCauAllocation(chuDe, def);
+  const sc = (d: string) => alloc.cauList.filter((c) => c.dang === d).reduce((s2, c) => s2 + c.diem, 0);
+  check('Q1 ma trận mẫu 4-3-3: không có vị trí TLN; NLC 4đ, Đ/S 3đ, TL 3đ',
+    !alloc.unsolvableReason && !alloc.cauList.some((c) => c.dang === 'TLN') && sc('NLC') === 4 && sc('DS') === 3 && sc('TL') === 3,
+    `NLC ${sc('NLC')}, ĐS ${sc('DS')}, TL ${sc('TL')}`);
+
+  // Đề đủ chuẩn tự soạn (16 NLC + 3 Đ/S + 3 TL)
+  const mcq = (i: number): QuestionItem => ({
+    id: `m${i}`, part: 'part1', type: 'mcq_single', level: 'Biết', topic: 'Năng lượng', question: `Câu trắc nghiệm số ${i}?`,
+    options: [`Phương án đúng ${i}`, `Phương án nhiễu thứ nhất ${i}`, `Phương án nhiễu thứ hai ${i}`, `Phương án nhiễu thứ ba ${i}`],
+    correctAnswer: 'A', explanation: '', score: 0.25,
+  });
+  const tf = (i: number): QuestionItem => ({
+    id: `t${i}`, part: 'part2', type: 'true_false_group', level: 'Hiểu', topic: 'Cơ năng',
+    question: `Một người khối lượng 50 kg leo lên tầng cao 3,2 m (câu ${i}). Lấy g = 10 m/s².`,
+    correctAnswer: '', explanation: '', score: 1,
+    subItems: [
+      { id: `t${i}a`, label: 'a', statement: 'Trọng lực thực hiện công âm khi người đi lên.', isCorrect: true, explanation: 'Trọng lực hướng xuống ngược chiều chuyển động nên sinh công âm.' },
+      { id: `t${i}b`, label: 'b', statement: 'Công người đó thực hiện để lên tầng là 1600 J.', isCorrect: true, explanation: 'Công cần thực hiện A = m.g.h = 50.10.3,2 = 1600 J nên ý đúng.' },
+      { id: `t${i}c`, label: 'c', statement: 'Thế năng của người không thay đổi khi lên cao.', isCorrect: false, explanation: 'Độ cao tăng nên thế năng trọng trường của người tăng lên.' },
+      { id: `t${i}d`, label: 'd', statement: 'Nếu rơi tự do từ 3,2 m thì vận tốc chạm đất là 8 m/s.', isCorrect: true, explanation: 'Bảo toàn cơ năng v = √(2gh) = √(2.10.3,2) = 8 m/s nên ý đúng.' },
+    ],
+  });
+  const essay = (i: number): QuestionItem => ({
+    id: `e${i}`, part: 'part4', type: 'essay', level: 'Vận dụng', topic: 'Thế năng',
+    question: `Một vật 1,2 kg ở độ cao 5 m (câu ${i}). Tính thế năng và nêu sự chuyển hóa năng lượng khi vật rơi.`,
+    correctAnswer: '', explanation: '', score: 1,
+    rubric: [
+      { step: '1', point: 0.25, detail: 'Viết đúng công thức thế năng trọng trường Wt = m.g.h' },
+      { step: '2', point: 0.25, detail: 'Wt = 1,2 . 10 . 5 = 60 J' },
+      { step: '3', point: 0.25, detail: 'Khi rơi, thế năng giảm dần và chuyển hóa thành động năng' },
+      { step: '4', point: 0.25, detail: 'Bỏ qua sức cản thì cơ năng bảo toàn, động năng khi chạm đất bằng 60 J' },
+    ],
+  });
+  const good = [...Array.from({ length: 16 }, (_, i) => mcq(i + 1)), ...[1, 2, 3].map(tf), ...[1, 2, 3].map(essay)];
+  check('Đề đủ chuẩn (đủ giải thích Đ/S, barem 4 × 0,25) → cổng đáp án mở', !answerIntegrityError(good, 4) && !essayReleaseError(good),
+    answerIntegrityError(good, 4) || essayReleaseError(good) || '');
+
+  const model = buildExamTemplateModel({ ...docxConfigForTemplate(), luat: def }, good, { mode: 'full', examCode: '101' });
+  const romans = model.sections.map((sec) => `${sec.roman}:${sec.kind}`).join(' ');
+  check('Q1 Word form chuẩn: mục I, II, III đúng thứ tự, không có mục Trả lời ngắn, Tự luận là III',
+    romans === 'I:mcq II:tf III:essay' && model.sections[2].keyTitle.startsWith('III. ĐÁP ÁN VÀ THANG ĐIỂM PHẦN TỰ LUẬN'), romans);
+
+  const legacy: QuestionItem = { id: 's1', part: 'part3', type: 'short_answer', level: 'Hiểu', topic: 'x', question: 'Tính công?', correctAnswer: '1600', explanation: '', score: 0.5 };
+  const legacyExam = [...good, legacy];
+  const legacyError = examReleaseError({ baseQuestions: legacyExam, subject: 'Khoa học tự nhiên' });
+  check('Q1 đề cũ có Trả lời ngắn → khóa xuất, không tự xóa câu', legacyError === SHORT_ANSWER_TEMPLATE_ERROR && legacyExam.length === 23, legacyError ?? '');
+
+  // ── Q3: giải thích Đ/S bắt buộc ──
+  const missing = good.map((q) => (q.id === 't2' ? { ...q, subItems: q.subItems!.map((s2) => (s2.label === 'c' ? { ...s2, explanation: '' } : s2)) } : q));
+  const missErr = answerIntegrityError(missing, 4) ?? '';
+  check('Q3 ý thiếu giải thích → khóa, nêu đúng câu/ý', /Câu 2 \(Phần II\) ý c: thiếu giải thích/.test(missErr), missErr.slice(0, 90));
+  const noCalc = good.map((q) => (q.id === 't1' ? { ...q, subItems: q.subItems!.map((s2) => (s2.label === 'b' ? { ...s2, explanation: 'Vì người đó phải thắng trọng lực khi đi lên tầng.' } : s2)) } : q));
+  const noCalcErr = answerIntegrityError(noCalc, 4) ?? '';
+  check('Q3 ý có số liệu mà giải thích không có phép tính → khóa', /Câu 1 \(Phần II\) ý b: ý có số liệu/.test(noCalcErr), noCalcErr.slice(0, 90));
+  const short = tfExplanationIssues({ ...tf(9), subItems: [{ ...tf(9).subItems![0], explanation: 'Đúng vậy.' }] });
+  check('Q3 giải thích dưới 5 từ → khóa', short.length === 1 && /quá ngắn/.test(short[0].message));
+  const issueKinds = checkAnswerIntegrity(missing, { trueFalseItems: 4 }).map((i) => i.kind);
+  check('Q3 lỗi giải thích là loại riêng (không hủy lượt sinh đề, chỉ khóa xuất)', issueKinds.length === 1 && issueKinds[0] === 'tf_explanation');
+
+  // AI viết bù: gộp vào bản câu MỚI NHẤT theo id câu + id ý, không ghi đè cả câu bằng bản chụp cũ
+  const snap = { ...tf(5), subItems: tf(5).subItems!.map((s2) => (s2.label === 'a' || s2.label === 'c' ? { ...s2, explanation: '' } : s2)) };
+  const latest = { ...snap, question: `${snap.question} (giáo viên vừa sửa câu dẫn)`,
+    subItems: snap.subItems!.map((s2) => (s2.label === 'c' ? { ...s2, statement: 'Nhận định c đã được giáo viên sửa lại.' } : s2)) };
+  const merged = mergeTfExplanationPatches([latest], [
+    { questionId: snap.id, subId: snap.subItems![0].id, statement: snap.subItems![0].statement, isCorrect: true, explanation: 'Trọng lực hướng xuống ngược chiều chuyển động nên sinh công âm.' },
+    { questionId: snap.id, subId: snap.subItems![2].id, statement: snap.subItems![2].statement, isCorrect: false, explanation: 'Độ cao tăng nên thế năng trọng trường của người tăng lên.' },
+  ]);
+  const mq = merged.questions[0];
+  check('AI viết bù gộp vào bản mới nhất: giữ sửa của giáo viên, bỏ ý đã đổi nhận định',
+    merged.applied === 1 && mq.question === latest.question && !!mq.subItems![0].explanation
+      && mq.subItems![2].statement === latest.subItems![2].statement && !mq.subItems![2].explanation);
+
+  // Trộn 4 mã: giải thích đi đúng ý
+  const codes = generateShuffledCodes(good, {
+    variantCount: 4, namingPreset: '101', shufflePart1Questions: true, shufflePart1Options: true,
+    shufflePart2Questions: true, shufflePart2SubItems: true, shufflePart3Questions: true, shufflePart4Questions: true,
+    lockPassageClusters: false, preserveAnchoredOptions: false,
+  }, '9');
+  const baseSub = new Map(good.flatMap((q) => (q.subItems ?? []).map((s2) => [s2.id, s2])));
+  const moved = codes.some((code) => code.questions.some((q) => (q.subItems ?? []).some((s2, i) => s2.id !== good.find((b) => b.id === q.id)?.subItems?.[i]?.id)));
+  const aligned = codes.length === 4 && codes.every((code) => code.questions.every((q) => (q.subItems ?? []).every((s2) => {
+    const b = baseSub.get(s2.id);
+    return !!b && b.statement === s2.statement && b.isCorrect === s2.isCorrect && b.explanation === s2.explanation;
+  })) && code.questions.every((q) => shuffleInvariantFingerprint(q) === shuffleInvariantFingerprint(good.find((b) => b.id === q.id)!)));
+  check('Trộn 4 mã (đảo ý a–d): giải thích Đ/S đi đúng ý, dấu nội dung khớp đề gốc', aligned && moved, `đã đảo ý: ${moved}`);
+  const tampered = codes.map((code, ci) => (ci === 1 ? { ...code, questions: code.questions.map((q) => (q.id === 't1'
+    ? { ...q, subItems: q.subItems!.map((s2, i, arr) => ({ ...s2, explanation: arr[(i + 1) % arr.length].explanation })) } : q)) } : code));
+  check('Mã đề có giải thích lệch ý → cổng phát hiện (dấu nội dung khác đề gốc)',
+    tampered[1].questions.some((q) => shuffleInvariantFingerprint(q) !== shuffleInvariantFingerprint(good.find((b) => b.id === q.id)!)));
+
+  // ── Q4: barem 0,25/dòng ──
+  const withRubric = (rubric: QuestionItem['rubric']) => good.map((q) => (q.id === 'e1' ? { ...q, rubric } : q));
+  const half = withRubric([
+    { step: '1', point: 0.5, detail: 'Viết công thức Wt = m.g.h; thay số Wt = 1,2 . 10 . 5 = 60 J' },
+    { step: '2', point: 0.25, detail: 'Khi rơi, thế năng giảm dần và chuyển hóa thành động năng' },
+    { step: '3', point: 0.25, detail: 'Cơ năng bảo toàn khi bỏ qua sức cản không khí' },
+  ]);
+  const halfErr = answerIntegrityError(half, 4) ?? '';
+  check('Q4 barem có dòng 0,5 điểm → khóa', /Câu 1 \(Phần III\) dòng 1 ghi 0,5 điểm/.test(halfErr), halfErr.slice(0, 90));
+  const split = splitRubricLine(half.find((q) => q.id === 'e1')!.rubric![0]);
+  check('Q4 "Tách dòng" tách đúng 2 dòng 0,25 từ nội dung sẵn có (không bịa)',
+    !!split && split.length === 2 && split.every((l) => l.point === 0.25) && split[1].detail === 'thay số Wt = 1,2 . 10 . 5 = 60 J');
+  check('Q4 dòng một vế không tách được → để giáo viên sửa', splitRubricLine({ step: '1', point: 0.5, detail: 'Tính đúng thế năng của vật' }) === null);
+  const scaled: QuestionItem = { ...essay(7), rubric: [0.5, 0.5].map((p2, i) => ({ step: `${i + 1}`, point: p2, detail: `Ý chấm ${i + 1}` })) };
+  balanceRubric(scaled);
+  const scaled4: QuestionItem = { ...essay(8), rubric: [0.3, 0.3, 0.3, 0.3].map((p2, i) => ({ step: `${i + 1}`, point: p2, detail: `• Ý chấm ${i + 1} | 0,25 điểm` })) };
+  balanceRubric(scaled4);
+  check('Q4 hàm cân barem không tự chia điểm khác 0,25/dòng',
+    scaled.rubric!.map((r) => r.point).join(',') === '0.5,0.5' && scaled4.rubric!.every((r) => r.point === 0.25 && r.detail === `Ý chấm ${r.step}`),
+    `${scaled.rubric!.map((r) => r.point)} | ${scaled4.rubric!.map((r) => r.point)}`);
+
+  const noUnitLine = { step: '2', point: 0.25, detail: 'Hiệu suất H = Ai/Atp = 48/60 = 0,8' };
+  const noUnit = withRubric([essay(1).rubric![0], noUnitLine, essay(1).rubric![2], essay(1).rubric![3]]);
+  const noUnitErr = answerIntegrityError(noUnit, 4) ?? '';
+  check('Q4 dòng tính thiếu đơn vị → khóa', /dòng 2 kết quả chưa ghi đơn vị/.test(noUnitErr), noUnitErr.slice(0, 90));
+  const confirmedLine = { ...noUnitLine, unitlessConfirmed: rubricLineFingerprint(noUnitLine.detail) };
+  const confirmed = withRubric([essay(1).rubric![0], confirmedLine, essay(1).rubric![2], essay(1).rubric![3]]);
+  check('Q4 giáo viên xác nhận "không có đơn vị" → mở', !answerIntegrityError(confirmed, 4) && isUnitlessConfirmed(confirmedLine), answerIntegrityError(confirmed, 4) ?? '');
+  const edited = withRubric([essay(1).rubric![0], { ...confirmedLine, detail: 'Hiệu suất H = Ai/Atp = 48/64 = 0,75' }, essay(1).rubric![2], essay(1).rubric![3]]);
+  check('Q4 sửa dòng → mất xác nhận, khóa lại', /dòng 2 kết quả chưa ghi đơn vị/.test(answerIntegrityError(edited, 4) ?? ''));
+  const noSub = rubricLineIssues({ ...essay(1), rubric: [{ step: '1', point: 0.25, detail: 'Wt = m.g.h = 60 J' }, ...essay(1).rubric!.slice(1)] });
+  check('Q4 dòng "= công thức = kết quả" thiếu bước thay số → khóa', noSub.some((i) => i.index === 0 && /thay số/.test(i.message)));
+  // Dòng KẾT LUẬN (một "=", vế phải là số + đơn vị) không đòi thay số; số có khoảng trắng hàng nghìn (cả NBSP/U+202F) nhận đơn vị;
+  // công thức đạt khi có ký hiệu ở vế trái của bất kỳ dấu "=" nào
+  const lineCase = (detail: string) => rubricLineIssues({ ...essay(1), rubric: [{ step: '1', point: 0.25, detail }] }).map((i) => i.message);
+  const passLines = [
+    'Tính được Wt = 60 J', 'Bỏ qua lực cản, cơ năng bảo toàn nên W = 60 J.', 'Đổi 36 km/h = 10 m/s.', 'Công suất P = 4,5 kW',
+    'Công A = F.s = 6 000 . 15 = 90 000 J.', 'P = A / t = 90 000 / 20 = 4 500 W (hoặc 4,5 kW).', 'Trọng lượng P = m.g = 600 . 10 = 6 000 N.',
+    'P = A / t = 24\u00A0000 / 24 = 1\u00A0000 W', 'A = 1\u202F200 . 5 = 6\u202F000 J',
+  ];
+  const passFails = passLines.map((d) => [d, lineCase(d)] as const).filter(([, m]) => m.length);
+  check('Q4 dòng kết luận, số có khoảng trắng hàng nghìn (cả NBSP/U+202F) → đạt', passFails.length === 0, passFails.map(([d, m]) => `${d}: ${m.join(', ')}`).join(' | '));
+  const mathLine = lineCase('Ta có 2x + 3 = 7 nên x = 2.');
+  check('Q4 Toán "Ta có 2x + 3 = 7 nên x = 2." không bị báo thiếu công thức/thay số (chỉ cần xác nhận không đơn vị)',
+    mathLine.length === 1 && /đơn vị/.test(mathLine[0]), mathLine.join(', '));
+
+  // Mẫu của giáo viên (NGUYÊN VĂN): 12 dòng barem + 12 ý Đ/S phải đạt hết
+  const mauRubric = [
+    ['Kể tên 02 dụng cụ đo lường phù hợp: Ống đong (đo thể tích dung dịch), cân điện tử (đo khối lượng kẽm) hoặc đồng hồ bấm giây (đo thời gian).',
+      'Nêu đúng 01 quy tắc an toàn: Đeo găng tay/kính bảo hộ khi rót acid, không ngửi trực tiếp, đậy kín nắp lọ hoá chất sau khi dùng.',
+      'Nêu các bước viết báo cáo khoa học: Tên đề tài -> Mục tiêu -> Dụng cụ, hoá chất -> Tiến trình thí nghiệm -> Kết quả & Thảo luận -> Kết luận.',
+      'Đề xuất giải pháp thuyết trình hiệu quả: Sử dụng slide/video ghi lại hiện tượng sủi bọt khí thực tế kết hợp sơ đồ, biểu đồ trực quan.'],
+    ['Viết đúng biểu thức thế năng trọng trường: Wt = P.h = m.g.h (hoặc nêu rõ các đại lượng kèm đơn vị chuẩn).',
+      'Tính đúng thế năng tại cành cây: Wt = 1,2 . 10 . 5 = 60 J.',
+      'Nêu đúng sự chuyển hóa năng lượng: Trong quá trình rơi, độ cao giảm nên thế năng chuyển hóa dần thành động năng.',
+      'Xác định cơ năng khi chạm đất: Bỏ qua lực cản không khí, cơ năng bảo toàn nên cơ năng chạm đất bằng thế năng ban đầu W = 60 J.'],
+    ['Nêu đúng định nghĩa công suất: Công suất là đại lượng đặc trưng cho tốc độ thực hiện công, được xác định bằng công thực hiện trong một đơn vị thời gian (P = A / t).',
+      'Giải thích ý nghĩa: Cho biết mức độ hoạt động mạnh/yếu của động cơ thang máy (trong 1 giây thang máy thực hiện được bao nhiêu Jun công).',
+      'Tính công cơ học của động cơ: Trọng lượng P = m.g = 600 . 10 = 6 000 N. Công nâng đều: A = F.s = 6 000 . 15 = 90 000 J.',
+      'Tính công suất của động cơ thang máy: P = A / t = 90 000 / 20 = 4 500 W (hoặc 4,5 kW).'],
+  ];
+  const mauRubricFails = mauRubric.flatMap((lines, qi) => [false, true].flatMap((bullet) =>
+    rubricLineIssues({ ...essay(qi + 1), rubric: lines.map((d, i) => ({ step: `${i + 1}`, point: 0.25, detail: bullet ? `• ${d} | 0,25 điểm` : d })) })
+      .map((i) => `TL${qi + 1}: ${i.message}`)));
+  check('Mẫu GV: 12 dòng barem nguyên văn (có/không "• … | 0,25 điểm") đều đạt', mauRubricFails.length === 0, mauRubricFails.join(' | '));
+  const mauStems = [
+    'Trong tiết thực hành nghiên cứu phản ứng giữa dung dịch hydrochloric acid (HCl) loãng và mẫu đá vôi nhỏ (chứa CaCO3), nhóm học sinh lớp 9 tiến hành chuẩn bị dụng cụ, hoá chất, tiến hành thí nghiệm thu khí CO2 và chuẩn bị bài báo cáo khoa học.',
+    'Một vận động viên trượt ván có khối lượng 50 kg đang đứng ở đỉnh một dốc trượt cao 3,2 m so với mặt đất (chọn mốc thế năng tại mặt đất, lấy gia tốc trọng trường g = 10 m/s², bỏ qua mọi ma sát và lực cản của không khí). Vận động viên bắt đầu trượt không vận tốc đầu xuống chân dốc.',
+    'Tại một công trường xây dựng, một động cơ điện được sử dụng để kéo đều một khối vật liệu nặng 200 kg lên tầng cao có độ cao 12 m theo phương thẳng đứng trong khoảng thời gian 24 giây (lấy g = 10 m/s²).',
+  ];
+  const mauTf: Array<Array<[string, boolean, string]>> = [
+    [['Học sinh có thể dùng ống đong chia độ để lấy chính xác thể tích dung dịch HCl cần dùng cho phản ứng.', true, 'Ống đong chia độ là dụng cụ chuyên dụng đo/lấy thể tích chất lỏng.'],
+      ['Dung dịch acid loãng HCl không độc nên có thể dùng tay cầm trực tiếp vào miệng chai hoá chất để rót.', false, 'Tuyệt đối không dùng tay trần chạm trực tiếp vào hoá chất, phải mang găng tay bảo hộ.'],
+      ['Trong báo cáo khoa học, phần thảo luận kết quả cần đối chiếu thể tích khí CO2 thu được với tính toán lí thuyết.', true, 'Phần thảo luận cần phân tích, so sánh số liệu thực nghiệm với lí thuyết để rút ra kết luận.'],
+      ['Khi làm bài thuyết trình, chỉ cần trình bày bảng chữ dày đặc kết quả số liệu mà không cần hình ảnh thí nghiệm.', false, 'Bài thuyết trình cần sơ đồ, hình ảnh trực quan, tránh quá nhiều chữ gây nhàm chán.']],
+    [['Tại vị trí đỉnh dốc, thế năng trọng trường của vận động viên đạt giá trị cực đại và động năng bằng 0.', true, 'Tại đỉnh dốc (v0 = 0, h max) nên động năng Wđ = 0 và thế năng Wt đạt cực đại.'],
+      ['Tổng động năng và thế năng của vận động viên luôn thay đổi liên tục trong suốt quá trình trượt xuống dốc.', false, 'Bỏ qua ma sát thì cơ năng (tổng động năng và thế năng) được bảo toàn không đổi.'],
+      ['Trong quá trình trượt từ đỉnh dốc xuống mặt đất, thế năng của vận động viên đã chuyển hóa dần thành động năng.', true, 'Khi trượt xuống, độ cao giảm nên thế năng giảm, tốc độ tăng nên động năng tăng (chuyển hoá).'],
+      ['Tại vị trí chân dốc, toàn bộ thế năng ban đầu chuyển thành động năng, vận tốc đạt được là 8 m/s.', true, 'Cơ năng bảo toàn: W = Wt_max = m.g.h = 50.10.3,2 = 1600 J. Tại chân dốc: (1/2).m.v² = 1600 => v = 8 m/s.']],
+    [['Lực kéo của động cơ tác dụng lên khối vật liệu đã sinh công cơ học vì làm vật dịch chuyển theo phương của lực.', true, 'Lực kéo tác dụng làm vật dịch chuyển cùng hướng của lực nên đã sinh công cơ học.'],
+      ['Công suất của động cơ càng lớn cho biết động cơ có khả năng thực hiện công càng chậm.', false, 'Công suất là tốc độ thực hiện công, công suất càng lớn thì thực hiện công càng nhanh.'],
+      ['Công cơ học mà động cơ đã thực hiện để đưa khối vật liệu lên độ cao 12 m là 24 000 J.', true, 'Công nâng đều vật: A = F.s = P.h = m.g.h = 200 . 10 . 12 = 24 000 J.'],
+      ['Công suất nâng vật của động cơ điện trong quá trình nói trên đạt giá trị là 1 000 W.', true, 'Công suất của động cơ: P = A / t = 24 000 / 24 = 1 000 W.']],
+  ];
+  const mauTfFails = mauTf.flatMap((items, qi) => tfExplanationIssues({
+    ...tf(qi + 1), question: mauStems[qi],
+    subItems: items.map(([statement, isCorrect, explanation], i) => ({ id: `mau${qi}${i}`, label: (['a', 'b', 'c', 'd'] as const)[i], statement, isCorrect, explanation })),
+  }).map((i) => `Câu ${qi + 1} ý ${i.label}: ${i.message}`));
+  check('Mẫu GV: 12 ý Đ/S nguyên văn đều đạt luật giải thích', mauTfFails.length === 0, mauTfFails.join(' | '));
+  const unitOk = rubricLineIssues({ ...essay(1), rubric: [
+    { step: '1', point: 0.25, detail: 'v = s/t = 120/2 = 60 km/h' },
+    { step: '2', point: 0.25, detail: 'P = A/t = 6000/20 = 300 W' },
+    { step: '3', point: 0.25, detail: 'Q = m.c.Δt = 2 . 4200 . 10 = 84000 J' },
+    { step: '4', point: 0.25, detail: 'n = 60.f/p = 60.50/2 = 1500 vòng/phút' },
+  ] });
+  check('Q4 nhận diện đơn vị km/h, W, J, vòng/phút', unitOk.length === 0, unitOk.map((i) => i.message).join('; '));
+
+  // Tự luận gắn ý theo đặc tả: một ý 0,5 điểm gồm 2 dòng 0,25 vẫn khớp đặc tả
+  const plan: CauItem[] = [
+    { id: 'TL1a', noiDungId: 'ND1', dang: 'TL', muc: 'Hieu', cauSo: 1, y: 'a', diem: 0.5, maYCCD: ['ND1.2'] },
+    { id: 'TL1b', noiDungId: 'ND1', dang: 'TL', muc: 'VanDung', cauSo: 1, y: 'b', diem: 0.5, maYCCD: ['ND1.3'] },
+  ];
+  const linked: QuestionItem = {
+    ...essay(1), question: 'Cho vật 1,2 kg ở độ cao 5 m.\na) Viết công thức thế năng.\nb) Tính thế năng.',
+    essayParts: [{ positionId: 'TL1a', question: 'Viết công thức thế năng.', answer: '' }, { positionId: 'TL1b', question: 'Tính thế năng.', answer: '' }],
+    rubric: [
+      { step: 'a', point: 0.25, detail: 'a) Nêu đúng tên đại lượng trong công thức' },
+      { step: 'a', point: 0.25, detail: 'a) Viết đúng công thức Wt = m.g.h' },
+      { step: 'b', point: 0.25, detail: 'b) Đổi đúng đơn vị và chọn mốc thế năng' },
+      { step: 'b', point: 0.25, detail: 'b) Wt = 1,2 . 10 . 5 = 60 J' },
+    ],
+  };
+  const linkedErr = essayReleaseError([linked], plan) || answerIntegrityError([linked]);
+  check('Q4 tự luận gắn ý a/b (0,5đ/ý) với 2 dòng 0,25 mỗi ý → khớp đặc tả, mở', !linkedErr, linkedErr ?? '');
+
+  return {
+    groupName: '10. Mẫu đề của giáo viên: 3 phần, giải thích Đ/S bắt buộc, barem 0,25 điểm/dòng',
+    description: 'Q1 bỏ Trả lời ngắn (Tự luận là III), Q3 thiếu giải thích/thiếu phép tính → khóa, Q4 dòng 0,5 / thiếu đơn vị → khóa, xác nhận không đơn vị, trộn 4 mã.',
+    passed: passed === total,
+    totalRun: total,
+    passedRun: passed,
+    logs,
+  };
+}
+
+function docxConfigForTemplate(): ExamConfig {
+  return {
+    schoolName: 'TRƯỜNG THCS THỬ NGHIỆM', examTitle: 'ĐỀ KIỂM TRA GIỮA HỌC KÌ II', examType: 'Giữa kì 2', gradeLevel: 'THCS',
+    grade: '9', subject: 'Khoa học tự nhiên', textbook: 'Kết nối tri thức', durationMinutes: 45, totalScore: 10,
+    academicYear: '2026 - 2027', luat: PRESETS['4-3-3'].luat, nangLuc: [], uploadedDocs: [],
+    sectionCounts: { part1: 16, part2: 3, part3: 0, part4: 3 },
+  };
+}
+
+/**
  * Execute all test groups
  */
 export function runFullCv7991TestSuite(): FullTestSuiteResult {
@@ -977,8 +1239,9 @@ export function runFullCv7991TestSuite(): FullTestSuiteResult {
   const g7 = runPrinciple4MatrixTests();
   const g8 = runSourceQuoteTests();
   const g9 = runOcrSourceTests();
+  const g10 = runTeacherTemplateAnswerKeyTests();
 
-  const groups = [g1, g2, g3, g4, g5, g6, g7, g8, g9];
+  const groups = [g1, g2, g3, g4, g5, g6, g7, g8, g9, g10];
   const passedAll = groups.every((g) => g.passed);
 
   return {
