@@ -12,8 +12,9 @@ import { ensureExactQuestionCount, applyScoringRules } from '../services/aiGener
 import { exportToAzotaFormat } from '../utils/azotaExporter';
 import { buildStandardExamDocx } from '../utils/docxExporter';
 import { generateShuffledCodes } from '../utils/examShuffler';
-import { checkQuote, readableDocs } from '../utils/sourceMatcher';
-import { wordingIssues } from '../utils/examPrinciples';
+import { checkQuote, nearestPassage, ocrDocContent, readableDocs, sourceGateError } from '../utils/sourceMatcher';
+import { checkExamPrinciples, wordingIssues } from '../utils/examPrinciples';
+import { isScannedPdf } from '../utils/fileParser';
 
 export interface TestGroupResult {
   groupName: string;
@@ -904,6 +905,66 @@ export function runSourceQuoteTests(): TestGroupResult {
 }
 
 /**
+ * 9. ĐỌC SGK DẠNG SCAN (OCR cục bộ): chữ OCR được tính là tài liệu có chữ; dò vẫn chặt; gợi ý đoạn gần giống
+ *    chỉ để giáo viên sửa chữ OCR, không làm câu đạt.
+ */
+export function runOcrSourceTests(): TestGroupResult {
+  const logs: string[] = [];
+  let passed = 0;
+  let total = 0;
+  const check = (label: string, ok: boolean) => {
+    total++;
+    if (ok) passed++;
+    logs.push(`${label}: ${ok ? 'ĐẠT' : 'THẤT BẠI'}`);
+  };
+  // Dữ liệu thử tự soạn, mô phỏng chữ máy đọc từ trang scan (có lỗi dấu điển hình "chi" → "chỉ")
+  const page1 = 'Bài 5. Gia công cắt gọt kim loại\nGia công cắt gọt kim loại là phương pháp lấy đi một phần kim loại của phôi\n'
+    + 'dưới dạng phoi nhờ các dụng cụ cắt để thu được chỉ tiết có hình dạng và kích\nthước theo yêu cầu. Phương pháp này có độ chính xác cao và độ nhám bề mặt nhỏ.';
+  const page2 = 'Khi tiện, phôi được kẹp trên mâm cặp và quay tròn, còn dao chuyển động tịnh tiến dọc hoặc ngang để cắt. '
+    + 'Tiện thô: vận tốc cắt 25 m/phút, lượng chạy dao 0,4 mm/vòng. Người thợ phải đeo kính bảo hộ và không được dùng tay gạt phoi khi máy đang quay.';
+  const pages = [
+    { page: 1, text: page1, rawText: page1, confidence: 93 },
+    { page: 2, text: page2, rawText: page2, confidence: 64 },
+  ];
+  const ocrDoc = { id: 'f1', name: 'SGK_CN_Bai5_scan.pdf', content: ocrDocContent(pages), size: 1, ocr: { engine: 'tesseract.js' as const, lang: 'vie', pages, totalPages: 2, at: 0 } };
+  check('Tài liệu OCR có chữ → tính là tài liệu có chữ, cổng tạo đề mở', readableDocs([ocrDoc]).length === 1 && sourceGateError([ocrDoc]) === undefined);
+  check('Ảnh OCR ra quá ít chữ → cổng tạo đề vẫn khóa',
+    !!sourceGateError([{ name: 'anh_mo.jpg', content: ocrDocContent([{ page: 1, text: 'Bài 5 ...' }]) }]));
+  const docs = readableDocs([ocrDoc]);
+  const QUOTE = 'để thu được chi tiết có hình dạng và kích thước theo yêu cầu';
+  check('Trích đúng chữ OCR (qua xuống dòng) → đạt', checkQuote('lấy đi một phần kim loại của phôi dưới dạng phoi nhờ các dụng cụ cắt', undefined, docs).ok);
+  check('Đoạn trích đúng sách nhưng OCR sai dấu ("chỉ tiết") → KHÔNG đạt (luật dò không nới)', !checkQuote(QUOTE, undefined, docs).ok);
+  const near = nearestPassage(QUOTE, pages);
+  check('Gợi ý đoạn gần giống: đúng trang 1, giống ≥ 90%, chỉ ra từ "chỉ"',
+    !!near && near.page === 1 && near.similarity >= 0.9 && near.differing.includes('chỉ') && near.text.includes('chỉ tiết'));
+  check('Đổi số liệu trong trích (25 → 52 m/phút) vẫn KHÔNG đạt dù gần giống', !checkQuote('Tiện thô: vận tốc cắt 52 m/phút, lượng chạy dao 0,4 mm/vòng', undefined, docs).ok);
+  const q = {
+    id: 'q1', part: 'part1', type: 'mcq_single', level: 'Biết', topic: 'Gia công cắt gọt', question: 'Gia công cắt gọt kim loại thu được chi tiết có đặc điểm gì?',
+    options: ['Hình dạng và kích thước theo yêu cầu', 'b', 'c', 'd'], correctAnswer: 'A', explanation: '', score: 0.25,
+    source: { taiLieu: 'SGK_CN_Bai5_scan.pdf', bai: 'Bài 5', muc: '1. Khái niệm', trich: QUOTE },
+  } as unknown as QuestionItem;
+  const p1 = (d: { id: string; name: string; content: string; size: number; ocr?: typeof ocrDoc.ocr }) => checkExamPrinciples([q], { subject: 'Công nghệ', docs: [d] }).issues.filter((i) => i.principle === 'P1' && i.questionId === 'q1');
+  const before = p1(ocrDoc);
+  check('Kiểm định P1: câu bị khóa và kèm đoạn OCR gần giống (trang 1) để mở sửa',
+    before.length > 0 && before.some((i) => i.nearMatch?.page === 1 && i.nearMatch.docId === 'f1'));
+  const fixedPages = pages.map((p) => (p.page === 1 ? { ...p, text: p.text.replace('chỉ tiết', 'chi tiết'), edited: true } : p));
+  const fixed = { ...ocrDoc, content: ocrDocContent(fixedPages), ocr: { ...ocrDoc.ocr, pages: fixedPages } };
+  check('Giáo viên sửa chữ OCR đúng sách → P1 của câu đạt', p1(fixed).length === 0);
+  const plain = { id: 'f2', name: 'SGK_CN_Bai5_scan.pdf', content: ocrDoc.content, size: 1 };
+  check('Tài liệu không phải OCR → không gợi ý đoạn gần giống', p1(plain).every((i) => !i.nearMatch));
+  check('PDF không có lớp chữ / quá nửa trang trống chữ → coi là scan; PDF có chữ → không',
+    isScannedPdf(['', '']) && isScannedPdf([page1, '', '']) && !isScannedPdf([page1, page2]));
+  return {
+    groupName: '9. Đọc SGK dạng scan (OCR cục bộ): dò chặt trên chữ OCR đã soát',
+    description: 'Chữ OCR được tính là tài liệu có chữ; đoạn trích sai do OCR vẫn bị khóa, chỉ hiện đoạn gần giống để giáo viên sửa chữ OCR; sửa đúng thì đạt.',
+    passed: passed === total,
+    totalRun: total,
+    passedRun: passed,
+    logs,
+  };
+}
+
+/**
  * Execute all test groups
  */
 export function runFullCv7991TestSuite(): FullTestSuiteResult {
@@ -915,8 +976,9 @@ export function runFullCv7991TestSuite(): FullTestSuiteResult {
   const g6 = runAiAndExportIntegrityTests();
   const g7 = runPrinciple4MatrixTests();
   const g8 = runSourceQuoteTests();
+  const g9 = runOcrSourceTests();
 
-  const groups = [g1, g2, g3, g4, g5, g6, g7, g8];
+  const groups = [g1, g2, g3, g4, g5, g6, g7, g8, g9];
   const passedAll = groups.every((g) => g.passed);
 
   return {

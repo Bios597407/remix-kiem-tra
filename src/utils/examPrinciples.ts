@@ -1,13 +1,14 @@
 import {
   CauItem,
   CognitiveLevel,
+  OcrInfo,
   PrincipleReviewState,
   QuestionContext,
   QuestionItem,
   QuestionMaterial,
 } from '../types/exam';
 import { normalizeSubject } from './subjectInference';
-import { checkQuote, readableDocs, SourceDoc, strictTokens, tokenize } from './sourceMatcher';
+import { checkQuote, MIN_QUOTE_WORDS, nearestPassage, normalizeStrict, quoteWordCount, readableDocs, SourceDoc, strictTokens, tokenize } from './sourceMatcher';
 
 /**
  * SÁU NGUYÊN TẮC RA ĐỀ — LUẬT CỨNG (khóa xuất, không có nút bỏ qua; giáo viên gỡ bằng cách sửa câu).
@@ -243,6 +244,11 @@ export interface PrincipleIssue {
   levelMismatch?: boolean;
   /** Câu chưa có kết quả phản biện hợp lệ (mới/đã sửa) — cần chấm lại riêng câu này. */
   needsReview?: boolean;
+  /**
+   * Dò không thấy đoạn trích trong tài liệu OCR: đoạn chữ OCR gần giống nhất để giáo viên xem có phải máy đọc sai
+   * (sửa chữ OCR) hay không. Chỉ là gợi ý — không làm câu đạt.
+   */
+  nearMatch?: { docId?: string; docName: string; page: number; text: string; similarity: number; quote: string; differing: string[] };
 }
 
 export interface PrincipleResult {
@@ -265,7 +271,7 @@ export function questionsNeedingReview(questions: QuestionItem[]): QuestionItem[
 
 export interface PrincipleContext {
   subject: string;
-  docs?: Array<{ name: string; content?: string }>;
+  docs?: Array<{ id?: string; name: string; content?: string; ocr?: OcrInfo }>;
   cauList?: CauItem[];
   review?: PrincipleReviewState;
 }
@@ -470,6 +476,25 @@ export function quoteRelevant(q: QuestionItem): boolean {
 
 // ===================== Kiểm toàn đề =====================
 
+/** Độ giống tối thiểu để hiện "đoạn gần giống" trong chữ OCR. */
+const NEAR_MATCH_MIN = 0.6;
+
+/** Gợi ý đoạn chữ OCR gần giống đoạn trích (khi dò không thấy) — chỉ xét tài liệu đọc bằng OCR. */
+function ocrNearMatch(quote: string | undefined, docName: string | undefined, all: NonNullable<PrincipleContext['docs']>): Partial<PrincipleIssue> {
+  if (quoteWordCount(quote) < MIN_QUOTE_WORDS) return {};
+  const base = (name: string) => normalizeStrict(String(name ?? '').trim().replace(/\.[a-z0-9]{1,5}$/i, ''));
+  const wanted = base(docName ?? '');
+  let best: PrincipleIssue['nearMatch'];
+  for (const d of all) {
+    if (!d.ocr?.pages?.length || (wanted && base(d.name) !== wanted)) continue;
+    const near = nearestPassage(quote, d.ocr.pages);
+    if (near && near.similarity >= NEAR_MATCH_MIN && (!best || near.similarity > best.similarity)) {
+      best = { docId: d.id, docName: d.name, page: near.page, text: near.text, similarity: near.similarity, quote: String(quote), differing: near.differing };
+    }
+  }
+  return best ? { nearMatch: best } : {};
+}
+
 export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: PrincipleContext): PrincipleReport {
   const issues: PrincipleIssue[] = [];
   const list = questions.filter(Boolean);
@@ -496,7 +521,7 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
   const docs: SourceDoc[] = readableDocs(ctx.docs ?? []);
   if (!docs.length) {
     push('P1', undefined, (ctx.docs ?? []).length
-      ? 'Tài liệu SGK đã tải không có chữ đọc được nên không dò được đoạn trích — cần tài liệu có chữ (Word/TXT/PDF có lớp chữ).'
+      ? 'Tài liệu SGK đã tải không có chữ đọc được nên không dò được đoạn trích — cần tài liệu có chữ (Word/TXT/PDF có lớp chữ, hoặc ảnh/PDF scan đọc được chữ).'
       : 'Chưa có tài liệu SGK trong phiên làm việc nên không dò được đoạn trích của các câu (mở từ lịch sử/tải lại trang có thể mất tệp) — hãy tải lại tài liệu SGK của bài.');
   }
   for (const q of list) {
@@ -508,7 +533,7 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
     if (!s.muc?.trim() && !s.thamChieu?.trim()) push('P1', q, 'nguồn chưa ghi mục hoặc hình/hoạt động/thí nghiệm SGK');
     if (docs.length) {
       const res = checkQuote(s.trich, s.taiLieu, docs);
-      if (!res.ok) push('P1', q, res.reason ?? 'đoạn trích không dò được');
+      if (!res.ok) push('P1', q, res.reason ?? 'đoạn trích không dò được', ocrNearMatch(s.trich, s.taiLieu, ctx.docs ?? []));
       else if (!quoteRelevant(q)) push('P1', q, 'đoạn trích không liên quan nội dung câu hỏi (không có từ nội dung nào trùng câu dẫn/phương án, hoặc chỉ lặp tên bài) — trích đúng đoạn SGK làm căn cứ cho câu');
     } else if (!s.trich?.trim()) {
       push('P1', q, 'chưa có đoạn trích nguyên văn từ SGK');

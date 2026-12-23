@@ -316,12 +316,41 @@ export interface ExamSpecificationRow {
   score: number;
 }
 
+/** Một trang chữ đọc từ ảnh/PDF scan bằng OCR cục bộ (tesseract.js, không dùng AI). */
+export interface OcrPage {
+  /** Số trang (1-based) trong tệp gốc. */
+  page: number;
+  /** Chữ hiện dùng để dò trích dẫn (đã qua giáo viên sửa nếu có). */
+  text: string;
+  /** Chữ máy đọc được ban đầu (giữ để đối chiếu/khôi phục). */
+  rawText: string;
+  /** Độ tin cậy trung bình của trang (0–100) do máy đọc chữ báo. */
+  confidence: number;
+  /** Giáo viên đã sửa chữ của trang này. */
+  edited?: boolean;
+}
+
+export interface OcrInfo {
+  engine: 'tesseract.js';
+  lang: string;
+  pages: OcrPage[];
+  /** Tổng số trang của tệp gốc (có thể lớn hơn số trang đã đọc khi vượt giới hạn hoặc bị hủy). */
+  totalPages: number;
+  /** Chỉ đọc một phần (vượt giới hạn số trang). */
+  truncated?: boolean;
+  /** Giáo viên hủy giữa chừng — chỉ có các trang đã đọc xong. */
+  cancelled?: boolean;
+  at: number;
+}
+
 export interface UploadedDocItem {
   id: string;
   name: string;
   content: string;
   size: number;
   mimeType?: string;
+  /** Có khi chữ của tệp được đọc từ ảnh/PDF scan bằng OCR; `content` khi đó ghép từ ocr.pages[].text. */
+  ocr?: OcrInfo;
 }
 
 export interface ExamConfig {
@@ -413,7 +442,7 @@ export interface GradeTabState {
   cauList: CauItem[];
   selectedCandidateIndex?: number;
   unsolvableReason?: string;
-  uploadedDocs: Array<{ id: string; name: string; content: string; size: number }>;
+  uploadedDocs: UploadedDocItem[];
   generatedQuestions: QuestionItem[];
   /** Lượt phản biện độc lập mức nhận thức (nguyên tắc 6) cho đề hiện tại. */
   principleReview?: PrincipleReviewState;

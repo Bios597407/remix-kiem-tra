@@ -11,6 +11,7 @@ import PrintPreviewModal from './components/PrintPreviewModal';
 import StandardExamExporterModal from './components/StandardExamExporterModal';
 import { useToast } from './components/Toast';
 import ErrorBoundary from './components/ErrorBoundary';
+import OcrReviewModal from './components/OcrReviewModal';
 
 import {
   ExamConfig,
@@ -23,6 +24,8 @@ import {
   GradeTabState,
   ShuffleOptions,
   ExamHistoryItem,
+  OcrPage,
+  UploadedDocItem,
 } from './types/exam';
 import {
   clearWorkspace,
@@ -39,7 +42,7 @@ import { generateExamQuestions, translateErrorToVietnamese } from './services/ai
 import { reviewQuestionLevels } from './services/levelReviewer';
 import { expectedTrueFalseItems } from './utils/answerIntegrity';
 import { examReleaseError, ReleaseContext } from './utils/releaseGate';
-import { sourceGateError } from './utils/sourceMatcher';
+import { ocrDocContent, sourceGateError } from './utils/sourceMatcher';
 import { questionContentHash, questionsNeedingReview } from './utils/examPrinciples';
 import { ReleaseGateContext } from './components/ReleaseGate';
 import { generateCauAllocation } from './utils/cv7991Engine';
@@ -159,10 +162,20 @@ const createDefaultTabState = (grade: string): GradeTabState => {
   };
 };
 
+/**
+ * Khóa "đầu vào đề" của danh sách tài liệu: với tài liệu OCR dùng chữ máy đọc gốc, nên giáo viên SỬA CHỮ OCR
+ * (đọc lại đúng cùng trang sách) không xóa đề đã tạo — chỉ làm kiểm định dò lại trên chữ đã sửa.
+ */
+function docsInputKey(docs: UploadedDocItem[] = []) {
+  return docs.map((d) => (d.ocr
+    ? { id: d.id, name: d.name, size: d.size, ocrRaw: d.ocr.pages.map((p) => p.rawText) }
+    : d));
+}
+
 function updateExamInputs(previous: GradeTabState, next: GradeTabState): GradeTabState {
   const keys = (tab: GradeTabState) => [
     tab.grade, tab.subject, tab.textbook, tab.durationMinutes, tab.topicTitle, tab.chapter,
-    tab.knowledgeScope, tab.learningOutcomes, tab.readingPassage, tab.uploadedDocs,
+    tab.knowledgeScope, tab.learningOutcomes, tab.readingPassage, docsInputKey(tab.uploadedDocs),
     tab.chuDeList, tab.nangLucList, tab.luat, tab.manualPlan,
   ];
   if (JSON.stringify(keys(previous)) === JSON.stringify(keys(next))) return next;
@@ -479,6 +492,8 @@ export default function App() {
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(restored?.workspaceTab ?? 'matrix');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [history, setHistory] = useState<ExamHistoryItem[]>(loadHistory);
+  /** Khung "Xem & sửa chữ đọc từ ảnh" đang mở (tài liệu OCR của khối hiện tại). */
+  const [ocrEditor, setOcrEditor] = useState<{ docId: string; page?: number } | null>(null);
 
   const toast = useToast();
 
@@ -952,6 +967,7 @@ export default function App() {
               isGenerating={isGenerating}
               apiKey={apiKey}
               onClearOldContent={handleClearAllContent}
+              onOpenOcrEditor={(docId, page) => setOcrEditor({ docId, page })}
             />
           </section>
 
@@ -964,6 +980,7 @@ export default function App() {
           <section id="workspace-section" className="w-full">
             <Workspace
               config={config}
+              onOpenOcrPage={(docId, page) => setOcrEditor({ docId, page })}
               releaseMessage={releaseBlocked ? releaseMessage : undefined}
               examOrigin={currentTabState.examOrigin}
               chuDeList={currentTabState.chuDeList || []}
@@ -1130,6 +1147,29 @@ export default function App() {
             }}
           />
         )}
+
+        {ocrEditor && (() => {
+          const doc = (currentTabState.uploadedDocs || []).find((d) => d.id === ocrEditor.docId && d.ocr);
+          if (!doc) return null;
+          return (
+            <OcrReviewModal
+              key={`${doc.id}-${ocrEditor.page ?? 0}`}
+              doc={doc}
+              initialPage={ocrEditor.page}
+              onClose={() => setOcrEditor(null)}
+              onSave={(pages: OcrPage[]) => {
+                updateCurrentTabState((prev) => ({
+                  ...prev,
+                  uploadedDocs: (prev.uploadedDocs || []).map((d) => (d.id === doc.id && d.ocr
+                    ? { ...d, ocr: { ...d.ocr, pages }, content: ocrDocContent(pages) }
+                    : d)),
+                }));
+                setOcrEditor(null);
+                toast.success(`Đã lưu chữ đã sửa của ${doc.name}. Kiểm định nguyên tắc 1 dò lại trên chữ mới.`);
+              }}
+            />
+          );
+        })()}
 
         <ConfirmModal
           isOpen={showResetConfirm}
