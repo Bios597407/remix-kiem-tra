@@ -323,6 +323,8 @@ export interface PrincipleContext {
   docs?: GateDoc[];
   cauList?: CauItem[];
   review?: PrincipleReviewState;
+  /** AI đã lập danh mục tệp SGK đang dùng và xác nhận không có bảng số liệu nào (GV chọn: khi đó miễn điều kiện bảng của P3). */
+  sourceHasNoDataTable?: boolean;
 }
 
 export function issueLabel(issue: PrincipleIssue): string {
@@ -367,8 +369,27 @@ const NEG_CRITERION = [
 ];
 const CRITERION_WORDS = /^(không|chưa|chẳng|sai|trừ|ngoại)$/iu;
 
+/** Lời dẫn "đúng hay sai", "đúng/sai", "Đúng – Sai" chỉ là cách hỏi của câu Đúng/Sai, không phải tiêu chí chọn ý sai. */
+const TRUE_FALSE_PHRASE = /(?<!\p{L})đúng\s*(?:hay|hoặc|\/|–|-|—)\s*sai(?!\p{L})/giu;
+
 function isCriterion(sentence: string): boolean {
-  return NEG_CRITERION.some((re) => re.test(sentence));
+  const s = sentence.replace(TRUE_FALSE_PHRASE, ' ');
+  return NEG_CRITERION.some((re) => re.test(s));
+}
+
+/**
+ * Tự viết HOA từ tiêu chí chọn đáp án ("nào … không", "sai", "trừ"…) trong lệnh hỏi do AI sinh ra,
+ * để giáo viên không phải sửa tay từng câu. Không đụng lời dẫn "đúng hay sai" của câu Đúng/Sai.
+ */
+export function emphasizeCriterionWords(text: string): string {
+  return String(text ?? '').split(/(?<=[?.!:])(\s+)|(\n+)/u).map((sentence) => {
+    if (!sentence || !/\?|(?<!\p{L})nào(?!\p{L})/u.test(sentence.toLowerCase()) || !isCriterion(sentence)) return sentence;
+    const masked = sentence.replace(TRUE_FALSE_PHRASE, (m) => m.replace(/\p{L}/gu, '#'));
+    const m = /(?<!\p{L})(không|chưa|chẳng|sai|ngoại\s+trừ|trừ)(?!\p{L})/iu.exec(masked);
+    if (!m) return sentence;
+    const word = sentence.slice(m.index, m.index + m[0].length);
+    return sentence.slice(0, m.index) + word.toUpperCase() + sentence.slice(m.index + m[0].length);
+  }).join('');
 }
 
 /** Từ tiêu chí (phủ định/sai/trừ) trong câu hỏi có được viết HOA/nhấn mạnh không. */
@@ -426,8 +447,8 @@ export function wordingIssues(q: QuestionItem): string[] {
 
 // ===================== P3: học liệu =====================
 
-const FIGURE_REF = /(?<!\p{L})(hình|sơ đồ)(\s+(bên|dưới|sau|vẽ|trên)(?!\p{L})|\s+\d+(\.\d+)?)/iu;
-const TABLE_REF = /(?<!\p{L})bảng(\s+(bên|dưới|sau|trên|số liệu)(?!\p{L})|\s+\d+(\.\d+)?)/iu;
+export const FIGURE_REF = /(?<!\p{L})(hình|sơ đồ)(\s+(bên|dưới|sau|vẽ|trên)(?!\p{L})|\s+\d+(\.\d+)?)/iu;
+export const TABLE_REF = /(?<!\p{L})bảng(\s+(bên|dưới|sau|trên|số liệu)(?!\p{L})|\s+\d+(\.\d+)?)/iu;
 const CHART_REF = /(?<!\p{L})(đồ thị|biểu đồ)(\s+(bên|dưới|sau|trên)(?!\p{L})|\s+\d+(\.\d+)?|\s+(hình|ở hình))/iu;
 
 export function materialIssues(m: QuestionMaterial | undefined): string[] {
@@ -659,7 +680,11 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
     });
   }
   if (profile.needsDataVisual && !visuals.some((q) => q.material?.type === 'bang' || q.material?.type === 'do_thi')) {
-    push('P3', undefined, `Môn ${profile.label} cần ≥ 1 câu phân tích bảng số liệu hoặc đồ thị (bảng biến thiên) làm minh chứng.`);
+    if (ctx.sourceHasNoDataTable) {
+      push('P3', undefined, `SGK đã tải không có bảng số liệu nào — miễn điều kiện ≥ 1 câu bảng số liệu/đồ thị của môn ${profile.label} (app không bịa số liệu).`, { warning: true });
+    } else {
+      push('P3', undefined, `Môn ${profile.label} cần ≥ 1 câu phân tích bảng số liệu hoặc đồ thị (bảng biến thiên) làm minh chứng.`);
+    }
   }
 
   // ---------- P4 ----------

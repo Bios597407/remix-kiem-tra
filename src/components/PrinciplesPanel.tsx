@@ -1,11 +1,13 @@
 import React from 'react';
-import { CheckCircle2, XCircle, RotateCw, Pencil, ShieldCheck, AlertTriangle, ScanText, ImagePlus } from 'lucide-react';
+import { CheckCircle2, XCircle, RotateCw, Pencil, ShieldCheck, AlertTriangle, ScanText, ImagePlus, Wand2 } from 'lucide-react';
 import { PrincipleReport, issueLabel, groupMissingFigureIssues, PrincipleIssue } from '../utils/examPrinciples';
 import { PrincipleReviewState } from '../types/exam';
 import { AnswerVerifyReport } from '../utils/answerVerification';
 import AnswerVerifySection from './AnswerVerifySection';
 
 interface PrinciplesPanelProps {
+  /** Tự sửa đề bằng AI: "Tự cắt hình từ SGK" (P3) và "Viết lại câu lệch mức" (P6). */
+  autoFix?: { busy?: 'figure' | 'level'; onAutoFigures: () => void; onRewriteLevels: () => void };
   /** Gắn một ảnh cho mọi câu cùng hình (khóa hình) còn thiếu ảnh. */
   onAttachFigure?: (figureKey: string, file: File) => void | Promise<void>;
   report: PrincipleReport;
@@ -56,7 +58,7 @@ function ScanQuotesBox({ items, onOpenQuestion }: { items: NonNullable<Principle
 
 /** Bảng "Kiểm định 6 nguyên tắc" — luật cứng: còn mục Không đạt thì mọi đường xuất bị khóa. */
 export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({
-  report, review, onOpenQuestion, onConfirmLevel, onRerunReview, onReviewChanged, onAttachFigure,
+  report, review, onOpenQuestion, onConfirmLevel, onRerunReview, onReviewChanged, onAttachFigure, autoFix,
   answerReport, answerVerifyState, onRerunAnswerVerify, onRerunChangedAnswers, onConfirmAnswer,
 }) => {
   const running = review?.status === 'running';
@@ -118,6 +120,23 @@ export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({
               {r.passed ? <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600" /> : <XCircle className="h-4 w-4 shrink-0 text-rose-600" />}
               <span>{r.id}. {r.title} — <span className={r.passed ? 'text-emerald-700' : 'text-rose-700'}>{r.passed ? 'Đạt' : 'Không đạt'}</span></span>
             </p>
+            {autoFix && !r.passed && (r.id === 'P3' || (r.id === 'P6' && r.issues.some((x) => x.levelMismatch))) && (
+              <button
+                type="button"
+                data-testid={r.id === 'P3' ? 'auto-figures' : 'rewrite-levels'}
+                disabled={!!autoFix.busy}
+                onClick={r.id === 'P3' ? autoFix.onAutoFigures : autoFix.onRewriteLevels}
+                className="mt-1.5 ml-5 inline-flex items-center gap-1 rounded-lg border border-indigo-400 bg-white px-2 py-1 text-[11px] font-bold text-indigo-800 hover:bg-indigo-50 disabled:opacity-50 cursor-pointer"
+                title={r.id === 'P3'
+                  ? 'AI tìm các hình có số hiệu trong tệp SGK đã tải, viết lại 1 câu ở mỗi cụm 3 câu chưa có hình thành câu dùng hình thật, rồi cắt ảnh hình gắn vào câu'
+                  : 'AI viết lại các câu bị phản biện chấm lệch mức so với ma trận (câu đã đạt không đụng), rồi chấm lại mức'}
+              >
+                <Wand2 className={`h-3 w-3 ${autoFix.busy && ((autoFix.busy === 'figure') === (r.id === 'P3')) ? 'animate-pulse' : ''}`} />
+                {r.id === 'P3'
+                  ? (autoFix.busy === 'figure' ? 'Đang tìm và cắt hình từ SGK…' : 'Tự cắt hình từ SGK')
+                  : (autoFix.busy === 'level' ? 'Đang viết lại câu lệch mức…' : 'Viết lại câu lệch mức')}
+              </button>
+            )}
             {r.issues.length > 0 && (
               <ul className="mt-1.5 space-y-1 pl-5">
                 {(() => {

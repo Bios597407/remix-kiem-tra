@@ -36,7 +36,10 @@ import {
   WorkspaceTab,
 } from './utils/workspaceStorage';
 
-import { fillMissingTrueFalseExplanations, generateExamQuestions, mergeTfExplanationPatches, translateErrorToVietnamese } from './services/aiGenerator';
+import { fillMissingTrueFalseExplanations, generateExamQuestions, mergeTfExplanationPatches, resolveApiKey, translateErrorToVietnamese } from './services/aiGenerator';
+import { autoFixFigures, autoFixLevels, FigureFixReport, safeSourceInventory } from './services/examAutoFix';
+import { cachedSourceInventory, sourceDocsKey } from './services/sourceFigures';
+import { shareExistingImages } from './utils/figureAuto';
 import { reviewQuestionLevels } from './services/levelReviewer';
 import { solveExamQuestions } from './services/answerVerifier';
 import { confirmAnswer, MIN_CONFIRM_REASON_CHARS, questionsNeedingSolve } from './utils/answerVerification';
@@ -503,6 +506,8 @@ export default function App() {
 
   // Generation progress state
   const [isGenerating, setIsGenerating] = useState(false);
+  /** Việc tự sửa đề đang chạy ('figure' | 'level') — để khóa nút và hiện trạng thái trong bảng kiểm định. */
+  const [autoFixBusy, setAutoFixBusy] = useState<'figure' | 'level' | undefined>();
   const [progressStep, setProgressStep] = useState(0);
   const [progressMsg, setProgressMsg] = useState('');
 
@@ -735,7 +740,11 @@ export default function App() {
     setProgressMsg('Đang khởi tạo tiến trình sinh đề thi AI...');
 
     try {
-      const generated = await generateExamQuestions(
+      const key = resolveApiKey(apiKey);
+      // Danh mục hình CÓ THẬT trong SGK đã tải (định vị để tự cắt ảnh) — đưa vào prompt cho AI chọn hình
+      setProgressMsg('Đang lập danh mục hình trong SGK đã tải (để AI chọn hình có thật và app tự cắt ảnh)...');
+      const inventory = key ? await safeSourceInventory(config, key, (m) => toast.warning(`Chưa lập được danh mục hình SGK: ${translateErrorToVietnamese(m)}`)) : { figures: [], tables: [] };
+      const raw = await generateExamQuestions(
         config,
         apiKey,
         (step, msg) => {
@@ -745,8 +754,20 @@ export default function App() {
         false,
         currentTabState.cauList,
         currentTabState.chuDeList,
-        currentTabState.luat
+        currentTabState.luat,
+        { figures: inventory.figures, tables: inventory.tables }
       );
+      // Tự bổ sung câu hình theo luật "cứ 3 câu có 1 câu hình" và tự cắt hình từ SGK (lỗi → giữ đề như AI sinh)
+      let generated = raw;
+      if (key && (inventory.figures.length || inventory.tables.length)) {
+        try {
+          const fix = await autoFixFigures(raw, config, key, { inventory, onProgress: setProgressMsg });
+          generated = fix.questions;
+          announceFigureFix(fix);
+        } catch (e) {
+          toast.warning(`Chưa tự cắt được hình từ SGK: ${translateErrorToVietnamese(e instanceof Error ? e.message : String(e))}`);
+        }
+      }
 
       const autoCodes = generateShuffledCodes(generated, AUTO_SHUFFLE_OPTIONS, activeGrade);
 
@@ -763,6 +784,7 @@ export default function App() {
             ...tab,
             examOrigin: { grade: config.grade, subject: config.subject },
             examNeedsRegeneration: false,
+            sgkTableCount: tableCountOf(config.uploadedDocs) ?? tab.sgkTableCount,
             generatedQuestions: generated,
             principleReview: { status: 'running' },
             answerVerify: { status: 'running' },
@@ -772,8 +794,7 @@ export default function App() {
           },
         };
       });
-      void runLevelReview(activeGrade, generated);
-      void runAnswerVerify(activeGrade, generated);
+      void runPostGeneration(activeGrade, generated);
 
       const baseTab = latestTabs.current[activeGrade];
       if (baseTab) {
@@ -797,6 +818,115 @@ export default function App() {
       setProgressStep(0);
       setProgressMsg('');
     }
+  };
+
+  const afterCommit = () => new Promise((r) => setTimeout(r, 150));
+
+  /** Báo kết quả tự bổ sung/cắt hình cho giáo viên (câu nào đã sửa, hình nào không tìm thấy). */
+  const announceFigureFix = (fix: FigureFixReport) => {
+    const parts: string[] = [];
+    if (fix.rewritten.length) parts.push(`viết lại ${fix.rewritten.length} câu thành câu dùng hình (${fix.rewritten.map((r) => `${r.cluster}: ${r.figure}`).join('; ')})`);
+    if (fix.cropped.length) parts.push(`cắt ${fix.cropped.length} hình từ SGK (${fix.cropped.map((c) => `${c.label} trang ${c.page}`).join(', ')}) — thầy cô xem lại ảnh`);
+    if (parts.length) toast.success(`Đã tự ${parts.join('; ')}. Câu hình: ${fix.figureQuestionsBefore} → ${fix.figureQuestionsAfter}.`);
+    console.info('[Tự hoàn thiện đề]', fix.log.join('\n'));
+    if (fix.notFound.length) toast.warning(`Chưa cắt được: ${[...new Map(fix.notFound.map((x) => [x.label, x.reason])).entries()].map(([l, r]) => `${l} — ${r}`).join('; ')}. Mở "Sửa" để tải ảnh hoặc đổi hình.`);
+    if (fix.table?.status === 'added') toast.success(`Đã thêm câu phân tích bảng số liệu có thật trong SGK (${fix.table.label}).`);
+    if (fix.table?.status === 'none_in_sgk') toast.warning(`${fix.table.reason} Môn này cần ≥ 1 câu bảng/đồ thị: thầy cô bổ sung tài liệu có bảng số liệu hoặc tự thêm bảng có nguồn.`);
+    if (fix.table?.status === 'failed') toast.warning(`Chưa thêm được câu bảng số liệu SGK: ${fix.table.reason}`);
+    if (fix.rewriteFailed.length) toast.warning(`Chưa viết lại được ${fix.rewriteFailed.length} câu thành câu hình: ${fix.rewriteFailed.map((f) => `${f.cluster} (${f.reason})`).join('; ')}`);
+    if (fix.cropFailed.length) toast.warning(`Chưa cắt được: ${fix.cropFailed.map((f) => `${f.label} (${f.reason})`).join('; ')}`);
+  };
+
+  /** Thay các câu đã viết lại/gắn ảnh vào đề (chỉ khi câu trong đề vẫn là bản đã gửi đi), trộn lại mã đề. */
+  const applyReplacements = (grade: string, sent: QuestionItem[], updated: QuestionItem[]): number => {
+    const sentHash = new Map(sent.map((q) => [q.id, questionContentHash(q)]));
+    const changed = updated.filter((q) => sentHash.has(q.id) && questionContentHash(q) !== sentHash.get(q.id));
+    if (!changed.length) return 0;
+    const byId = new Map(changed.map((q) => [q.id, q]));
+    setTabStates((prev) => {
+      const t = prev[grade];
+      if (!t) return prev;
+      const generatedQuestions = t.generatedQuestions.map((q) => {
+        const n = byId.get(q.id);
+        return n && questionContentHash(q) === sentHash.get(q.id) ? n : q;
+      });
+      return { ...prev, [grade]: { ...t, generatedQuestions, shuffledCodes: reshuffleCodes(t, generatedQuestions, grade) } };
+    });
+    return changed.length;
+  };
+
+  /** Nút "Tự cắt hình từ SGK" (P3): bổ sung câu hình cho cụm thiếu + cắt hình; rồi chấm lại/giải lại câu đã đổi. */
+  /** Số bảng trong SGK — chỉ khi AI đã lập danh mục THÀNH CÔNG cho đúng bộ tệp (lỗi/hết hạn mức → không có). */
+  function tableCountOf(docs: UploadedDocItem[] = []): { docsKey: string; count: number } | undefined {
+    const docsKey = sourceDocsKey(docs);
+    const inv = docsKey ? cachedSourceInventory(docs) : undefined;
+    return inv ? { docsKey, count: inv.tables.length } : undefined;
+  }
+
+  const handleAutoFigures = async (grade: string = activeGrade) => {
+    const tab = latestTabs.current[grade];
+    const key = resolveApiKey(apiKey);
+    if (!tab?.generatedQuestions.length || !key || autoFixBusy) return;
+    setAutoFixBusy('figure');
+    try {
+      const sent = tab.generatedQuestions;
+      const fix = await autoFixFigures(sent, { subject: tab.subject, grade, uploadedDocs: tab.uploadedDocs }, key);
+      announceFigureFix(fix);
+      const counted = tableCountOf(tab.uploadedDocs);
+      if (counted) setTabStates((prev) => (prev[grade] ? { ...prev, [grade]: { ...prev[grade], sgkTableCount: counted } } : prev));
+      if (!fix.inventory.figures.length) toast.warning('Không tìm thấy hình có số hiệu nào trong tệp SGK đã tải.');
+      if (applyReplacements(grade, sent, fix.questions)) {
+        await afterCommit();
+        await runLevelReview(grade, undefined, true);
+        await afterCommit();
+        await runAnswerVerify(grade, undefined, true);
+      }
+    } catch (e) {
+      toast.error(`Tự cắt hình lỗi: ${translateErrorToVietnamese(e instanceof Error ? e.message : String(e))}`);
+    } finally {
+      setAutoFixBusy(undefined);
+    }
+  };
+
+  /** "Viết lại câu lệch mức" (P6): chỉ câu phản biện chấm lệch ma trận; rồi chấm lại mức (và giải lại nếu bấm tay). */
+  const handleRewriteLevels = async (grade: string = activeGrade, auto = false) => {
+    const tab = latestTabs.current[grade];
+    const key = resolveApiKey(apiKey);
+    if (!tab?.generatedQuestions.length || !key) return;
+    setAutoFixBusy('level');
+    try {
+      const sent = tab.generatedQuestions;
+      const fix = await autoFixLevels(sent, tab, { subject: tab.subject, grade, uploadedDocs: tab.uploadedDocs }, key,
+        cachedSourceInventory(tab.uploadedDocs)?.figures ?? []);
+      if (!fix.targets) {
+        if (!auto) toast.info('Không có câu lệch mức nhận thức cần viết lại.');
+        return;
+      }
+      const n = applyReplacements(grade, sent, fix.questions);
+      if (n) toast.success(`Đã viết lại ${n}/${fix.targets} câu lệch mức nhận thức; đang chấm lại mức các câu này.`);
+      if (fix.failed.length) toast.warning(`Chưa viết lại được ${fix.failed.length} câu: ${fix.failed.map((f) => f.reason).join('; ')}`);
+      if (n) {
+        await afterCommit();
+        await runLevelReview(grade, undefined, true);
+        if (!auto) {
+          await afterCommit();
+          await runAnswerVerify(grade, undefined, true);
+        }
+      }
+    } catch (e) {
+      toast.error(`Viết lại câu lệch mức lỗi: ${translateErrorToVietnamese(e instanceof Error ? e.message : String(e))}`);
+    } finally {
+      setAutoFixBusy(undefined);
+    }
+  };
+
+  /** Sau khi sinh đề: phản biện mức → tự viết lại câu lệch mức (1 lượt) → AI giải lại toàn đề. */
+  const runPostGeneration = async (grade: string, questions: QuestionItem[]) => {
+    await runLevelReview(grade, questions);
+    await afterCommit();
+    await handleRewriteLevels(grade, true);
+    await afterCommit();
+    await runAnswerVerify(grade);
   };
 
   /**
@@ -932,6 +1062,13 @@ export default function App() {
     : currentTabState.examOrigin?.grade !== config.grade || currentTabState.examOrigin?.subject !== config.subject
       ? 'Đề đang mở không thuộc khối/môn của cấu hình hiện tại. Hãy tạo lại đề trước khi xuất.'
       : undefined;
+  /** SGK đang dùng (đúng bộ tệp) đã được AI lập danh mục và không có bảng số liệu nào → miễn điều kiện bảng của P3. */
+  const sourceHasNoDataTable = (() => {
+    const docsKey = sourceDocsKey(config.uploadedDocs);
+    if (!docsKey) return false;
+    const counted = tableCountOf(config.uploadedDocs) ?? currentTabState.sgkTableCount;
+    return !!counted && counted.docsKey === docsKey && counted.count === 0;
+  })();
   /** Dữ liệu cổng phát hành DUY NHẤT (mọi nút xuất/in tính lại lỗi từ đây tại lúc bấm). */
   const releaseCtx: ReleaseContext = {
     baseQuestions: currentTabState.generatedQuestions,
@@ -940,6 +1077,7 @@ export default function App() {
     subject: config.subject,
     docs: config.uploadedDocs,
     review: currentTabState.principleReview,
+    sourceHasNoDataTable,
     answerVerify: currentTabState.answerVerify,
     trueFalseItems,
     blockedReason: stateBlockedReason,
@@ -972,7 +1110,8 @@ export default function App() {
     setTabStates((prev) => {
       const tab = prev[grade];
       if (!tab || !tab.generatedQuestions.some((q) => q.id === updated.id)) return prev;
-      const generatedQuestions = tab.generatedQuestions.map((q) => (q.id === updated.id ? updated : q));
+      // Câu sửa tay dùng hình đã có ảnh ở câu khác → dùng chung ảnh ngay (không cần tải lại)
+      const generatedQuestions = shareExistingImages(tab.generatedQuestions.map((q) => (q.id === updated.id ? updated : q))).questions;
       return {
         ...prev,
         [grade]: { ...tab, generatedQuestions, shuffledCodes: reshuffleCodes(tab, generatedQuestions, grade) },
@@ -1189,10 +1328,16 @@ export default function App() {
                 docs: config.uploadedDocs,
                 cauList: currentTabState.cauList,
                 review: currentTabState.principleReview,
+                sourceHasNoDataTable,
               }}
               onConfirmLevel={handleConfirmLevel}
               onRerunReview={currentTabState.generatedQuestions.length ? () => runLevelReview(activeGrade) : undefined}
               onReviewChanged={currentTabState.generatedQuestions.length ? () => runLevelReview(activeGrade, undefined, true) : undefined}
+              autoFix={currentTabState.generatedQuestions.length ? {
+                busy: autoFixBusy,
+                onAutoFigures: () => handleAutoFigures(activeGrade),
+                onRewriteLevels: () => handleRewriteLevels(activeGrade),
+              } : undefined}
               answerVerify={currentTabState.generatedQuestions.length ? {
                 state: currentTabState.answerVerify,
                 onRerun: () => runAnswerVerify(activeGrade),

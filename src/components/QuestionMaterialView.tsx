@@ -80,7 +80,12 @@ export const QuestionMaterialView: React.FC<{ material?: QuestionMaterial; teach
       {material.type === 'do_thi' && material.chart && <ChartSvg chart={material.chart} title={material.title} />}
       {(material.type === 'hinh' || material.type === 'so_do') && (
         material.image?.dataUrl ? (
-          <img src={material.image.dataUrl} alt={material.title || material.figureRef || 'Hình SGK'} className="max-w-full max-h-80 object-contain" />
+          <>
+            <img src={material.image.dataUrl} alt={material.title || material.figureRef || 'Hình SGK'} className="max-w-full max-h-80 object-contain" />
+            {/cắt tự động/.test(material.image.name ?? '') && (
+              <span data-testid="auto-cropped" className="no-print text-[11px] font-semibold text-amber-800">Ảnh {material.image.name?.replace(/^.*?\(|\)$/g, '')}</span>
+            )}
+          </>
         ) : (
           <div className="no-print flex items-center gap-2 rounded-lg border-2 border-dashed border-rose-400 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-800">
             <ImageOff className="h-4 w-4" />
