@@ -25,7 +25,7 @@ import { checkExamPrinciples, wordingIssues, questionContentHash, questionsNeedi
 import { isScannedPdf } from '../utils/fileParser';
 import { answerIntegrityError, checkAnswerIntegrity } from '../utils/answerIntegrity';
 import {
-  isUnitlessConfirmed, rubricLineFingerprint, rubricLineIssues, splitRubricLine, tfExplanationIssues,
+  checkCalcLine, isUnitlessConfirmed, rubricLineFingerprint, rubricLineIssues, splitRubricLine, tfExplanationIssue, tfExplanationIssues,
 } from '../utils/answerKeyRules';
 import { balanceRubric, essayReleaseError } from '../utils/essayAssessment';
 import { examReleaseError, shuffleInvariantFingerprint, SHORT_ANSWER_TEMPLATE_ERROR } from '../utils/releaseGate';
@@ -1222,6 +1222,31 @@ export function runTeacherTemplateAnswerKeyTests(): TestGroupResult {
   };
   const linkedErr = essayReleaseError([linked], plan) || answerIntegrityError([linked]);
   check('Q4 tự luận gắn ý a/b (0,5đ/ý) với 2 dòng 0,25 mỗi ý → khớp đặc tả, mở', !linkedErr, linkedErr ?? '');
+
+  // ── Sửa sau demo Công nghệ 11: thay số bắt buộc cho mọi vế công thức; so sánh số liệu là lập luận hợp lệ ở Đ/S ──
+  const sub = (l: string) => checkCalcLine(l).substitution;
+  check('Barem "Wt = mgh = 60 J" (công thức viết liền, chưa thay số) → khóa', !sub('Wt = mgh = 60 J'));
+  check('Barem "v = πDn/1000 = 89,2 m/phút" chưa thay số → khóa', !sub('v = πDn/1000 = 89,2 m/phút'));
+  check('Barem 2 phép tính, phép thứ hai chưa thay số → khóa', !sub('T₁ = 300/(0,4·500) = 1,5 phút; T₂ = L/(s·n) = 6 phút'));
+  check('Barem có thay số / dòng kết luận / tính trung gian kèm đơn vị → mở',
+    ['Wt = mgh = 2.10.3 = 60 J', 'W = 60 J', 'Đổi 36 km/h = 10 m/s', 'Ta có 2x + 3 = 7 nên x = 2',
+      'ΔL = Lvật đúc·ε = 400·0,01 = 4 mm', 'Q = mcΔt = 0,5.4200.20 = 42 000 J'].every(sub));
+  check('Barem chuỗi bằng nhau ký hiệu có chỉ số/hậu tố, căn có số, LaTeX \\frac có số → không khóa nhầm',
+    ['I = I₁ = I₂ = 0,5 A', 'nH₂ = nZn = 0,1 mol', 'W = Wđmax = 100 J', 'AB = AC = 5 cm', 'vmax = vtb = 5 m/s',
+      'v = √(2gh) = √(2.10.5) = 10 m/s', 'BC = √(AB² + AC²) = √(9 + 16) = 5 cm',
+      '$P = \\frac{A}{t} = \\frac{1200}{60} = 20$ W', 'A = P.t = 1100 W.2 h = 2200 Wh = 2,2 kWh',
+      '$v = \\frac{\\sqrt{2gh}}{2} = \\frac{\\sqrt{2 \\cdot 10 \\cdot 5}}{2} = 5$ m/s', 'Wt = 60 J, kết luận : Wđ = 60 J',
+      'n = 0,1 mol, theo PTHH : nH₂ = 0,1 mol', 'Tỉ số truyền i = Z₂ : Z₁ = 40 : 20 = 2'].every(sub));
+  check('Barem LaTeX/chia ":" chưa thay số → khóa',
+    ['$v = \\sqrt{2gh} = 10$ m/s', '$n = \\frac{m}{M} = 0,1$ mol', 'P = A : t = 20 W', 'S = πr² = 78,5 cm²',
+      'Wđ = mv^2/2 = 100 J', '$W_{đ} = \\frac{1}{2}mv^{2} = 100$ J', 'Δ = b² − 4ac = 1', 's = vt = 100 m'].every((l) => !sub(l)));
+  const tfStem = 'Phôi thép chứa 3,2% C';
+  const tfSt = { statement: 'a) Phôi có 3,2% C là gang' };
+  check('Đ/S: giải thích bằng so sánh số liệu ("3,2% C > 2,14% C", "lớn hơn") → mở',
+    !tfExplanationIssue(tfStem, { ...tfSt, explanation: 'Phôi có 3,2% C > 2,14% C nên thuộc nhóm gang.' })
+    && !tfExplanationIssue(tfStem, { ...tfSt, explanation: 'Phôi có 3,2% C lớn hơn 2,14% C nên thuộc nhóm gang.' }));
+  check('Đ/S: ý có số liệu mà giải thích không tính, không so sánh → khóa',
+    !!tfExplanationIssue(tfStem, { ...tfSt, explanation: 'Phôi có nhiều cacbon nên thuộc nhóm gang, đúng.' }));
 
   return {
     groupName: '10. Mẫu đề của giáo viên: 3 phần, giải thích Đ/S bắt buộc, barem 0,25 điểm/dòng',

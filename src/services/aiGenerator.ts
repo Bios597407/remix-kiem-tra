@@ -418,7 +418,7 @@ ${dsRuleText}` : ''}
 - Phần II: MỖI ý a, b, c, d bắt buộc có "explanation" = hướng dẫn giải thích ngắn gọn một câu (≥ ${MIN_TF_EXPLANATION_WORDS} từ) nêu vì sao ý đó ĐÚNG/SAI, khớp đúng "isCorrect".
   Ý có số liệu (nhận định hoặc câu dẫn có số kèm đơn vị/phép tính) thì "explanation" PHẢI ghi phép tính có dấu "=", thay số và kết quả kèm đơn vị, ví dụ: "W = m.g.h = 50.10.3,2 = 1600 J … v = 8 m/s".
 - Phần III (Tự luận): "rubric" là các dòng chấm, MỖI dòng "point": 0.25 (đúng 0,25 điểm), số dòng = điểm câu / 0,25 (câu 1,0 điểm → 4 dòng; 1,5 điểm → 6 dòng). Tuyệt đối không có dòng 0,5 hay 1,0 điểm.
-  "detail" của dòng tính toán ghi đủ công thức (ký hiệu đại lượng trước dấu "="), thay số và kết quả kèm đơn vị, ví dụ: "Wt = m.g.h = 1,2 . 10 . 5 = 60 J". Dòng lập luận ghi ngắn gọn ý cần đạt.${essayGroups.length ? `
+  "detail" của dòng tính toán ghi đủ công thức (ký hiệu đại lượng trước dấu "="), thay số và kết quả kèm đơn vị, ví dụ: "Wt = m.g.h = 1,2 . 10 . 5 = 60 J"; mọi công thức phải có bước thay số ngay sau (KHÔNG viết "Wt = mgh = 60 J"), dòng có 2 phép tính thì cả 2 đều thay số. Dòng lập luận ghi ngắn gọn ý cần đạt.${essayGroups.length ? `
   Với "essayParts", trường "answer" của mỗi ý viết thành các dòng "• nội dung | 0,25 điểm" (mỗi dòng một ý chấm, tổng bằng điểm ý).` : ''}
 
 YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
