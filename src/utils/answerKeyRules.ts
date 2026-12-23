@@ -15,7 +15,7 @@ const LINE_CENTS = 25;
 export const UNIT_TOKENS: string[] = [
   'vòng/phút', 'vòng/s', 'km/h', 'm/s²', 'm/s2', 'm/s', 'cm/s', 'km/s', 'rad/s', 'kg/m³', 'kg/m3', 'g/cm³', 'g/cm3',
   'g/mol', 'mol/L', 'N/m²', 'N/m2', 'N/m', 'N.m', 'Nm', 'J/kg', 'J/(kg.K)', 'J/kgK', 'W/m²',
-  'kWh', 'kW.h', 'MJ', 'kJ', 'J', 'cal', 'kcal', 'MW', 'kW', 'W', 'mW', 'kN', 'N', 'kPa', 'MPa', 'Pa', 'atm', 'mmHg', 'bar',
+  'kWh', 'kW.h', 'Wh', 'mAh', 'Ah', 'HRC', 'HB', 'HV', 'MJ', 'kJ', 'J', 'cal', 'kcal', 'MW', 'kW', 'W', 'mW', 'kN', 'N', 'kPa', 'MPa', 'Pa', 'atm', 'mmHg', 'bar',
   'kV', 'mV', 'V', 'mA', 'kA', 'A', 'kΩ', 'MΩ', 'Ω', 'ohm', 'µF', 'μF', 'nF', 'pF', 'F', 'mH', 'H', 'T', 'Wb', 'C',
   'Hz', 'kHz', 'MHz', 'dB',
   'km²', 'km2', 'cm²', 'cm2', 'mm²', 'mm2', 'dm²', 'dm2', 'm²', 'm2', 'ha',
@@ -34,8 +34,19 @@ const LETTER = /[A-Za-zÀ-ỹΑ-ωĐđ\\]/u;
 
 /** Bỏ ký hiệu LaTeX đơn giản để soát chữ: $…$, \text{…}, \cdot, \times, \approx, \,. */
 export function plainMath(text: unknown): string {
-  return String(text ?? '')
-    .normalize('NFC')
+  let raw = String(text ?? '').normalize('NFC');
+  // \frac và \sqrt có thể lồng nhau: thay từ trong ra ngoài tới khi không đổi.
+  for (let i = 0; i < 6; i++) {
+    const next = raw
+      .replace(/\\[dt]?frac\s*\{([^{}]*)\}\s*\{([^{}]*)\}/gu, '($1)/($2)')
+      .replace(/\\sqrt\s*\{([^{}]*)\}/gu, '√($1)');
+    if (next === raw) break;
+    raw = next;
+  }
+  return raw
+    // mũ 2, 3 sau ký hiệu ("mv^2", "v^{2}") → ², ³ để nhận dạng công thức; không đụng "10^5"
+    .replace(/(\p{L})\s*\^\s*\{?\s*2\s*\}?/gu, '$1²')
+    .replace(/(\p{L})\s*\^\s*\{?\s*3\s*\}?/gu, '$1³')
     .replace(/\\(?:text|mathrm|mathit|rm|operatorname)\s*\{([^}]*)\}/gu, ' $1 ')
     .replace(/\\(?:cdot|times)/gu, '.')
     .replace(/\\approx/gu, '≈')
@@ -57,6 +68,16 @@ export function hasCalculation(text: unknown): boolean {
   return /[=≈]/u.test(t) && DIGIT.test(t);
 }
 
+/**
+ * Có so sánh giữa hai số (vd "3,2% > 2,14%", "40 HB ≤ 100 HB", "89,2 m/phút nhỏ hơn 100 m/phút"): với ý Đúng/Sai,
+ * lập luận bằng so sánh số liệu cũng là phép tính hợp lệ, không bắt buộc có dấu "=".
+ */
+export function hasNumericComparison(text: unknown): boolean {
+  return /\d[\d.,]*\s*[^\d<>≤≥=≈\n]{0,15}?(?:[<>≤≥]|(?:lớn|nhỏ|bé|cao|thấp) hơn(?: hoặc bằng)?|(?:không )?vượt(?: quá)?|không quá)\s*[^\d<>≤≥=≈\n]{0,15}?[-−]?\d/iu.test(plainMath(text))
+    // ít nhất một vế là số liệu thật (đại lượng có đơn vị/% hoặc số thập phân), tránh "bảng 2 lớn hơn bảng 1"
+    && (hasQuantity(text) || /\d[.,]\d/u.test(plainMath(text)));
+}
+
 function unitAt(text: string): string | undefined {
   const t = text.replace(/^\s*\(?\s*/u, '');
   for (const unit of UNIT_TOKENS) {
@@ -66,6 +87,24 @@ function unitAt(text: string): string | undefined {
     if (!next || !/[\p{L}\p{N}]/u.test(next) || /^[%°℃]/u.test(unit)) return unit;
   }
   return undefined;
+}
+
+/** Bỏ các cụm "số + đơn vị" (vd "4 mm", "1,5 phút") để không nhầm chữ của đơn vị là ký hiệu công thức. */
+function stripQuantities(text: string): string {
+  let out = '';
+  let last = 0;
+  const re = /\d+(?:[.,]\d+)?\s*/gu;
+  let m: RegExpExecArray | null;
+  while ((m = re.exec(text))) {
+    const unit = unitAt(text.slice(m.index + m[0].length));
+    const leading = text.slice(m.index + m[0].length).length - text.slice(m.index + m[0].length).replace(/^\s*\(?\s*/u, '').length;
+    if (!unit) continue;
+    const end = m.index + m[0].length + leading + unit.length;
+    out += `${text.slice(last, m.index)} `;
+    last = end;
+    re.lastIndex = end;
+  }
+  return out + text.slice(last);
 }
 
 /** Có số kèm đơn vị/đại lượng trong câu (vd "50 kg", "3,2 m", "80 %"). */
@@ -100,8 +139,8 @@ export function tfExplanationIssue(stem: unknown, sub: Pick<SubStatement, 'state
   const explanation = plainMath(sub.explanation);
   if (!explanation) return 'thiếu giải thích';
   if (wordCount(explanation) < MIN_TF_EXPLANATION_WORDS) return `giải thích quá ngắn (dưới ${MIN_TF_EXPLANATION_WORDS} từ)`;
-  if (tfItemNeedsCalculation(stem, sub.statement) && !hasCalculation(explanation)) {
-    return 'ý có số liệu nhưng giải thích chưa ghi phép tính (cần dấu "=" và số)';
+  if (tfItemNeedsCalculation(stem, sub.statement) && !hasCalculation(explanation) && !hasNumericComparison(explanation)) {
+    return 'ý có số liệu nhưng giải thích chưa ghi phép tính hoặc so sánh số liệu (cần "=" hoặc ">", "<", "≥", "≤" giữa các số)';
   }
   return undefined;
 }
@@ -149,7 +188,24 @@ export interface CalcLineCheck {
 /** Số kết quả: có thể có khoảng trắng hàng nghìn ("90 000", NBSP/U+202F đã thành khoảng trắng), thập phân, lũy thừa. */
 const RESULT_NUMBER = /^\s*[-−]?\s*\d+(?:[ \u00A0\u202F]\d{3})*(?:[.,]\d+)*(?:\s*\^\s*[-−]?\d+)?(?:\s*[.x×]\s*10\s*\^?\s*[-−]?\d+)?\s*/u;
 /** Vế có biểu thức công thức: chữ (ký hiệu đại lượng) kèm phép toán, vd "m.g.h", "A / t", "√(2gh)". */
-const FORMULA_EXPR = /\p{L}[^=]*?[.*/+\-−×·^√]\s*[\p{L}(√]|√/u;
+const FORMULA_EXPR = /\p{L}[^=]*?[.*/+\-−×·^√]\s*\d*[\p{L}(√]|√\s*\(?[^)=]*\p{L}/u;
+/** Chia bằng ":" — chỉ khi cả vế là ký hiệu : ký hiệu ("A : t", "Z₂ : Z₁"), không bắt dấu ":" trong câu văn. */
+const COLON_DIVISION = /^\(?[\p{L}₀-₉]{1,4}\)?\s*:\s*\(?[\p{L}₀-₉]{1,4}\)?$/u;
+/**
+ * Tích ký hiệu viết liền (không dấu nhân): chỉ nhận dạng các tích hay gặp hoặc cụm có π, ρ, ½, ², ³ —
+ * KHÔNG coi ký hiệu đơn có chỉ số/hậu tố ("I₁", "nZn", "Wđ", "vmax", "AC") là công thức.
+ */
+const COMPACT_PRODUCTS = new Set([
+  'mgh', 'mg', 'ma', 'mc', 'mcΔt', 'mcΔT', 'mL', 'mλ', 'mq', 'UI', 'UIt', 'RI²', 'I²R', 'I²Rt', 'Pt', 'Fs', 'Fv', 'Fd',
+  'kx', 'qU', 'qE', 'ρV', 'Vρ', 'ρgh', 'ρgV', 'Dn', 'πDn', 'nM', 'CV', 'CM.V', 'mv', 'mv²', '½mv²', 'πr²', 'πd²', 'sn', 'Sn',
+  'vt', 'dh', 'DV', 'dV', 'λf', 'ωr', 'ah', 'ab', 'abc', 'BIl', 'qmt', 'CMV', 'UIt', 'dhS', 'Dgh',
+]);
+function isCompactProduct(token: string): boolean {
+  const t = token.replace(/\/\d+(?:[.,]\d+)?$/u, '').replace(/^\d+(?:[.,]\d+)?/u, '');
+  if (!/\p{L}/u.test(t) || /\s/u.test(t)) return false;
+  if (COMPACT_PRODUCTS.has(t)) return true;
+  return /[πρ½²³]/u.test(t) && /\p{L}/u.test(t.replace(/[πρ]/gu, '')) && !/[₀-₉]/u.test(t);
+}
 
 /**
  * Soát một dòng barem tính toán:
@@ -164,8 +220,18 @@ export function checkCalcLine(detail: unknown): CalcLineCheck {
   const segments = text.split(/[=≈]/u);
   const formula = segments.slice(0, -1).some((seg) => LETTER.test(/(\S+)\s*$/u.exec(seg)?.[1] ?? ''));
   const middle = segments.slice(1, -1);
-  const needsSubstitution = middle.some((seg) => FORMULA_EXPR.test(seg));
-  const substitution = !needsSubstitution || middle.some((seg) => DIGIT.test(seg));
+  // Vế công thức: có phép toán giữa ký hiệu ("m.g.h", "L/(s·n)") hoặc một cụm ký hiệu viết liền ("mgh", "ρV", "πDn/1000").
+  // Mỗi vế công thức phải có một vế THAY SỐ đứng sau nó (trước kết quả cuối): "Wt = mgh = 60 J" thiếu thay số;
+  // "T₁ = 300/(0,4.500) = 1,5 phút; T₂ = L/(s.n) = 6 phút" thiếu thay số ở phép tính thứ hai.
+  const isFormulaSeg = (seg: string) => {
+    const t = stripQuantities(seg).trim();
+    return FORMULA_EXPR.test(t) || COLON_DIVISION.test(t) || isCompactProduct(t);
+  };
+  const isSubstitutionSeg = (seg: string) => DIGIT.test(seg) && !isFormulaSeg(seg);
+  let substitution = true;
+  middle.forEach((seg, i) => {
+    if (isFormulaSeg(seg) && !middle.slice(i + 1).some(isSubstitutionSeg)) substitution = false;
+  });
   const last = segments[segments.length - 1] ?? '';
   const num = RESULT_NUMBER.exec(last);
   const result = !!num;
