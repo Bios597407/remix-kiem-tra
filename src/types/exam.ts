@@ -192,6 +192,51 @@ export interface LevelReview {
   at: number;
 }
 
+/**
+ * Kết quả lượt "AI giải lại đề" (giải độc lập, KHÔNG được xem đáp án/giải thích/barem/đoạn trích), gắn với
+ * dấu nội dung câu GỒM CẢ ĐÁP ÁN lúc giải: sửa câu hoặc sửa đáp án → kết quả không còn áp dụng, phải giải lại.
+ * App (code) so khớp với đáp án đề; AI không tự so.
+ */
+export interface AnswerSolveMcq {
+  kind: 'mcq';
+  /** Phương án AI chọn (A–D). */
+  answer: string;
+  /** Phương án khác AI cho là cũng đúng (≥ 2 đáp án đúng → khóa). */
+  alsoCorrect: string[];
+  /** AI báo thiếu dữ kiện / mơ hồ / mâu thuẫn. */
+  insufficient: boolean;
+  reason?: string;
+}
+
+export interface AnswerSolveTf {
+  kind: 'tf';
+  items: Record<string, { value: boolean; ambiguous?: boolean; reason?: string }>;
+  insufficient?: boolean;
+  reason?: string;
+}
+
+export interface AnswerSolveEssay {
+  kind: 'essay';
+  parts: Array<{
+    label: string;
+    solution?: string;
+    conclusion?: string;
+    /** Kết quả số cuối của ý (AI ghi số dạng JSON, đơn vị tách riêng). */
+    results: Array<{ value: number; unit?: string; /** Độ chính xác của số AI ghi (vd 25,92 → 0,01). */ precision?: number }>;
+    insufficient?: boolean;
+  }>;
+  reason?: string;
+}
+
+export interface AnswerCheck {
+  /** Dấu nội dung câu (gồm đáp án) lúc giải. */
+  hash: string;
+  /** AI không trả kết quả hợp lệ cho câu này (thiếu trong phản hồi / sai khuôn) → chưa giải, vẫn khóa. */
+  missing?: boolean;
+  solved?: AnswerSolveMcq | AnswerSolveTf | AnswerSolveEssay;
+  at: number;
+}
+
 export interface QuestionItem {
   id: string;
   part: 'part1' | 'part2' | 'part3' | 'part4';
@@ -226,6 +271,10 @@ export interface QuestionItem {
   levelReview?: LevelReview;
   /** Giáo viên xác nhận "Tôi đã kiểm, mức đúng" cho đúng nội dung câu này (mất khi câu bị sửa). */
   levelConfirmed?: { hash: string; at: number };
+  /** Kết quả "AI giải lại đề" (giải độc lập, so khớp bằng code với đáp án đề). */
+  answerCheck?: AnswerCheck;
+  /** Giáo viên xác nhận "Tôi đã kiểm, đáp án đề đúng" kèm lí do, cho đúng nội dung câu này (mất khi câu/đáp án bị sửa). */
+  answerConfirmed?: { hash: string; at: number; reason: string };
 }
 
 /** Trạng thái lượt phản biện mức nhận thức của đề đang mở. */
@@ -448,6 +497,8 @@ export interface GradeTabState {
   generatedQuestions: QuestionItem[];
   /** Lượt phản biện độc lập mức nhận thức (nguyên tắc 6) cho đề hiện tại. */
   principleReview?: PrincipleReviewState;
+  /** Lượt "AI giải lại đề" (giải độc lập, so khớp đáp án bằng code) cho đề hiện tại. */
+  answerVerify?: PrincipleReviewState;
   shuffledCodes?: ShuffledExamCode[];
   /** Cấu hình trộn đã dùng để sinh shuffledCodes (để trộn lại y hệt sau khi sửa tay một câu). */
   shuffleOptions?: Partial<ShuffleOptions>;

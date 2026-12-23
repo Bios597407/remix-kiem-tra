@@ -40,6 +40,8 @@ import {
 
 import { fillMissingTrueFalseExplanations, generateExamQuestions, mergeTfExplanationPatches, translateErrorToVietnamese } from './services/aiGenerator';
 import { reviewQuestionLevels } from './services/levelReviewer';
+import { solveExamQuestions } from './services/answerVerifier';
+import { confirmAnswer, MIN_CONFIRM_REASON_CHARS, questionsNeedingSolve } from './utils/answerVerification';
 import { expectedTrueFalseItems } from './utils/answerIntegrity';
 import { examReleaseError, ReleaseContext } from './utils/releaseGate';
 import { ocrDocContent, sourceGateError } from './utils/sourceMatcher';
@@ -205,10 +207,14 @@ export default function App() {
   const [tabStates, setTabStates] = useState<Record<string, GradeTabState>>(() => {
     if (!restored?.tabStates) return { '12': createDefaultTabState('12') };
     // Lượt phản biện đang chạy khi tải lại trang → coi là lỗi (không bao giờ coi là đạt)
-    return Object.fromEntries(Object.entries(restored.tabStates).map(([g, t]) => [g,
-      t.principleReview?.status === 'running'
-        ? { ...t, principleReview: { status: 'failed' as const, error: 'lượt phản biện bị gián đoạn khi tải lại trang' } }
-        : t]));
+    return Object.fromEntries(Object.entries(restored.tabStates).map(([g, t]) => [g, {
+      ...t,
+      ...(t.principleReview?.status === 'running'
+        ? { principleReview: { status: 'failed' as const, error: 'lượt phản biện bị gián đoạn khi tải lại trang' } } : {}),
+      // Lượt "AI giải lại đề" đang chạy khi tải lại trang → coi là lỗi (vẫn khóa xuất)
+      ...(t.answerVerify?.status === 'running'
+        ? { answerVerify: { status: 'failed' as const, error: 'lượt AI giải lại đề bị gián đoạn khi tải lại trang' } } : {}),
+    }]));
   });
   // Khi khôi phục, giữ nguyên bảng vị trí câu đã lưu (không phân bổ lại ở lần chạy đầu)
   const skipInitialAllocation = useRef(!!restored);
@@ -549,7 +555,9 @@ export default function App() {
     return saved.some((h) => h.id === item.id);
   };
 
-  const stripReview = (q: QuestionItem): QuestionItem => ({ ...q, levelReview: undefined, levelConfirmed: undefined });
+  const stripReview = (q: QuestionItem): QuestionItem => ({
+    ...q, levelReview: undefined, levelConfirmed: undefined, answerCheck: undefined, answerConfirmed: undefined,
+  });
 
   const handleRestoreHistory = (item: ExamHistoryItem) => {
     const saved = item.tabState;
@@ -570,6 +578,7 @@ export default function App() {
           generatedQuestions: saved.generatedQuestions.map(stripReview),
           shuffledCodes: saved.shuffledCodes?.map((c) => ({ ...c, questions: c.questions.map(stripReview) })),
           principleReview: undefined,
+          answerVerify: undefined,
           uploadedDocs: current?.uploadedDocs ?? [],
           examRevision: revision,
           approvedMatrixRevision: saved.approvedMatrixRevision === saved.examRevision ? revision : undefined,
@@ -728,6 +737,7 @@ export default function App() {
             examNeedsRegeneration: false,
             generatedQuestions: generated,
             principleReview: { status: 'running' },
+            answerVerify: { status: 'running' },
             shuffledCodes: autoCodes,
             shuffleOptions: AUTO_SHUFFLE_OPTIONS,
             activeExamCode: '101',
@@ -735,6 +745,7 @@ export default function App() {
         };
       });
       void runLevelReview(activeGrade, generated);
+      void runAnswerVerify(activeGrade, generated);
 
       const baseTab = latestTabs.current[activeGrade];
       if (baseTab) {
@@ -814,6 +825,77 @@ export default function App() {
     }
   };
 
+  /**
+   * Bước "AI giải lại đề": lượt Gemini RIÊNG giải từng câu KHÔNG được xem đáp án/giải thích/barem/đoạn trích; code so với đáp án đề.
+   * Kết quả chỉ gắn vào câu còn nguyên nội dung (gồm đáp án) lúc gửi; lỗi mạng → "failed" (vẫn khóa xuất).
+   */
+  const runAnswerVerify = async (grade: string, questionsArg?: QuestionItem[], onlyChanged = false) => {
+    const tab = latestTabs.current[grade];
+    const all = questionsArg ?? tab?.generatedQuestions ?? [];
+    const questions = onlyChanged ? questionsNeedingSolve(all) : all;
+    if (!tab || !all.length) {
+      // Không có đề để giải: không để trạng thái kẹt "đang chạy" (vẫn khóa xuất vì chưa giải)
+      setTabStates((prev) => {
+        const t = prev[grade];
+        return t?.answerVerify?.status === 'running'
+          ? { ...prev, [grade]: { ...t, answerVerify: { status: 'failed', error: 'không có câu hỏi để AI giải', at: Date.now() } } }
+          : prev;
+      });
+      return;
+    }
+    const runId = `av_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const setVerify = (state: GradeTabState['answerVerify']) => setTabStates((prev) => {
+      const t = prev[grade];
+      return t ? { ...prev, [grade]: { ...t, answerVerify: state } } : prev;
+    });
+    if (!questions.length) {
+      // Mọi câu đã có lời giải AI hợp lệ cho đúng nội dung hiện tại (vd lượt trước lỗi ở lô khác đã giải xong)
+      setVerify({ status: 'done', at: Date.now(), runId });
+      toast.info('Mọi câu đã có kết quả AI giải lại cho đúng nội dung hiện tại.');
+      return;
+    }
+    setVerify({ status: 'running', runId });
+    const isCurrent = (t?: GradeTabState) => t?.answerVerify?.runId === runId;
+    try {
+      const { solved, errors } = await solveExamQuestions(questions, { subject: tab.subject, grade }, apiKey);
+      const byId = new Map(solved.map((q) => [q.id, q.answerCheck]));
+      let stale = false;
+      setTabStates((prev) => {
+        const t = prev[grade];
+        if (!t || !isCurrent(t)) {
+          stale = true;
+          return prev;
+        }
+        const generatedQuestions = t.generatedQuestions.map((q) => {
+          const r = byId.get(q.id);
+          return r && r.hash === questionContentHash(q) ? { ...q, answerCheck: r } : q;
+        });
+        return {
+          ...prev,
+          [grade]: {
+            ...t,
+            generatedQuestions,
+            shuffledCodes: reshuffleCodes(t, generatedQuestions, grade),
+            answerVerify: errors.length
+              ? { status: 'failed', error: translateErrorToVietnamese(errors[0]), at: Date.now(), runId }
+              : { status: 'done', at: Date.now(), runId },
+          },
+        };
+      });
+      if (stale) return;
+      if (errors.length) toast.error(`AI giải lại đề lỗi ở ${errors.length} lượt gọi: ${translateErrorToVietnamese(errors[0])}. Đề vẫn bị khóa xuất; bấm "Giải lại các câu đã sửa".`);
+      else toast.info(`AI đã giải lại ${questions.length} câu. Xem mục "AI giải lại đề" trong bảng kiểm định.`);
+    } catch (err) {
+      const message = translateErrorToVietnamese(err instanceof Error ? err.message : String(err));
+      setTabStates((prev) => {
+        const t = prev[grade];
+        if (!t || !isCurrent(t)) return prev;
+        return { ...prev, [grade]: { ...t, answerVerify: { status: 'failed', error: message, at: Date.now(), runId } } };
+      });
+      toast.error(`AI giải lại đề lỗi: ${message}. Đề vẫn bị khóa xuất; bấm "Giải lại đề".`);
+    }
+  };
+
   const trueFalseItems = expectedTrueFalseItems(currentTabState.cauList, currentTabState.luat?.dsSubItems);
   const stateBlockedReason = currentTabState.generatedQuestions.length === 0
     ? (currentTabState.examNeedsRegeneration
@@ -830,6 +912,7 @@ export default function App() {
     subject: config.subject,
     docs: config.uploadedDocs,
     review: currentTabState.principleReview,
+    answerVerify: currentTabState.answerVerify,
     trueFalseItems,
     blockedReason: stateBlockedReason,
   };
@@ -841,6 +924,19 @@ export default function App() {
     if (!q) return;
     handleUpdateQuestion({ ...q, levelConfirmed: { hash: questionContentHash(q), at: Date.now() } });
     toast.success('Đã ghi nhận xác nhận mức nhận thức cho câu này (mất hiệu lực nếu câu bị sửa).');
+  };
+  /** "Tôi đã kiểm, đáp án đề đúng" — bắt buộc lí do; gắn dấu nội dung câu (sửa câu/đáp án là mất). */
+  const handleConfirmAnswer = (questionId: string, reason: string): boolean => {
+    const q = currentTabState.generatedQuestions.find((x) => x.id === questionId);
+    if (!q) return false;
+    const updated = confirmAnswer(q, reason);
+    if (!updated) {
+      toast.error(`Cần ghi lí do (ít nhất ${MIN_CONFIRM_REASON_CHARS} kí tự) và câu phải có kết quả AI giải cho đúng nội dung hiện tại.`);
+      return false;
+    }
+    handleUpdateQuestion(updated);
+    toast.success('Đã ghi nhận xác nhận đáp án đề đúng (kèm lí do) cho câu này — mất hiệu lực nếu câu/đáp án bị sửa.');
+    return true;
   };
   // Giáo viên sửa tay một câu: cập nhật đề gốc rồi trộn lại mọi mã đề; không đụng ma trận/đặc tả
   const handleUpdateQuestion = (updated: QuestionItem) => {
@@ -1070,6 +1166,12 @@ export default function App() {
               onConfirmLevel={handleConfirmLevel}
               onRerunReview={currentTabState.generatedQuestions.length ? () => runLevelReview(activeGrade) : undefined}
               onReviewChanged={currentTabState.generatedQuestions.length ? () => runLevelReview(activeGrade, undefined, true) : undefined}
+              answerVerify={currentTabState.generatedQuestions.length ? {
+                state: currentTabState.answerVerify,
+                onRerun: () => runAnswerVerify(activeGrade),
+                onRerunChanged: () => runAnswerVerify(activeGrade, undefined, true),
+                onConfirm: handleConfirmAnswer,
+              } : undefined}
               activeExamCode={currentTabState.activeExamCode || '101'}
               onSelectExamCode={(code) => {
                 updateCurrentTabState((prev) => ({

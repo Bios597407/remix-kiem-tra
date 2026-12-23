@@ -159,8 +159,9 @@ export function levelFromText(text: unknown): CognitiveLevel | undefined {
 /** Dấu nội dung câu (bỏ qua kết quả phản biện/xác nhận) — sửa câu → dấu đổi. */
 export function questionContentHash(q: QuestionItem): string {
   // Bỏ nhãn mức ma trận (người phản biện chấm mù, không thấy mức) và kết quả phản biện/xác nhận
+  // Kết quả "AI giải lại đề"/xác nhận đáp án cũng không phải nội dung câu (gắn kết quả không làm mất phản biện mức)
   // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { levelReview, levelConfirmed, level, ...rest } = q;
+  const { levelReview, levelConfirmed, level, answerCheck, answerConfirmed, ...rest } = q;
   // Xác nhận "không có đơn vị" ở dòng barem không đổi nội dung câu → không làm mất xác nhận mức
   const text = JSON.stringify(rest.rubric ? { ...rest, rubric: rest.rubric.map(({ unitlessConfirmed: _u, ...step }) => step) } : rest);
   let h = 0x811c9dc5;

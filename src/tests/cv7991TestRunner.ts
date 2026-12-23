@@ -30,6 +30,11 @@ import {
 import { balanceRubric, essayReleaseError } from '../utils/essayAssessment';
 import { examReleaseError, shuffleInvariantFingerprint, SHORT_ANSWER_TEMPLATE_ERROR } from '../utils/releaseGate';
 import { buildExamTemplateModel } from '../utils/examTemplate';
+import {
+  answerConfirmationValid, answerVerifyReleaseError, answerVerifyReport, applySolveResult, buildSolvePrompt, compareAnswer,
+  confirmAnswer, extractNumbers, questionsNeedingSolve,
+} from '../utils/answerVerification';
+import { buildSolveRequestBody, chunkQuestions } from '../services/answerVerifier';
 
 export interface TestGroupResult {
   groupName: string;
@@ -1497,6 +1502,276 @@ export function runDsSubLevelRuleTests(): TestGroupResult {
   };
 }
 
+
+/**
+ * 13. BƯỚC "AI GIẢI LẠI ĐỀ": AI giải độc lập (không thấy đáp án), CODE so khớp với đáp án đề; lệch/thiếu → khóa xuất.
+ * Không gọi mạng: phản hồi Gemini được giả lập.
+ */
+export function runAnswerVerifyTests(): TestGroupResult {
+  const logs: string[] = [];
+  let total = 0;
+  let passed = 0;
+  const check = (name: string, ok: boolean, detail = '') => {
+    total++;
+    if (ok) passed++;
+    logs.push(`${ok ? 'ĐẠT' : 'THẤT BẠI'} – ${name}${detail ? ` (${detail})` : ''}`);
+  };
+  const SUBJECT = 'Công nghệ';
+  const done = { status: 'done' as const };
+  const img = { type: 'hinh' as const, title: 'Hình 1 – Mẫu thử', figureRef: 'Hình 1', sourceNote: 'Vẽ theo Hình 1.1 SGK bí mật',
+    image: { dataUrl: 'data:image/png;base64,QUJDRA==', width: 10, height: 10 } };
+  const mcq = (i: number, ans = 'C'): QuestionItem => ({
+    id: `m${i}`, part: 'part1', type: 'mcq_single', level: 'Biết', topic: 'Vật liệu', question: `Phép thử ở Hình ${i} dùng để xác định`,
+    options: ['A. độ bền kéo.', 'B. độ dẻo.', 'C. độ cứng.', 'D. độ dai va đập.'], correctAnswer: ans,
+    explanation: `GIAI_THICH_NLC_${i}: lực ấn viên bi vào mẫu là phép đo độ cứng Brinell.`, score: 0.25,
+    distractorAnalysis: { A: `NHIEU_A_${i} nhầm với kéo` },
+    source: { bai: 'Bài 1', muc: 'I.1', trich: `TRICH_SGK_${i} dùng lực F ấn viên bi thép cứng vào bề mặt mẫu thử`, thamChieu: 'Hình 1.1' },
+    material: i === 1 ? img : undefined,
+  });
+  const tf: QuestionItem = {
+    id: 't1', part: 'part2', type: 'true_false_group', level: 'Vận dụng', topic: 'Vật liệu', question: 'Tổ kĩ thuật chọn vật liệu theo bảng.',
+    correctAnswer: '', explanation: 'GIAI_THICH_CHUNG_DS a Đ, b Đ, c S, d S', score: 1,
+    material: { type: 'bang', title: 'Bảng tính chất', sourceNote: 'Bảng 1.1', table: { headers: ['Vật liệu', 'HB'], rows: [['Thép', '200'], ['Đồng', '40']] } },
+    subItems: [
+      { id: 't1a', label: 'a', statement: 'Thép cứng hơn đồng.', isCorrect: true, explanation: 'GT_Y_A so sánh độ cứng: 200 HB − 40 HB = 160 HB > 0 nên thép cứng hơn đồng.' },
+      { id: 't1b', label: 'b', statement: 'Đồng có độ cứng 40 HB.', isCorrect: true, explanation: 'GT_Y_B đọc bảng: độ cứng của đồng = 40 HB nên ý đúng.' },
+      { id: 't1c', label: 'c', statement: 'Đồng cứng gấp 5 lần thép.', isCorrect: false, explanation: 'GT_Y_C 200/40 = 5 nên thép gấp 5 lần đồng.' },
+      { id: 't1d', label: 'd', statement: 'Hai vật liệu cùng độ cứng.', isCorrect: false, explanation: 'GT_Y_D hiệu độ cứng 200 − 40 = 160 HB ≠ 0 nên hai vật liệu khác độ cứng.' },
+    ],
+  };
+  const essay = (answerA = '25,9 cm'): QuestionItem => ({
+    id: 'e1', part: 'part4', type: 'essay', level: 'Vận dụng', topic: 'Gia công',
+    question: 'Một phôi thép dài 30 cm được tiện bớt.\na) Tính chiều dài còn lại.\nb) Giải thích vì sao phải tưới dung dịch trơn nguội.',
+    correctAnswer: '', explanation: 'GIAI_THICH_TU_LUAN_NOI_BO', score: 1,
+    essayParts: [
+      { positionId: 'TL1_a', question: 'Tính chiều dài còn lại.', answer: `DAP_AN_Y_A chiều dài còn lại l = ${answerA}` },
+      { positionId: 'TL1_b', question: 'Giải thích vì sao phải tưới dung dịch trơn nguội.', answer: 'DAP_AN_Y_B làm mát dao và phôi, giảm ma sát.' },
+    ],
+    rubric: [
+      { step: 'a', point: 0.25, detail: 'BAREM_A1 a) Lập đúng phép tính chiều dài.' },
+      { step: 'a', point: 0.25, detail: `BAREM_A2 a) Kết quả ${answerA}.` },
+      { step: 'b', point: 0.25, detail: 'BAREM_B1 b) Làm mát dao và phôi.' },
+      { step: 'b', point: 0.25, detail: 'BAREM_B2 b) Giảm ma sát, tăng tuổi bền dao.' },
+    ],
+  });
+  const exam = [mcq(1), mcq(2, 'B'), tf, essay()];
+  const ok = (over: Record<string, any> = {}) => [
+    { id: 'm1', dang: 'NLC', dap_an: 'C', phuong_an_cung_dung: [], thieu_du_kien: false, li_do: 'ấn bi đo vết lõm' },
+    { id: 'm2', dang: 'NLC', dap_an: 'B', phuong_an_cung_dung: [], thieu_du_kien: false, li_do: '' },
+    { id: 't1', dang: 'DS', cac_y: { a: { dung: true }, b: { dung: true }, c: { dung: false }, d: { dung: false } } },
+    { id: 'e1', dang: 'TL', cac_y: [
+      { y: 'a', loi_giai: '30 − 4,08', ket_qua: [{ gia_tri: 25.92, don_vi: 'cm' }] },
+      { y: 'b', loi_giai: 'làm mát', ket_qua: [], ket_luan: 'Làm mát và bôi trơn' },
+    ] },
+  ].map((r) => (over[r.id] ? { ...r, ...over[r.id] } : r)).filter((r) => over[r.id] !== null);
+  const report = (qs: QuestionItem[], state: any = done, subject = SUBJECT) => answerVerifyReport(qs, state, subject);
+  const blockIds = (qs: QuestionItem[]) => report(qs).blocking.map((b) => b.questionId);
+
+  // (1) Khớp → đạt
+  const solved = applySolveResult(exam, ok());
+  const r1 = report(solved);
+  check('Phản hồi khớp đáp án → đạt, cổng AI giải không khóa', r1.passed && !answerVerifyReleaseError(solved, done, SUBJECT),
+    r1.blocking.map((b) => `${b.where}: ${b.problems.join(';')}`).join(' | '));
+  const e1 = r1.items.find((i) => i.questionId === 'e1')!;
+  check('Tự luận ý a 25,92 vs barem 25,9 cm (≤ 1%) đạt; ý b không có số → chỉ ghi nhận, không khóa',
+    e1.state === 'ok' && e1.rows[0].ok && !e1.rows[0].noteOnly && !!e1.rows[1].noteOnly && e1.notes.some((n) => /ý b/.test(n)),
+    e1.notes.join(' | '));
+
+  // (2) NLC lệch → khóa đúng câu
+  const s2 = applySolveResult(exam, ok({ m2: { dap_an: 'D', li_do: 'nhiễu D cũng hợp lí' } }));
+  const b2 = report(s2).blocking;
+  check('NLC câu 2 AI chọn D, đề B → khóa đúng Câu 2 (Phần I), nêu đáp án đề vs AI, lí do AI',
+    b2.length === 1 && b2[0].questionId === 'm2' && /AI giải chọn D, đáp án đề B/.test(b2[0].problems[0]) && b2[0].aiReason === 'nhiễu D cũng hợp lí'
+    && /Câu 2 \(Phần I\)/.test(answerVerifyReleaseError(s2, done, SUBJECT) ?? ''), answerVerifyReleaseError(s2, done, SUBJECT)?.slice(0, 110));
+  // (3) AI báo 2 đáp án đúng / thiếu dữ kiện
+  const s3 = applySolveResult(exam, ok({ m1: { phuong_an_cung_dung: ['D', 'C'] } }));
+  check('AI chọn đúng C nhưng báo D cũng đúng → khóa (≥ 2 đáp án đúng)',
+    blockIds(s3).join() === 'm1' && /≥ 2 đáp án đúng \(C, D\)/.test(report(s3).blocking[0].problems.join()), report(s3).blocking[0]?.problems.join());
+  const s3b = applySolveResult(exam, ok({ m1: { thieu_du_kien: true } }));
+  check('AI báo thiếu dữ kiện → khóa', blockIds(s3b).join() === 'm1');
+
+  // (4) Đ/S lệch ý c → khóa ý c
+  const s4 = applySolveResult(exam, ok({ t1: { cac_y: { a: { dung: 'Đúng' }, b: { dung: true }, c: { dung: true, li_do: 'đọc ngược tỉ số' }, d: { dung: false } } } }));
+  const b4 = report(s4).blocking;
+  check('Đ/S ý c đề Sai, AI Đúng → khóa đúng ý c (ý a, b, d không báo)',
+    b4.length === 1 && b4[0].questionId === 't1' && b4[0].problems.length === 1 && /^ý c: đề Sai, AI giải Đúng/.test(b4[0].problems[0])
+    && b4[0].rows.filter((r) => !r.ok).map((r) => r.label).join() === 'ý c', b4[0]?.problems.join(' | '));
+  const s4b = applySolveResult(exam, ok({ t1: { cac_y: { a: { dung: true }, b: { dung: true, mo_ho: true }, c: { dung: false }, d: { dung: false } } } }));
+  check('Đ/S ý b AI báo mơ hồ → khóa ý b', /^ý b: AI báo mơ hồ/.test(report(s4b).blocking[0]?.problems[0] ?? ''));
+
+  // (5) Tự luận 25,92 vs 2,592 → khóa
+  const exam5 = [mcq(1), mcq(2, 'B'), tf, essay('2,592 cm')];
+  const s5 = applySolveResult(exam5, ok());
+  const b5 = report(s5).blocking;
+  check('Tự luận ý a AI 25,92 cm, barem 2,592 cm → khóa ý a', b5.length === 1 && b5[0].questionId === 'e1' && /^ý a: AI giải ra 25,92 cm/.test(b5[0].problems[0]),
+    b5[0]?.problems.join());
+  const s5u = applySolveResult(exam, ok({ e1: { cac_y: [{ y: 'a', ket_qua: [{ gia_tri: 25.9, don_vi: 'mm' }] }, { y: 'b', ket_qua: [] }] } }));
+  check('Tự luận 25,9 mm vs đáp án 25,9 cm (quy đổi độ dài) → khóa', /AI giải ra 25,9 mm, đáp án 25,9 cm/.test(report(s5u).blocking[0]?.problems[0] ?? ''),
+    report(s5u).blocking[0]?.problems[0]);
+  // Kết quả CUỐI của ý (không lấy số trung gian / tỉ số / dữ kiện / nhãn)
+  const one = (answer: string, ketQua: unknown[], question = 'Tính đại lượng cần tìm.', rubric?: string[]) => {
+    const q: QuestionItem = { id: 'x1', part: 'part4', type: 'essay', level: 'Vận dụng', topic: 't', question, correctAnswer: '', explanation: '', score: 1,
+      essayParts: [{ positionId: 'TL1_b', question: 'Tính', answer }], rubric: rubric?.map((d) => ({ step: 'b', point: 0.25, detail: d })) };
+    const it = report(applySolveResult([q], [{ id: 'x1', cac_y: [{ y: 'b', ket_qua: ketQua }] }])).items[0];
+    return `${it.state}${it.problems.length ? `: ${it.problems.join('; ')}` : ''}`;
+  };
+  const tl1b = 'T₁ = 300/(0,4·500) = 1,5 phút; T₂ = 300/(0,1·500) = 6 phút: T tỉ lệ nghịch với s nên thời gian máy tăng 4 lần.';
+  const r6 = one(tl1b, [{ gia_tri: 6, don_vi: 'phút' }]);
+  const r15 = one(tl1b, [{ gia_tri: 1.5, don_vi: 'phút' }]);
+  const r4 = one(tl1b, [{ gia_tri: 4, don_vi: '' }]);
+  const r300 = one(tl1b, [{ gia_tri: 300, don_vi: 'mm' }]);
+  check('TL1b "…T₁ = 1,5 phút; T₂ = 6 phút: … tăng 4 lần": AI 6 phút hoặc 4 (lần) đạt; AI 1,5 phút (kết quả của phép tính trước ";") và 300 mm (dữ kiện) → khóa',
+    r6 === 'ok' && r4 === 'ok' && /^mismatch/.test(r15) && /^mismatch/.test(r300), [r6, r15, r4, r300].join(' | '));
+  const sameSentence = one('T₁ = 1,5 phút, T₂ = 6 phút.', [{ gia_tri: 1.5, don_vi: 'phút' }]);
+  check('T₁ và T₂ trong CÙNG câu kết luận → chấp nhận cả hai (AI 1,5 phút đạt)', sameSentence === 'ok', sameSentence);
+  const prec = [one('L = 400·(1 + 0,01) = 404 mm', [{ gia_tri: 400, don_vi: 'mm' }]), one('T = 7/10 ≈ 0,70 phút', [{ gia_tri: 0.704, don_vi: 'phút' }]),
+    one('T = 7/10 ≈ 0,70 phút', [{ gia_tri: 0.71, don_vi: 'phút' }]), one('m = 6,0 kg', [{ gia_tri: 6, don_vi: 'kg' }]),
+    one('L = 400·(1 + 0,01) = 404 mm', [{ gia_tri: 0.404, don_vi: 'm' }])];
+  check('Làm tròn theo số kém chính xác hơn + ≤ 1%: 400 vs 404 khóa; 0,704 vs 0,70 đạt; 0,71 vs 0,70 khóa; 6 vs 6,0 đạt; 0,404 m = 404 mm đạt',
+    /^mismatch/.test(prec[0]) && prec[1] === 'ok' && /^mismatch/.test(prec[2]) && prec[3] === 'ok' && prec[4] === 'ok', prec.join(' | '));
+  const copyGiven = one('l = 25,9 cm', [{ gia_tri: 26, don_vi: 'cm' }], 'Thanh dài 26 cm, bị co 0,4%. Tính l.');
+  check('AI chép lại đúng số dữ kiện (26 cm) mà đáp án khác (25,9 cm) → khóa', /chép lại số dữ kiện/.test(copyGiven), copyGiven);
+  const qual = [one('Giảm s từ 0,4 xuống 0,1 mm/vòng thì bề mặt nhẵn hơn.', []), one('Kết quả thử 5 mẫu cho thấy m = 60/5 = 12 kg', [{ gia_tri: 12, don_vi: 'kg' }])];
+  check('Đáp án định tính có số dữ kiện (không "=", không "Đáp số") → chỉ ghi nhận; "Kết quả" giữa câu không là nhãn (12 kg đạt)',
+    qual[0] === 'ok' && qual[1] === 'ok', qual.join(' | '));
+  const misc = [one('v = 30 m/phút', [{ gia_tri: 0.5, don_vi: 'm/s' }]), one('v = 36 km/h', [{ gia_tri: 10, don_vi: 'm/s' }]),
+    one('x = 2/3 m', [{ gia_tri: 0.6667, don_vi: 'm' }]), one('H = 70%', [{ gia_tri: 0.7 }]), one('H = 70%', [{ gia_tri: 0.7, don_vi: '%' }])];
+  check('Vận tốc 30 m/phút = 0,5 m/s, 36 km/h = 10 m/s, 2/3 m ≈ 0,6667 m, 70% = 0,7 đạt; AI "0,7 %" vs 70% khóa',
+    misc.slice(0, 4).every((x) => x === 'ok') && /^mismatch/.test(misc[4]), misc.join(' | '));
+  const rEmpty = one(tl1b, []);
+  check('Đáp án ý có số mà AI không đưa số → khóa "AI chưa đưa kết quả số"', /AI chưa đưa kết quả số \(đáp án: 6 phút/.test(rEmpty), rEmpty);
+  const rConv = [one(tl1b, [{ gia_tri: 360, don_vi: 's' }]), one(tl1b, [{ gia_tri: 0.1, don_vi: 'giờ' }]), one('m = 2 kg', [{ gia_tri: 2000, don_vi: 'g' }]),
+    one('k = 1/3', [{ gia_tri: 0.3333 }]), one('l = 0,5 m', [{ gia_tri: 50, don_vi: 'cm' }])];
+  check('Quy đổi đơn vị + phân số: 360 s = 0,1 giờ = 6 phút, 2000 g = 2 kg, 1/3 ≈ 0,3333, 50 cm = 0,5 m → đạt', rConv.every((x) => x === 'ok'), rConv.join(' | '));
+  const rUnit = one('F = 25,9 N', [{ gia_tri: 25.9, don_vi: 'cm' }]);
+  check('Cùng số nhưng khác loại đơn vị (25,9 cm vs 25,9 N) → khóa, nêu đơn vị khác', /đơn vị khác đáp án/.test(rUnit), rUnit);
+  const rData = [one('T₁ = 1,5 phút; T₂ = 6 phút', [{ gia_tri: 6, don_vi: 'phút' }], 'Xưởng có 6 máy tiện. Tính T.'),
+    one('a = 0,5 m/s²; F = 2 N', [{ gia_tri: 2, don_vi: 'N' }], 'Quan sát Hình 2. Vật 4 kg.'),
+    one('Theo Hình 3, đáp số 12 mm', [{ gia_tri: 12, don_vi: 'mm' }])];
+  check('Kết quả trùng dữ kiện đề (6 máy) / số hình (Hình 2) không bị loại → đạt; "Hình 3" không bị lấy làm kết quả',
+    rData.every((x) => x === 'ok'), rData.join(' | '));
+  const rMarker = [one('Đáp số: 7 m (sai số 10 cm)', [{ gia_tri: 10, don_vi: 'cm' }]), one('Đáp số: 7 m (sai số 10 cm)', [{ gia_tri: 7, don_vi: 'm' }])];
+  const rT1 = one('T1 = 300/(0,4.500) = 1,5 phút; T2 = 6 phút', [{ gia_tri: 1 }]);
+  check('"Đáp số: 7 m (sai số 10 cm)": AI 10 cm khóa, AI 7 m đạt; số dính chữ (T1) không thành ứng viên',
+    /^mismatch/.test(rMarker[0]) && rMarker[1] === 'ok' && /^mismatch/.test(rT1) && !extractNumbers('T1 F2 CO2').length, [...rMarker, rT1].join(' | '));
+  const rRub = [one('Làm mát dao.', [{ gia_tri: 404, don_vi: 'mm' }], undefined, ['b) ΔL = 400·0,01 = 4 mm.', 'b) Lmẫu = 400·(1 + 0,01) = 404 mm.']),
+    one('Làm mát dao.', [{ gia_tri: 4, don_vi: 'mm' }], undefined, ['b) ΔL = 400·0,01 = 4 mm.', 'b) Lmẫu = 400·(1 + 0,01) = 404 mm.']),
+    one('Chuyển động (1) là cắt chính, (2) là tiến dao.', [], undefined, ['b) Chuyển động (1) cắt chính.'])];
+  check('Đáp án ý không có số → lấy số sau "=" cuối của dòng barem cuối (404 đạt, 4 khóa); chỉ có nhãn (1), (2) → ghi nhận',
+    rRub[0] === 'ok' && /^mismatch/.test(rRub[1]) && rRub[2] === 'ok', rRub.join(' | '));
+  const exam5d = [mcq(1), mcq(2, 'B'), tf, essay('30 − 4,1 = 25,9 cm')];
+  const s5d = applySolveResult(exam5d, ok({ e1: { cac_y: [{ y: 'a', ket_qua: [{ gia_tri: 30, don_vi: 'cm' }] }, { y: 'b', ket_qua: [] }] } }));
+  check('AI ra 30 cm (chỉ là dữ kiện đề cho, có mặt trong lời giải barem) → vẫn khóa; AI ra 25,92 cm → đạt',
+    blockIds(s5d).join() === 'e1' && report(applySolveResult(exam5d, ok())).passed, report(s5d).blocking[0]?.rows[0]?.expected);
+  const nums = extractNumbers('T₁ = 300/(0,4·500) = 1,5 phút; F = 2,5.10^3 N; 2 700 kg/m³; 1.500 đồng');
+  const has = (v: number) => nums.some((n) => n.values.some((x) => Math.abs(x - v) < 1e-9));
+  check('Đọc số kiểu Việt Nam: 0,4 · 1,5 phút · 2,5.10^3 · 2 700 · 1.500', has(0.4) && has(1.5) && has(2500) && has(2700) && has(1500)
+    && nums.find((n) => n.raw === '1,5')?.unit === 'phút' && !has(4) , nums.map((n) => `${n.raw}${n.unit ? `[${n.unit}]` : ''}`).join(' '));
+
+  // Nhãn ý Đ/S do giáo viên ghi "Câu a" / "Ý b" / "c)" vẫn đọc đúng
+  const tfLbl = { ...tf, subItems: tf.subItems!.map((x, i) => ({ ...x, label: (['Câu a', 'Ý b', 'c)', 'TL_d'] as any)[i] })) };
+  const sLbl = applySolveResult([tfLbl], [{ id: 't1', cac_y: { a: true, b: true, c: false, d: false } }]);
+  check('Nhãn ý "Câu a", "Ý b", "c)", "TL_d" đọc đúng a–d (không đọc "Câu a" thành c)', report(sLbl).passed, report(sLbl).blocking[0]?.problems.join());
+  // Lời nhắc: đồ thị chỉ nhãn trục + điểm; gỡ dấu đáp án trong phương án
+  const leakQ = { ...mcq(3), options: ['A. *Thép', 'B. Gang', 'C. Nhôm (đúng)', 'D. Đồng ✓'],
+    material: { type: 'do_thi' as const, title: 'Đồ thị', chart: { xLabel: 't (s)', yLabel: 'v (m/s)', series: [{ name: 'v', points: [[0, 0], [2, 4]] as Array<[number, number]> }], caption: 'BIMAT_CAP', note: 'BIMAT_NOTE' } as any } };
+  const pLeak = buildSolvePrompt([leakQ], { subject: SUBJECT }).prompt;
+  check('Đồ thị chỉ gửi xLabel/yLabel/series; phương án gỡ "*", "(đúng)", "✓"',
+    !/BIMAT_|\*Thép|\(đúng\)|✓/.test(pLeak) && pLeak.includes('"C": "Nhôm"') && pLeak.includes('"xLabel": "t (s)"'), pLeak.slice(pLeak.indexOf('"phuong_an"'), pLeak.indexOf('"phuong_an"') + 90));
+
+  // (6) Thiếu câu trong phản hồi → chưa giải, khóa
+  const s6 = applySolveResult(exam, ok({ m2: null }));
+  check('Phản hồi thiếu câu m2 → câu m2 "chưa giải", khóa; câu khác vẫn nhận kết quả',
+    blockIds(s6).join() === 'm2' && report(s6).blocking[0].state === 'unsolved' && !!s6[1].answerCheck?.missing
+    && questionsNeedingSolve(s6).map((q) => q.id).join() === 'm2');
+  const s6b = applySolveResult(exam, ok({ t1: { cac_y: { a: { dung: true }, b: { dung: true }, c: { dung: false } } } }));
+  check('Đ/S thiếu ý d trong phản hồi → câu chưa giải (khóa)', blockIds(s6b).join() === 't1' && report(s6b).blocking[0].state === 'unsolved');
+  check('Phản hồi rỗng/không phải JSON mảng → mọi câu chưa giải', applySolveResult(exam, 'xin lỗi').every((q) => q.answerCheck?.missing)
+    && report(applySolveResult(exam, null)).blocking.length === 4);
+
+  // (7) Trạng thái lượt chạy
+  const stateMsg = (st: any) => answerVerifyReleaseError(solved, st, SUBJECT) ?? '';
+  check('Chưa chạy / đang chạy / lỗi mạng → khóa dù câu đã có kết quả khớp',
+    /Chưa chạy/.test(stateMsg(undefined)) && /Đang chạy/.test(stateMsg({ status: 'running' })) && /bị lỗi \(HTTP 503\)/.test(stateMsg({ status: 'failed', error: 'HTTP 503' })));
+
+  // (8) Sửa đáp án/câu sau khi giải → phải giải lại
+  const edited = solved.map((q) => (q.id === 'm1' ? { ...q, correctAnswer: 'D' } : q));
+  check('Sửa đáp án câu 1 sau khi giải → "đã sửa sau lượt AI giải", khóa, nằm trong danh sách giải lại',
+    report(edited).blocking[0]?.state === 'stale' && questionsNeedingSolve(edited).map((q) => q.id).join() === 'm1');
+  const editedTf = solved.map((q) => (q.id === 't1' ? { ...q, subItems: q.subItems!.map((x) => (x.label === 'd' ? { ...x, isCorrect: true } : x)) } : q));
+  check('Sửa Đúng/Sai một ý → câu phải giải lại', questionsNeedingSolve(editedTf).map((q) => q.id).join() === 't1');
+  const withLevel = { ...exam[0], levelReview: { hash: questionContentHash(exam[0]), level: 'Biet' as const, at: 0 } };
+  check('Gắn kết quả AI giải không làm đổi dấu nội dung (phản biện mức P6 không bị mất)',
+    questionContentHash(applySolveResult([withLevel], ok())[0]) === withLevel.levelReview.hash);
+
+  // (9) Xác nhận của giáo viên
+  const m2bad = s2.find((q) => q.id === 'm2')!;
+  const noReason = confirmAnswer(m2bad, '   ');
+  const shortReason = confirmAnswer(m2bad, 'đúng rồi');
+  const conf = confirmAnswer(m2bad, 'Phương án D thiếu điều kiện nhiệt độ nên không đúng; đáp án B theo SGK mục I.2.');
+  const s9 = s2.map((q) => (q.id === 'm2' ? conf! : q));
+  check('Xác nhận không lí do/lí do quá ngắn → không mở; có lí do → mở (câu hiện "đã xác nhận")',
+    !noReason && !shortReason && !!conf && report(s9).passed && report(s9).items[1].state === 'confirmed'
+    && !answerVerifyReleaseError(s9, done, SUBJECT));
+  const forged = s2.map((q) => (q.id === 'm2' ? { ...q, answerConfirmed: { hash: questionContentHash(q), at: 0, reason: '' } } : q));
+  check('Xác nhận ghi thẳng vào dữ liệu nhưng lí do rỗng → vẫn khóa', blockIds(forged).join() === 'm2');
+  const s9edit = s9.map((q) => (q.id === 'm2' ? { ...q, question: `${q.question} (sửa)` } : q));
+  check('Sửa câu sau khi xác nhận → mất xác nhận, câu phải giải lại (khóa)',
+    !answerConfirmationValid(s9edit[1]) && report(s9edit).blocking[0]?.questionId === 'm2' && report(s9edit).blocking[0].state === 'stale');
+  check('Chưa có lời giải AI cho nội dung hiện tại → không cho xác nhận', !confirmAnswer(s9edit[1], 'Đáp án đúng theo SGK mục I.2 đã kiểm.'));
+
+  // (10) Lời nhắc không lộ đáp án
+  const req = buildSolvePrompt(exam, { subject: SUBJECT, grade: '11' });
+  const secrets = [
+    ...exam.map((q) => q.explanation), ...exam.map((q) => q.source?.trich ?? ''), 'NHIEU_A_1', 'Vẽ theo Hình 1.1 SGK bí mật',
+    ...tf.subItems!.map((x) => x.explanation ?? ''), ...essay().essayParts!.map((p) => p.answer), ...essay().rubric!.map((r) => r.detail),
+    'GT_Y_', 'DAP_AN_Y_', 'BAREM_', 'TRICH_SGK_', 'GIAI_THICH_',
+  ].filter((x) => x.length >= 5);
+  const leaked = secrets.filter((x) => req.prompt.includes(x));
+  const itemKeys = new Set(req.items.flatMap((it) => Object.keys(it as object)));
+  check('Lời nhắc KHÔNG chứa giải thích/đáp án ý/barem/phân tích nhiễu/đoạn trích/căn cứ học liệu',
+    leaked.length === 0 && !/correctAnswer|isCorrect|explanation|rubric|distractor|"source"|sourceNote|"level"/.test(req.prompt),
+    leaked.join(' | ') || [...itemKeys].join(','));
+  check('Lời nhắc có đủ câu dẫn, phương án (bỏ tiền tố A.), các ý Đ/S, yêu cầu từng ý tự luận, bảng; ảnh gửi kèm inlineData',
+    req.prompt.includes('"A": "độ bền kéo."') && req.prompt.includes('Đồng cứng gấp 5 lần thép.') && req.prompt.includes('Tính chiều dài còn lại.')
+    && req.prompt.includes('"Thép"') && req.images.length === 1 && /ẢNH SỐ 1/.test(req.prompt)
+    && JSON.stringify(buildSolveRequestBody(req)).includes('"inlineData":{"mimeType":"image/png","data":"QUJDRA=="}'));
+  check('Gom lô: 22 câu → 4 lượt gọi (6 câu/lượt)', chunkQuestions(Array.from({ length: 22 }, (_, i) => i)).map((b) => b.length).join() === '6,6,6,4');
+
+  // (11) Môn đáp án mở (Ngữ văn): Tự luận không so số; NLC, Đ/S vẫn so
+  const s11 = applySolveResult(exam5, ok({ m2: { dap_an: 'A' } }));
+  const r11 = report(s11, done, 'Ngữ văn');
+  check('Ngữ văn: Tự luận lệch số không khóa (chỉ ghi nhận); NLC lệch vẫn khóa',
+    r11.blocking.map((b) => b.questionId).join() === 'm2' && r11.items.find((i) => i.questionId === 'e1')!.rows.every((r) => r.noteOnly)
+    && /đáp án mở/.test(buildSolvePrompt(exam, { subject: 'Ngữ văn' }).prompt));
+  const cmpTf = compareAnswer(tf, { kind: 'tf', items: { a: { value: true }, b: { value: true }, c: { value: true }, d: { value: false } } }, 'Ngữ văn');
+  check('Ngữ văn: Đ/S lệch vẫn khóa', cmpTf.problems.length === 1 && /ý c/.test(cmpTf.problems[0]));
+
+  // (12) Mã đề trộn: giải trên đề gốc; trộn chỉ hoán vị (dấu bất biến khi trộn khớp đề gốc)
+  const codes = generateShuffledCodes(solved, { variantCount: 4, namingPreset: '101', shufflePart2SubItems: true });
+  const fpBase = new Map(solved.map((q) => [q.id, shuffleInvariantFingerprint(q)]));
+  check('4 mã trộn (cả hoán vị phương án, ý Đ/S) mang đúng dấu nội dung + đáp án của đề gốc',
+    codes.length === 4 && codes.every((c) => c.questions.every((q) => fpBase.get(q.id) === shuffleInvariantFingerprint(q))));
+  const tamper = { ...codes[1].questions.find((q) => q.id === 'e1')! };
+  tamper.essayParts = tamper.essayParts!.map((p) => (p.positionId === 'TL1_a' ? { ...p, answer: 'DAP_AN_Y_A 2,59 cm' } : p));
+  check('Mã đề có đáp án ý tự luận khác đề gốc → dấu khác (cổng chặn "không khớp đề gốc")', shuffleInvariantFingerprint(tamper) !== fpBase.get('e1'));
+
+  // (13) Cổng phát hành duy nhất gọi bước này
+  const gate = examReleaseError({ baseQuestions: solved, subject: SUBJECT, answerVerify: undefined, trueFalseItems: 4 }) ?? '';
+  const gateOk = examReleaseError({ baseQuestions: solved, subject: SUBJECT, answerVerify: done, trueFalseItems: 4 }) ?? '';
+  check('examReleaseError: chưa chạy AI giải → khóa với lí do "AI giải lại đề"; đã khớp → không còn lí do này',
+    /AI giải lại đề/.test(gate) && !/AI giải lại đề/.test(gateOk), `${gate.slice(0, 70)} || ${gateOk.slice(0, 50)}`);
+
+  return {
+    groupName: '13. AI giải lại đề: giải độc lập, code so khớp đáp án, khóa xuất khi lệch',
+    description: 'Lời nhắc không lộ đáp án/giải thích/barem/trích dẫn; NLC lệch, ≥ 2 đáp án đúng, thiếu dữ kiện, Đ/S lệch ý, tự luận lệch số > 1% → khóa; thiếu câu → chưa giải; sửa câu/đáp án → giải lại; xác nhận phải có lí do, mất khi sửa câu; Ngữ văn không so số tự luận; mã trộn giữ đáp án đề gốc.',
+    passed: passed === total,
+    totalRun: total,
+    passedRun: passed,
+    logs,
+  };
+}
+
 /**
  * Execute all test groups
  */
@@ -1513,8 +1788,9 @@ export function runFullCv7991TestSuite(): FullTestSuiteResult {
   const g10 = runTeacherTemplateAnswerKeyTests();
   const g11 = runFigureEveryThreeTests();
   const g12 = runDsSubLevelRuleTests();
+  const g13 = runAnswerVerifyTests();
 
-  const groups = [g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12];
+  const groups = [g1, g2, g3, g4, g5, g6, g7, g8, g9, g10, g11, g12, g13];
   const passedAll = groups.every((g) => g.passed);
 
   return {

@@ -33,6 +33,7 @@ import {
   ShuffledExamCode,
   StudyGuideData,
   ShuffleOptions,
+  PrincipleReviewState,
 } from '../types/exam';
 import MathRenderer from '../utils/mathRenderer';
 import { buildStudyGuide, generateAIStudyGuide } from '../utils/studyGuideBuilder';
@@ -57,6 +58,7 @@ import { AzotaExportModal } from './AzotaExportModal';
 import { ShuffleModal } from './ShuffleModal';
 import { MasterComparisonMatrixView } from './MasterComparisonMatrixView';
 import { checkExamPrinciples, PrincipleContext, principleIssuesByQuestion } from '../utils/examPrinciples';
+import { answerVerifyReport } from '../utils/answerVerification';
 import { textOnlyExportError } from '../utils/releaseGate';
 import PrinciplesPanel from './PrinciplesPanel';
 import { QuestionMaterialView, QuestionSourceNote } from './QuestionMaterialView';
@@ -105,6 +107,13 @@ interface WorkspaceProps {
   onReviewChanged?: () => void;
   /** Mở khung sửa chữ OCR của tài liệu tại trang (từ gợi ý "đoạn gần giống" của P1). */
   onOpenOcrPage?: (docId: string, page: number) => void;
+  /** Bước "AI giải lại đề": trạng thái lượt chạy + nút giải lại/xác nhận đáp án (kèm lí do). */
+  answerVerify?: {
+    state?: PrincipleReviewState;
+    onRerun: () => void;
+    onRerunChanged: () => void;
+    onConfirm: (questionId: string, reason: string) => boolean;
+  };
 }
 
 export const Workspace: React.FC<WorkspaceProps> = ({
@@ -136,6 +145,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   onRerunReview,
   onReviewChanged,
   onOpenOcrPage,
+  answerVerify,
 }) => {
   const toast = useToast();
   const gate = useReleaseGate();
@@ -191,12 +201,21 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       principleIssuesByQuestion(checkExamPrinciples(list, principleContext))
         .forEach((messages, id) => messages.forEach((m) => add(id, m)));
     }
+    // AI giải lại đề (cùng hàm với cổng phát hành): câu lệch/chưa giải/sửa sau khi giải
+    if (answerVerify?.state && answerVerify.state.status !== 'running') {
+      answerVerifyReport(list, answerVerify.state, config.subject).blocking
+        .forEach((item) => item.problems.forEach((m) => add(item.questionId, `[AI giải] ${m}`)));
+    }
     return byId;
-  }, [trueFalseItems, cauList, principleContext]);
+  }, [trueFalseItems, cauList, principleContext, answerVerify?.state, config.subject]);
 
   const principleReport = useMemo(
     () => (principleContext && questions.length ? checkExamPrinciples(questions, principleContext) : undefined),
     [principleContext, questions]
+  );
+  const answerReport = useMemo(
+    () => (answerVerify && questions.length ? answerVerifyReport(questions, answerVerify.state, config.subject) : undefined),
+    [answerVerify, questions, config.subject]
   );
   const levelMismatchIds = useMemo(
     () => new Set((principleReport?.issues ?? []).filter((i) => i.levelMismatch && i.questionId).map((i) => i.questionId!)),
@@ -296,7 +315,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             className="rounded-full bg-rose-600 px-2 py-0.5 text-[10px] font-black text-white"
             title={issues.join('; ')}
           >
-            {issues.some((m) => /^\[P\d\]/.test(m)) ? 'Cần sửa (6 nguyên tắc)' : questionKind(q) === 'essay' ? 'Cần sửa barem' : questionKind(q) === 'tf' ? 'Cần sửa đáp án/giải thích' : 'Thiếu đáp án'}
+            {issues.some((m) => /^\[AI giải\]/.test(m)) ? 'Lệch đáp án AI giải' : issues.some((m) => /^\[P\d\]/.test(m)) ? 'Cần sửa (6 nguyên tắc)' : questionKind(q) === 'essay' ? 'Cần sửa barem' : questionKind(q) === 'tf' ? 'Cần sửa đáp án/giải thích' : 'Thiếu đáp án'}
           </span>
         )}
         {levelMismatchIds.has(q.id) && onConfirmLevel && (
@@ -799,6 +818,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               onRerunReview={onRerunReview}
               onReviewChanged={onReviewChanged}
               onOpenOcrPage={onOpenOcrPage}
+              answerReport={answerReport}
+              answerVerifyState={answerVerify?.state}
+              onRerunAnswerVerify={answerVerify?.onRerun}
+              onRerunChangedAnswers={answerVerify?.onRerunChanged}
+              onConfirmAnswer={answerVerify?.onConfirm}
             />
           )}
 

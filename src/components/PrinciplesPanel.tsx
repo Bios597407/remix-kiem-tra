@@ -3,6 +3,8 @@ import { CheckCircle2, XCircle, RotateCw, Pencil, ShieldCheck, AlertTriangle, Sc
 import { PrincipleIssue, PrincipleReport, issueLabel } from '../utils/examPrinciples';
 import { normalizeStrict } from '../utils/sourceMatcher';
 import { PrincipleReviewState } from '../types/exam';
+import { AnswerVerifyReport } from '../utils/answerVerification';
+import AnswerVerifySection from './AnswerVerifySection';
 
 interface PrinciplesPanelProps {
   report: PrincipleReport;
@@ -12,6 +14,12 @@ interface PrinciplesPanelProps {
   onRerunReview?: () => void;
   onReviewChanged?: () => void;
   onOpenOcrPage?: (docId: string, page: number) => void;
+  /** Bước "AI giải lại đề" (kiểm đáp án độc lập) — hiển thị cùng bảng, cùng khóa xuất. */
+  answerReport?: AnswerVerifyReport;
+  answerVerifyState?: PrincipleReviewState;
+  onRerunAnswerVerify?: () => void;
+  onRerunChangedAnswers?: () => void;
+  onConfirmAnswer?: (questionId: string, reason: string) => boolean;
 }
 
 /** Tô các từ chỉ có ở một bên (so khớp chặt, giữ dấu) — gợi ý chỗ máy đọc sai dấu. */
@@ -58,21 +66,30 @@ function NearMatchBox({ near, onOpenOcrPage }: { near: NonNullable<PrincipleIssu
 }
 
 /** Bảng "Kiểm định 6 nguyên tắc" — luật cứng: còn mục Không đạt thì mọi đường xuất bị khóa. */
-export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({ report, review, onOpenQuestion, onConfirmLevel, onRerunReview, onReviewChanged, onOpenOcrPage }) => {
+export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({
+  report, review, onOpenQuestion, onConfirmLevel, onRerunReview, onReviewChanged, onOpenOcrPage,
+  answerReport, answerVerifyState, onRerunAnswerVerify, onRerunChangedAnswers, onConfirmAnswer,
+}) => {
   const running = review?.status === 'running';
   const pendingReview = report.issues.filter((i) => i.needsReview).length;
+  const answerFailed = !!answerReport && !answerReport.passed;
+  const allPassed = report.passed && !answerFailed;
+  const failedCount = report.results.filter((r) => !r.passed).length;
   return (
     <section
       aria-label="Kiểm định 6 nguyên tắc"
       data-testid="principles-panel"
-      className={`no-print rounded-2xl border-2 bg-white p-4 shadow-xs ${report.passed ? 'border-emerald-300' : 'border-rose-300'}`}
+      className={`no-print rounded-2xl border-2 bg-white p-4 shadow-xs ${allPassed ? 'border-emerald-300' : 'border-rose-300'}`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2 mb-3">
         <h3 className="flex items-center gap-2 text-sm font-black text-slate-900">
-          <ShieldCheck className={`h-4 w-4 ${report.passed ? 'text-emerald-600' : 'text-rose-600'}`} />
-          KIỂM ĐỊNH 6 NGUYÊN TẮC RA ĐỀ (luật cứng)
-          <span className={`rounded-full px-2 py-0.5 text-[11px] font-black ${report.passed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
-            {report.passed ? 'ĐẠT – được xuất' : `${report.results.filter((r) => !r.passed).length}/6 nguyên tắc chưa đạt – khóa xuất`}
+          <ShieldCheck className={`h-4 w-4 ${allPassed ? 'text-emerald-600' : 'text-rose-600'}`} />
+          KIỂM ĐỊNH 6 NGUYÊN TẮC RA ĐỀ (luật cứng){answerReport ? ' + AI GIẢI LẠI ĐỀ' : ''}
+          <span className={`rounded-full px-2 py-0.5 text-[11px] font-black ${allPassed ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'}`}>
+            {allPassed ? 'ĐẠT – được xuất' : [
+              failedCount ? `${failedCount}/6 nguyên tắc chưa đạt` : '',
+              answerFailed ? 'AI giải lại đề chưa đạt' : '',
+            ].filter(Boolean).join(', ') + ' – khóa xuất'}
           </span>
         </h3>
         <div className="flex flex-wrap items-center gap-2">
@@ -145,6 +162,16 @@ export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({ report, review
           </div>
         ))}
       </div>
+      {answerReport && (
+        <AnswerVerifySection
+          report={answerReport}
+          state={answerVerifyState}
+          onOpenQuestion={onOpenQuestion}
+          onRerun={onRerunAnswerVerify}
+          onRerunChanged={onRerunChangedAnswers}
+          onConfirm={onConfirmAnswer}
+        />
+      )}
     </section>
   );
 };
