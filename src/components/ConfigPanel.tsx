@@ -18,7 +18,6 @@ import {
   ArrowDownRight,
   AlertCircle,
   ScanText,
-  XCircle,
 } from 'lucide-react';
 import {
   ExamConfig,
@@ -29,9 +28,8 @@ import {
   UploadedDocItem,
 } from '../types/exam';
 import { parseUploadedFile } from '../utils/fileParser';
-import { OcrCancelledError, OcrPartialError, OCR_MAX_PAGES, type OcrProgress } from '../utils/ocr';
-import { ocrDocContent, SCAN_NEEDS_KEY_MESSAGE, unreviewedAiPages } from '../utils/sourceMatcher';
-import { resolveApiKey } from '../services/aiGenerator';
+import { isScanDoc, SCAN_DOC_LABEL, SCAN_NEEDS_RELOAD_MESSAGE } from '../utils/sourceMatcher';
+import { getCachedFile } from '../utils/memoryManager';
 import { useToast } from './Toast';
 import { extractStructuredContentFromDocs } from '../services/lessonAnalyzer';
 import { cacheFileObject, releaseCachedFile } from '../utils/memoryManager';
@@ -73,8 +71,6 @@ interface ConfigPanelProps {
   isGenerating: boolean;
   apiKey?: string;
   onClearOldContent?: () => void;
-  /** Mở khung "Xem & soát chữ đọc từ ảnh" của một tài liệu scan (tùy chọn: tới trang). */
-  onOpenOcrEditor?: (docId: string, page?: number) => void;
 }
 
 export const ConfigPanel: React.FC<ConfigPanelProps> = ({
@@ -103,7 +99,6 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   isGenerating,
   apiKey,
   onClearOldContent,
-  onOpenOcrEditor,
 }) => {
   const toast = useToast();
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -297,10 +292,6 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   };
 
   const [isDragging, setIsDragging] = useState(false);
-  const [ocrProgress, setOcrProgress] = useState<OcrProgress | null>(null);
-  const ocrAbortRef = useRef<AbortController | null>(null);
-  /** Khóa Gemini: bắt buộc để AI đọc trang ảnh/PDF scan. */
-  const scanAiKey = resolveApiKey(apiKey);
 
   const handleProcessFiles = async (fileList: FileList | File[]) => {
     if (!fileList || fileList.length === 0) return;
@@ -310,40 +301,13 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
     const newDocs = [...currentDocs];
     let countSuccess = 0;
     const errors: string[] = [];
-
-    const abort = new AbortController();
-    ocrAbortRef.current = abort;
-    const ocrNotes: string[] = [];
+    const scanNames: string[] = [];
 
     for (let i = 0; i < fileList.length; i++) {
       const file = fileList[i];
-      if (abort.signal.aborted) {
-        ocrNotes.push(`Bỏ qua ${file.name} (đã hủy AI đọc trang).`);
-        continue;
-      }
       try {
-        let parsed: Awaited<ReturnType<typeof parseUploadedFile>>;
-        try {
-          parsed = await parseUploadedFile(file, {
-            onOcrProgress: setOcrProgress, signal: abort.signal, aiApiKey: scanAiKey,
-          });
-        } catch (err) {
-          if (err instanceof OcrPartialError) {
-            const info = err.info;
-            parsed = { content: ocrDocContent(info.pages), mimeType: file.type || 'application/pdf', ocr: info };
-            ocrNotes.push(`${file.name}: đã hủy, giữ ${info.pages.length}/${info.totalPages} trang đọc xong.`);
-          } else if (err instanceof OcrCancelledError) {
-            ocrNotes.push(`Đã hủy AI đọc trang ${file.name}.`);
-            continue;
-          } else {
-            throw err;
-          }
-        } finally {
-          setOcrProgress(null);
-        }
-        if (parsed.ocr?.truncated && !parsed.ocr.cancelled) {
-          ocrNotes.push(`${file.name} có ${parsed.ocr.totalPages} trang — AI chỉ đọc ${OCR_MAX_PAGES} trang đầu. Hãy tách tệp theo bài nếu cần các trang sau.`);
-        }
+        // Ảnh/PDF scan: không đọc chữ, không gọi AI lúc tải — giữ tệp gốc để Gemini tự đọc khi ra đề.
+        const parsed = await parseUploadedFile(file);
         const fileId = cacheFileObject(file);
         const entry: UploadedDocItem = {
           id: fileId,
@@ -351,8 +315,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
           content: parsed.content,
           size: file.size,
           ...(parsed.mimeType ? { mimeType: parsed.mimeType } : {}),
-          ...(parsed.ocr ? { ocr: parsed.ocr } : {}),
-          ...(parsed.scanNeedsKey ? { scanNeedsKey: true } : {}),
+          ...(parsed.scan ? { scan: true } : {}),
         };
 
         // Check duplicate by name and size to avoid accidental re-adds
@@ -364,23 +327,15 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
           newDocs.push(entry);
         }
         countSuccess++;
-        if (parsed.scanNeedsKey) {
-          toast.error(`${file.name}: ${SCAN_NEEDS_KEY_MESSAGE} (nút "Cấu hình API Key" trên thanh Header).`);
-        }
-        if (parsed.ocr) {
-          const failed = parsed.ocr.pages.filter((p) => p.error);
-          const ok = parsed.ocr.pages.length - failed.length;
-          toast.info(`AI đã đọc ${ok}/${parsed.ocr.pages.length} trang của ${file.name}`
-            + `${failed.length ? ` — ${failed.length} trang lỗi (trang ${failed.map((p) => p.page).join(', ')}): đọc lại bằng AI, tự dán chữ hoặc bỏ trang` : ''}. `
-            + `BẮT BUỘC soát: bấm "Xem & soát chữ", so từng trang với ảnh gốc rồi bấm "Tôi đã soát trang này" — chưa soát thì chưa tạo đề được.`);
-        }
+        if (parsed.scan) scanNames.push(file.name);
       } catch (err: any) {
         console.error('File parsing error', file.name, err);
         errors.push(file.name);
       }
     }
-    ocrAbortRef.current = null;
-    ocrNotes.forEach((n) => toast.info(n));
+    if (scanNames.length) {
+      toast.info(`${scanNames.join(', ')}: ${SCAN_DOC_LABEL}. Trích dẫn từ tệp scan không dò tự động — thầy cô đối chiếu bằng mắt ở bảng kiểm định.`);
+    }
 
     if (errors.length > 0) {
       toast.error(`Không thể đọc được ${errors.length} file: ${errors.join(', ')}`);
@@ -531,7 +486,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
 
       onChangeConfig({
         ...config,
-        // Không ghi đè danh sách tài liệu bằng bản cũ (giữ chữ đọc từ ảnh giáo viên có thể đã sửa/soát trong lúc phân tích)
+        // Không ghi đè danh sách tài liệu bằng bản cũ (giáo viên có thể đã thêm/xóa tệp trong lúc phân tích)
         uploadedDocs: undefined as unknown as UploadedDocItem[],
         gradeLevel: result.cap,
         grade: result.khoi,
@@ -642,7 +597,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
 
             {generateBlockedReason && (
               <span role="note" data-testid="generate-blocked" className="max-w-xs text-[11px] font-semibold leading-tight text-rose-700" title={generateBlockedReason}>
-                Cần tải tài liệu SGK có chữ trước khi tạo đề
+                {generateBlockedReason.startsWith(SCAN_NEEDS_RELOAD_MESSAGE) ? SCAN_NEEDS_RELOAD_MESSAGE : 'Cần tải tài liệu SGK trước khi tạo đề'}
               </span>
             )}
             <button
@@ -906,46 +861,9 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                     </span>
                   </div>
                   <p className="text-[10px] text-slate-400 mt-0.5">
-                    Hỗ trợ chọn hoặc kéo thả nhiều file (Bài 1, Bài 2, đề cương...). Ảnh chụp/PDF scan: AI đọc trang (Gemini) từng trang, kể cả chữ trong sơ đồ, bảng; thầy cô BẮT BUỘC soát với ảnh gốc trước khi tạo đề.
+                    Hỗ trợ chọn hoặc kéo thả nhiều file (Bài 1, Bài 2, đề cương...). Ảnh chụp/PDF scan: gửi thẳng tệp gốc cho AI (Gemini) tự đọc khi ra đề, kể cả chữ trong sơ đồ, bảng, hình.
                   </p>
                 </div>
-                {!scanAiKey && (
-                  <p data-testid="scan-needs-key-hint" className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-[10px] font-semibold text-amber-900">
-                    Chưa có Gemini API Key: {SCAN_NEEDS_KEY_MESSAGE.charAt(0).toLowerCase() + SCAN_NEEDS_KEY_MESSAGE.slice(1)}. Word, TXT, PDF có lớp chữ vẫn đọc được bình thường.
-                  </p>
-                )}
-
-                {/* Tiến độ AI đọc trang ảnh/PDF scan — theo trang, hủy được */}
-                {ocrProgress && (
-                  <div data-testid="ocr-progress" className="rounded-lg border border-sky-300 bg-sky-50 p-2 text-[11px] space-y-1">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="flex items-center gap-1 font-bold text-sky-900 min-w-0">
-                        <ScanText className="w-3.5 h-3.5 shrink-0 animate-pulse" />
-                        <span className="truncate" title={ocrProgress.fileName}>
-                          AI đọc trang (Gemini): {ocrProgress.fileName}
-                        </span>
-                      </span>
-                      <button
-                        type="button"
-                        onClick={() => ocrAbortRef.current?.abort()}
-                        className="shrink-0 inline-flex items-center gap-0.5 rounded border border-rose-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-rose-700 hover:bg-rose-50 cursor-pointer"
-                      >
-                        <XCircle className="w-3 h-3" /> Hủy
-                      </button>
-                    </div>
-                    <div className="w-full bg-sky-200 rounded-full h-1.5 overflow-hidden">
-                      <div
-                        className="bg-sky-600 h-1.5 rounded-full transition-all duration-200"
-                        style={{ width: `${Math.round(((ocrProgress.page - 1 + ocrProgress.pageProgress) / Math.max(1, ocrProgress.totalPages)) * 100)}%` }}
-                      />
-                    </div>
-                    <p className="text-sky-900">
-                      <strong>Đang để AI đọc trang {ocrProgress.page}/{ocrProgress.totalPages}…</strong> — {ocrProgress.status}
-                    </p>
-                    <p className="text-[10px] text-sky-700">AI chép nguyên văn từng trang (tối đa 3 trang cùng lúc, {OCR_MAX_PAGES} trang/tệp); trang lỗi để trống kèm lí do để thầy cô đọc lại hoặc tự dán chữ. Đọc xong thầy cô phải soát từng trang với ảnh gốc.</p>
-                  </div>
-                )}
-
                 {/* Attached Docs List with max height limit */}
                 {config.uploadedDocs && config.uploadedDocs.length > 0 ? (
                   <div className="space-y-1.5 max-h-[145px] overflow-y-auto pr-1 custom-scrollbar">
@@ -977,33 +895,24 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                                 {doc.name}
                               </span>
                             </div>
-                            {doc.scanNeedsKey && (
+                            {isScanDoc(doc) && (getCachedFile(doc.id) ? (
                               <span
-                                data-testid="scan-needs-key"
-                                className="mr-1 shrink-0 rounded border border-rose-400 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-900"
-                                title={`${SCAN_NEEDS_KEY_MESSAGE}. Tệp này chưa được đọc, không tính là tài liệu có chữ.`}
+                                data-testid="scan-doc"
+                                className="mr-1 shrink-0 inline-flex items-center gap-0.5 rounded border border-sky-300 bg-sky-50 px-1.5 py-0.5 text-[10px] font-bold text-sky-800"
+                                title="App không đọc chữ tệp này: tệp gốc được gửi thẳng cho Gemini tự đọc khi ra đề. Trích dẫn từ tệp scan không dò tự động — thầy cô đối chiếu bằng mắt."
                               >
-                                Chưa đọc · cần khóa Gemini
+                                <ScanText className="w-3 h-3" />
+                                {SCAN_DOC_LABEL}
                               </span>
-                            )}
-                            {doc.ocr && onOpenOcrEditor && (() => {
-                              const pages = doc.ocr.pages;
-                              const failed = pages.filter((p) => p.error && !p.skipped && !p.text.trim()).length;
-                              const pending = unreviewedAiPages(doc).length;
-                              const label = `AI đọc ${pages.length} tr.${failed ? ` · ${failed} lỗi` : ''}${pending ? ` · ${pending} chưa soát` : ' · đã soát'}`;
-                              return (
-                                <button
-                                  type="button"
-                                  data-testid="open-ocr-editor"
-                                  onClick={() => onOpenOcrEditor(doc.id)}
-                                  className={`mr-1 shrink-0 inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-bold cursor-pointer ${pending ? 'border-rose-400 bg-rose-50 text-rose-900 hover:bg-rose-100' : 'border-sky-300 bg-sky-50 text-sky-800 hover:bg-sky-100'}`}
-                                  title='Chữ của tệp này do AI đọc trang (Gemini) — BẮT BUỘC so với ảnh gốc và bấm "Tôi đã soát trang này" trước khi tạo đề'
-                                >
-                                  <ScanText className="w-3 h-3" />
-                                  {label} · Xem & soát chữ
-                                </button>
-                              );
-                            })()}
+                            ) : (
+                              <span
+                                data-testid="scan-needs-reload"
+                                className="mr-1 shrink-0 rounded border border-rose-400 bg-rose-50 px-1.5 py-0.5 text-[10px] font-bold text-rose-900"
+                                title="Tệp gốc không còn trong phiên (đã tải lại trang hoặc mở từ lịch sử) — tải lại tệp để AI đọc."
+                              >
+                                {SCAN_NEEDS_RELOAD_MESSAGE}
+                              </span>
+                            ))}
                             <button
                               type="button"
                               onClick={() => removeDoc(idx)}

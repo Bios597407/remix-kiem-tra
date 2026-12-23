@@ -1,4 +1,5 @@
 import { ExamHistoryItem, GradeLevel, GradeTabState } from '../types/exam';
+import { migrateLegacyScanDoc } from './sourceMatcher';
 
 /**
  * Lưu/nạp trạng thái làm việc vào localStorage.
@@ -97,6 +98,7 @@ export function loadWorkspace(): { data?: SavedWorkspace; error?: string } {
     if (!isObject(data.tabStates) || !Object.keys(data.tabStates).length) throw new Error('tabs');
     for (const [grade, tab] of Object.entries(data.tabStates)) {
       if (!isValidTabState(tab) || tab.grade !== grade) throw new Error(`tab ${grade}`);
+      tab.uploadedDocs = tab.uploadedDocs.map(migrateLegacyScanDoc);
     }
     const grades = Object.keys(data.tabStates);
     const activeGrade = grades.includes(data.activeGrade) ? data.activeGrade : grades[0];

@@ -1,4 +1,4 @@
-import { QuestionItem, ExamConfig, CauItem, ChuDeItem, LuatConfig } from '../types/exam';
+import { QuestionItem, ExamConfig, CauItem, ChuDeItem, LuatConfig, UploadedDocItem } from '../types/exam';
 import { fetchGeminiWithFallback, extractTextFromGeminiResponse, DEFAULT_MODEL, safeJsonParse } from '../utils/geminiModels';
 import { normalizeExamQuestions, safeString } from '../utils/dataNormalizer';
 import { getCachedFileAsBase64 } from '../utils/memoryManager';
@@ -9,7 +9,7 @@ import {
   expectedTrueFalseItems,
   formatAnswerIntegrityIssues,
 } from '../utils/answerIntegrity';
-import { sourceGateError, MIN_QUOTE_WORDS, readableDocs } from '../utils/sourceMatcher';
+import { sourceGateError, MIN_QUOTE_WORDS, readableDocs, isScanDoc } from '../utils/sourceMatcher';
 import { MIN_TF_EXPLANATION_WORDS, tfExplanationIssue, tfExplanationIssues, tfItemNeedsCalculation } from '../utils/answerKeyRules';
 import {
   subjectProfile,
@@ -195,29 +195,59 @@ export function translateErrorToVietnamese(errorText: string): string {
   return `Lỗi kết nối AI: ${errorText}`;
 }
 
+/** Lời nhắc cho tệp ảnh/PDF scan: AI tự đọc trực tiếp tệp gốc đính kèm. */
+export const SCAN_DOC_PROMPT = 'Tài liệu này là ảnh/PDF scan — hãy tự đọc kĩ toàn bộ chữ, sơ đồ, bảng, hình trong tệp; '
+  + 'nội dung câu hỏi phải bám đúng tệp; source.trich chép nguyên văn câu đọc được từ tệp';
+
+export function scanDocNote(name: string): string {
+  return `(Tệp gốc "${name}" đính kèm. ${SCAN_DOC_PROMPT}; "source.tai_lieu" ghi đúng tên tệp "${name}".)\n`;
+}
+
+/** Lời dẫn cho PDF có lớp chữ (gửi chữ + tệp gốc để xem hình, sơ đồ, bảng). */
+export function pdfTextDocNote(name: string, content: string, attached: boolean): string {
+  return `(Lớp chữ trích từ PDF "${name}" — "source.trich" chép nguyên văn từ văn bản này.)\n${content}\n`
+    + (attached ? `(Tệp gốc "${name}" đính kèm: xem để hiểu hình, sơ đồ, bảng và được dùng để ra câu hỏi về chúng.)\n` : '');
+}
+
+export type RequestPart = { text?: string; inlineData?: { mimeType: string; data: string } };
+
 /**
- * Lời dẫn cho từng tài liệu ảnh/PDF trong lời nhắc sinh đề.
- * - Văn bản đã soát (chữ đọc từ ảnh hoặc lớp chữ PDF) là CĂN CỨ TRÍCH DẪN: "source.trich" chép nguyên văn từ đây.
- * - Ảnh/tệp gốc đính kèm dùng để HIỂU nội dung, sơ đồ, hình, bảng — được dùng để ra câu hỏi về sơ đồ/hình.
+ * Phần tài liệu của lời nhắc sinh đề + các tệp gốc đính kèm (inlineData).
+ * - Word/TXT: gửi chữ. PDF có lớp chữ: gửi chữ + tệp gốc.
+ * - Ảnh/PDF scan: gửi TỆP GỐC cho Gemini tự đọc (app không đọc chữ trước); tệp gốc mất → bỏ qua (cổng đã chặn).
  */
-export function docReferenceNote(
-  doc: { name: string; content?: string; ocr?: unknown },
-  readable: boolean,
-  attached = true,
-): string {
-  if (!readable) return attached ? `(Xem dữ liệu binary/image đính kèm cho file này)\n` : `(Tệp gốc không còn trong phiên làm việc — không có chữ đọc được)\n`;
-  const imageUse = attached
-    ? `Ảnh/tệp gốc "${doc.name}" được đính kèm: hãy XEM ảnh để HIỂU nội dung, sơ đồ, hình, bảng, bố cục trang `
-      + `— ĐƯỢC dùng sơ đồ/hình/bảng trong ảnh để ra câu hỏi (ghi "source.tham_chieu" là Hình/Bảng tương ứng). `
-      + `Nhưng "source.trich" vẫn phải là đoạn chép nguyên văn từ VĂN BẢN ĐÃ SOÁT ở trên (câu về sơ đồ thì chép dòng "[Sơ đồ – Hình …]" hoặc chú thích hình có trong văn bản).`
-    : `Ảnh gốc không còn trong phiên làm việc (đã tải lại trang) — chỉ dùng văn bản đã soát ở trên.`;
-  if (doc.ocr) {
-    return `(VĂN BẢN ĐÃ SOÁT dưới đây là chữ của tệp scan "${doc.name}" do AI chép nguyên văn từng trang từ ảnh `
-      + `và GIÁO VIÊN ĐÃ SOÁT với ảnh gốc. `
-      + `Đây là CĂN CỨ TRÍCH DẪN: trường "source.trich" của câu dùng tài liệu này PHẢI CHÉP NGUYÊN VĂN từ văn bản này `
-      + `(ứng dụng dò đúng văn bản này, không sửa chính tả/dấu); "source.tai_lieu" ghi đúng tên tệp "${doc.name}".)\n${doc.content}\n(${imageUse})\n`;
+export async function buildReferenceDocs(docs: UploadedDocItem[] = []): Promise<{ text: string; parts: RequestPart[] }> {
+  if (!docs.length) return { text: '', parts: [] };
+  let text = `\n\n=== DANH SÁCH TÀI LIỆU THAM CHIẾU NGUYÊN VĂN (${docs.length} file) ===\n`;
+  const parts: RequestPart[] = [];
+  const attach = async (doc: UploadedDocItem) => {
+    if (!doc.id) return false;
+    try {
+      const b64 = await getCachedFileAsBase64(doc.id);
+      if (!b64) return false;
+      parts.push({ inlineData: { mimeType: b64.mimeType, data: b64.base64 } });
+      return true;
+    } catch (e) {
+      console.warn(`Could not get base64 for ${doc.name}`, e);
+      return false;
+    }
+  };
+  for (const [i, doc] of docs.entries()) {
+    text += `\n=== TÀI LIỆU SỐ ${i + 1}: ${doc.name} ===\n`;
+    if (isScanDoc(doc)) {
+      text += (await attach(doc)) ? scanDocNote(doc.name) : `(Tệp scan "${doc.name}" không còn trong phiên — cần tải lại để AI đọc.)\n`;
+      continue;
+    }
+    const isBinary = doc.name.toLowerCase().endsWith('.pdf') || !!doc.mimeType?.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(doc.name);
+    if (doc.content && !isBinary) {
+      text += `${doc.content}\n`;
+      continue;
+    }
+    const readable = readableDocs([doc]).length > 0;
+    const attached = await attach(doc);
+    text += readable ? pdfTextDocNote(doc.name, doc.content, attached) : `(Xem dữ liệu binary/image đính kèm cho file này)\n`;
   }
-  return `(VĂN BẢN ĐÃ SOÁT: lớp chữ trích từ PDF — "source.trich" chép nguyên văn từ văn bản này.)\n${doc.content}\n(${imageUse})\n`;
+  return { text, parts };
 }
 
 async function callGeminiAPI(
@@ -238,42 +268,10 @@ async function callGeminiAPI(
       ? 'Mức 1, Mức 2, Mức 3'
       : 'Biết, Hiểu, Vận dụng';
 
-  let referenceContext = '';
-  const requestParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
-
-  // 1. Read verbatim and include all files in ONE request
-  if (config.uploadedDocs && config.uploadedDocs.length > 0) {
-    referenceContext += `\n\n=== DANH SÁCH TÀI LIỆU THAM CHIẾU NGUYÊN VĂN (${config.uploadedDocs.length} file) ===\n`;
-    
-    let fileCounter = 1;
-    for (const doc of config.uploadedDocs) {
-      const label = `=== TÀI LIỆU SỐ ${fileCounter}: ${doc.name} ===`;
-      referenceContext += `\n${label}\n`;
-      
-      const isBinary = doc.name.toLowerCase().endsWith('.pdf') || !!doc.mimeType?.startsWith('image/') || /\.(png|jpe?g|webp)$/i.test(doc.name);
-      // For text-based docs (DOCX, TXT), use the pre-extracted content
-      if (doc.content && !isBinary) {
-        referenceContext += `${doc.content}\n`;
-      } else {
-        // Ảnh/PDF scan (AI đọc trang, giáo viên đã soát) hoặc PDF có lớp chữ: gửi CHỮ ĐÃ SOÁT làm căn cứ
-        // trích dẫn; ảnh/tệp gốc gửi kèm để AI HIỂU nội dung, sơ đồ, hình, bảng (được ra câu hỏi về chúng).
-        let attached = false;
-        if (doc.id) {
-          try {
-            const b64Res = await getCachedFileAsBase64(doc.id);
-            if (b64Res) {
-              requestParts.push({ inlineData: { mimeType: b64Res.mimeType, data: b64Res.base64 } });
-              attached = true;
-            }
-          } catch (e) {
-            console.warn(`Could not get base64 for ${doc.name}`, e);
-          }
-        }
-        referenceContext += docReferenceNote(doc, readableDocs([doc]).length > 0, attached);
-      }
-      fileCounter++;
-    }
-  }
+  // 1. Tài liệu: chữ (Word/TXT/PDF có lớp chữ) + tệp gốc ảnh/PDF scan cho Gemini tự đọc — tất cả trong MỘT yêu cầu
+  const refDocs = await buildReferenceDocs(config.uploadedDocs ?? []);
+  let referenceContext = refDocs.text;
+  const requestParts: RequestPart[] = [...refDocs.parts];
 
   if (config.readingPassage && config.readingPassage.trim()) {
     referenceContext += `\n\n=== NGỮ LIỆU / TỔNG HỢP KIẾN THỨC CỐT LÕI ===\n${config.readingPassage}`;

@@ -105,8 +105,6 @@ interface WorkspaceProps {
   onRerunReview?: () => void;
   /** Chấm lại riêng các câu chưa có kết quả phản biện hợp lệ (mới/đã sửa). */
   onReviewChanged?: () => void;
-  /** Mở khung soát chữ đọc từ ảnh của tài liệu tại trang (từ gợi ý "đoạn gần giống" của P1). */
-  onOpenOcrPage?: (docId: string, page: number) => void;
   /** Bước "AI giải lại đề": trạng thái lượt chạy + nút giải lại/xác nhận đáp án (kèm lí do). */
   answerVerify?: {
     state?: PrincipleReviewState;
@@ -144,7 +142,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   onConfirmLevel,
   onRerunReview,
   onReviewChanged,
-  onOpenOcrPage,
   answerVerify,
 }) => {
   const toast = useToast();
@@ -817,7 +814,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               onConfirmLevel={onConfirmLevel}
               onRerunReview={onRerunReview}
               onReviewChanged={onReviewChanged}
-              onOpenOcrPage={onOpenOcrPage}
               answerReport={answerReport}
               answerVerifyState={answerVerify?.state}
               onRerunAnswerVerify={answerVerify?.onRerun}

@@ -1,14 +1,13 @@
 import {
   CauItem,
   CognitiveLevel,
-  OcrInfo,
   PrincipleReviewState,
   QuestionContext,
   QuestionItem,
   QuestionMaterial,
 } from '../types/exam';
 import { normalizeSubject } from './subjectInference';
-import { checkQuote, MIN_QUOTE_WORDS, nearestPassage, normalizeStrict, quoteWordCount, readableDocs, SourceDoc, strictTokens, tokenize } from './sourceMatcher';
+import { checkQuote, docBaseName, GateDoc, isScanDoc, readableDocs, SourceDoc, strictTokens, tokenize } from './sourceMatcher';
 
 /**
  * SÁU NGUYÊN TẮC RA ĐỀ — LUẬT CỨNG (khóa xuất, không có nút bỏ qua; giáo viên gỡ bằng cách sửa câu).
@@ -248,11 +247,6 @@ export interface PrincipleIssue {
   levelMismatch?: boolean;
   /** Câu chưa có kết quả phản biện hợp lệ (mới/đã sửa) — cần chấm lại riêng câu này. */
   needsReview?: boolean;
-  /**
-   * Dò không thấy đoạn trích trong tài liệu scan: đoạn chữ đọc từ ảnh gần giống nhất để giáo viên xem có phải AI đọc sai
-   * (sửa chữ đọc từ ảnh) hay không. Chỉ là gợi ý — không làm câu đạt.
-   */
-  nearMatch?: { docId?: string; docName: string; page: number; text: string; similarity: number; quote: string; differing: string[] };
 }
 
 export interface PrincipleResult {
@@ -262,10 +256,21 @@ export interface PrincipleResult {
   issues: PrincipleIssue[];
 }
 
+/** Câu trích từ tệp ảnh/PDF scan: không dò tự động, không khóa — giáo viên đối chiếu bằng mắt. */
+export interface ScanQuoteItem {
+  questionId: string;
+  part: string;
+  number: number;
+  quote: string;
+  docName: string;
+}
+
 export interface PrincipleReport {
   passed: boolean;
   results: PrincipleResult[];
   issues: PrincipleIssue[];
+  /** Câu trích từ tệp scan (giáo viên đối chiếu bằng mắt). */
+  scanQuotes?: ScanQuoteItem[];
 }
 
 /** Câu cần (chấm lại) phản biện độc lập: chưa có kết quả, kết quả thiếu, hoặc nội dung đã đổi sau lượt chấm. */
@@ -283,7 +288,7 @@ export function subLevelsMissing(q: QuestionItem): string[] {
 
 export interface PrincipleContext {
   subject: string;
-  docs?: Array<{ id?: string; name: string; content?: string; ocr?: OcrInfo }>;
+  docs?: GateDoc[];
   cauList?: CauItem[];
   review?: PrincipleReviewState;
 }
@@ -488,25 +493,6 @@ export function quoteRelevant(q: QuestionItem): boolean {
 
 // ===================== Kiểm toàn đề =====================
 
-/** Độ giống tối thiểu để hiện "đoạn gần giống" trong chữ đọc từ ảnh. */
-const NEAR_MATCH_MIN = 0.6;
-
-/** Gợi ý đoạn chữ đọc từ ảnh gần giống đoạn trích (khi dò không thấy) — chỉ xét tài liệu scan. */
-function ocrNearMatch(quote: string | undefined, docName: string | undefined, all: NonNullable<PrincipleContext['docs']>): Partial<PrincipleIssue> {
-  if (quoteWordCount(quote) < MIN_QUOTE_WORDS) return {};
-  const base = (name: string) => normalizeStrict(String(name ?? '').trim().replace(/\.[a-z0-9]{1,5}$/i, ''));
-  const wanted = base(docName ?? '');
-  let best: PrincipleIssue['nearMatch'];
-  for (const d of all) {
-    if (!d.ocr?.pages?.length || (wanted && base(d.name) !== wanted)) continue;
-    const near = nearestPassage(quote, d.ocr.pages);
-    if (near && near.similarity >= NEAR_MATCH_MIN && (!best || near.similarity > best.similarity)) {
-      best = { docId: d.id, docName: d.name, page: near.page, text: near.text, similarity: near.similarity, quote: String(quote), differing: near.differing };
-    }
-  }
-  return best ? { nearMatch: best } : {};
-}
-
 export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: PrincipleContext): PrincipleReport {
   const issues: PrincipleIssue[] = [];
   const list = questions.filter(Boolean);
@@ -530,10 +516,20 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
   }
 
   // ---------- P1 ----------
-  const docs: SourceDoc[] = readableDocs(ctx.docs ?? []);
-  if (!docs.length) {
-    push('P1', undefined, (ctx.docs ?? []).length
-      ? 'Tài liệu SGK đã tải không có chữ đọc được nên không dò được đoạn trích — cần tài liệu có chữ (Word/TXT/PDF có lớp chữ, hoặc ảnh/PDF scan đọc được chữ).'
+  // Tài liệu chữ: dò đoạn trích chặt. Tệp ảnh/PDF scan: AI đọc trực tiếp khi ra đề — không dò, không khóa,
+  // đưa vào danh sách "giáo viên đối chiếu bằng mắt".
+  const allDocs = ctx.docs ?? [];
+  const docs: SourceDoc[] = readableDocs(allDocs);
+  const scanDocs = allDocs.filter(isScanDoc);
+  const scanQuotes: ScanQuoteItem[] = [];
+  const baseName = docBaseName;
+  const scanDocOf = (taiLieu?: string) => {
+    const wanted = baseName(taiLieu ?? '');
+    return wanted ? scanDocs.find((d) => baseName(d.name) === wanted) : undefined;
+  };
+  if (!docs.length && !scanDocs.length) {
+    push('P1', undefined, allDocs.length
+      ? 'Tài liệu SGK đã tải không có chữ đọc được nên không dò được đoạn trích — cần tài liệu có chữ (Word/TXT/PDF có lớp chữ) hoặc ảnh/PDF scan.'
       : 'Chưa có tài liệu SGK trong phiên làm việc nên không dò được đoạn trích của các câu (mở từ lịch sử/tải lại trang có thể mất tệp) — hãy tải lại tài liệu SGK của bài.');
   }
   for (const q of list) {
@@ -543,10 +539,19 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
       continue;
     }
     if (!s.muc?.trim() && !s.thamChieu?.trim()) push('P1', q, 'nguồn chưa ghi mục hoặc hình/hoạt động/thí nghiệm SGK');
-    if (docs.length) {
+    const scanDoc = scanDocOf(s.taiLieu);
+    if (scanDoc) {
+      if (!s.trich?.trim()) push('P1', q, 'chưa có đoạn trích nguyên văn từ tệp scan');
+      else {
+        const w = where.get(q.id);
+        scanQuotes.push({ questionId: q.id, part: w?.part ?? 'part1', number: w?.number ?? 0, quote: s.trich.trim(), docName: scanDoc.name });
+      }
+    } else if (docs.length) {
       const res = checkQuote(s.trich, s.taiLieu, docs);
-      if (!res.ok) push('P1', q, res.reason ?? 'đoạn trích không dò được', ocrNearMatch(s.trich, s.taiLieu, ctx.docs ?? []));
+      if (!res.ok) push('P1', q, res.reason ?? 'đoạn trích không dò được');
       else if (!quoteRelevant(q)) push('P1', q, 'đoạn trích không liên quan nội dung câu hỏi (không có từ nội dung nào trùng câu dẫn/phương án, hoặc chỉ lặp tên bài) — trích đúng đoạn SGK làm căn cứ cho câu');
+    } else if (scanDocs.length) {
+      push('P1', q, `chưa ghi tài liệu nguồn ("source.tai_lieu") — ghi đúng tên tệp scan (${scanDocs.map((d) => d.name).join(', ')}) để giáo viên đối chiếu`);
     } else if (!s.trich?.trim()) {
       push('P1', q, 'chưa có đoạn trích nguyên văn từ SGK');
     }
@@ -719,7 +724,7 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
     const mine = issues.filter((x) => x.principle === id);
     return { id, title: PRINCIPLE_TITLES[id], passed: !mine.some((x) => !x.warning), issues: mine };
   });
-  return { passed: results.every((r) => r.passed), results, issues };
+  return { passed: results.every((r) => r.passed), results, issues, scanQuotes };
 }
 
 /** Thông báo khóa xuất (undefined khi đạt cả sáu nguyên tắc). */

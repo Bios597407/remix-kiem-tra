@@ -1,7 +1,6 @@
 import React from 'react';
 import { CheckCircle2, XCircle, RotateCw, Pencil, ShieldCheck, AlertTriangle, ScanText } from 'lucide-react';
-import { PrincipleIssue, PrincipleReport, issueLabel } from '../utils/examPrinciples';
-import { normalizeStrict } from '../utils/sourceMatcher';
+import { PrincipleReport, issueLabel } from '../utils/examPrinciples';
 import { PrincipleReviewState } from '../types/exam';
 import { AnswerVerifyReport } from '../utils/answerVerification';
 import AnswerVerifySection from './AnswerVerifySection';
@@ -13,7 +12,6 @@ interface PrinciplesPanelProps {
   onConfirmLevel?: (questionId: string) => void;
   onRerunReview?: () => void;
   onReviewChanged?: () => void;
-  onOpenOcrPage?: (docId: string, page: number) => void;
   /** Bước "AI giải lại đề" (kiểm đáp án độc lập) — hiển thị cùng bảng, cùng khóa xuất. */
   answerReport?: AnswerVerifyReport;
   answerVerifyState?: PrincipleReviewState;
@@ -22,52 +20,41 @@ interface PrinciplesPanelProps {
   onConfirmAnswer?: (questionId: string, reason: string) => boolean;
 }
 
-/** Tô các từ chỉ có ở một bên (so khớp chặt, giữ dấu) — gợi ý chỗ AI đọc sai dấu. */
-function Marked({ text, others }: { text: string; others: Set<string> }) {
-  const parts = text.split(/(\s+)/);
-  return (
-    <>
-      {parts.map((w, i) => {
-        const key = normalizeStrict(w).replace(/ /g, '');
-        const diff = key && !others.has(key);
-        return diff ? <mark key={i} className="rounded bg-amber-200 px-0.5 text-amber-950">{w}</mark> : <React.Fragment key={i}>{w}</React.Fragment>;
-      })}
-    </>
-  );
-}
+const PART_ROMAN: Record<string, string> = { part1: 'I', part2: 'II', part3: 'III', part4: 'IV' };
 
-const keySet = (text: string) => new Set(text.split(/\s+/).map((w) => normalizeStrict(w).replace(/ /g, '')).filter(Boolean));
-
-/** Đoạn trích của câu đặt cạnh đoạn chữ đọc từ ảnh gần giống nhất (dò không thấy). Không có nút "chấp nhận": chỉ sửa chữ đọc từ ảnh hoặc sửa câu. */
-function NearMatchBox({ near, onOpenOcrPage }: { near: NonNullable<PrincipleIssue['nearMatch']>; onOpenOcrPage?: (docId: string, page: number) => void }) {
-  const quoteKeys = keySet(near.quote);
-  const ocrKeys = keySet(near.text);
+/** Câu trích từ tệp ảnh/PDF scan: app không dò tự động, không khóa — giáo viên đối chiếu bằng mắt với tệp gốc. */
+function ScanQuotesBox({ items, onOpenQuestion }: { items: NonNullable<PrincipleReport['scanQuotes']>; onOpenQuestion?: (questionId: string) => void }) {
   return (
-    <div data-testid="near-match" className="mt-1 w-full rounded-lg border border-amber-300 bg-amber-50 p-2 text-[11px] text-slate-800 space-y-1">
-      <p><span className="font-bold text-slate-700">Đoạn trích của câu:</span> “<Marked text={near.quote} others={ocrKeys} />”</p>
-      <p>
-        <span className="font-bold text-amber-900">Chữ đọc từ ảnh gần giống nhất — {near.docName}, trang {near.page} (giống ~{Math.round(near.similarity * 100)}%):</span>{' '}
-        “<Marked text={near.text} others={quoteKeys} />”
+    <div data-testid="scan-quotes" className="mt-3 rounded-xl border border-sky-300 bg-sky-50/60 p-2.5 text-xs text-slate-800">
+      <p className="flex items-center gap-1.5 font-bold text-sky-900">
+        <ScanText className="h-4 w-4 shrink-0" />
+        Trích dẫn từ tệp scan — giáo viên đối chiếu bằng mắt ({items.length} câu)
       </p>
-      <p className="text-slate-600">
-        Nếu sách in đúng như đoạn trích (AI đọc sai dấu/chữ), hãy sửa chữ đọc từ ảnh của trang này cho đúng sách; nếu sách khác, sửa đoạn trích/câu hỏi. App không tự cho đạt.
-      </p>
-      {near.docId && onOpenOcrPage && (
-        <button
-          type="button"
-          onClick={() => onOpenOcrPage(near.docId!, near.page)}
-          className="inline-flex items-center gap-1 rounded border border-sky-400 bg-white px-1.5 py-0.5 text-[10px] font-bold text-sky-800 hover:bg-sky-50 cursor-pointer"
-        >
-          <ScanText className="h-3 w-3" /> Mở trang {near.page} để sửa chữ đọc từ ảnh
-        </button>
-      )}
+      <p className="mt-0.5 text-[11px] text-slate-600">AI tự đọc tệp ảnh/PDF scan khi ra đề; app không dò tự động các đoạn trích này. Thầy cô mở tệp gốc, so từng đoạn với sách.</p>
+      <ul className="mt-1.5 space-y-1 pl-1">
+        {items.map((it) => (
+          <li key={it.questionId} className="flex flex-wrap items-start gap-1.5">
+            <span className="font-bold whitespace-nowrap">Câu {it.number} (Phần {PART_ROMAN[it.part] ?? 'I'}):</span>
+            <span className="min-w-0 flex-1">“{it.quote}” <span className="text-slate-500">— {it.docName}</span></span>
+            {onOpenQuestion && (
+              <button
+                type="button"
+                onClick={() => onOpenQuestion(it.questionId)}
+                className="inline-flex items-center gap-0.5 rounded border border-sky-300 bg-white px-1.5 py-0.5 text-[10px] font-bold text-sky-800 hover:bg-sky-50 cursor-pointer"
+              >
+                <Pencil className="h-2.5 w-2.5" /> Sửa
+              </button>
+            )}
+          </li>
+        ))}
+      </ul>
     </div>
   );
 }
 
 /** Bảng "Kiểm định 6 nguyên tắc" — luật cứng: còn mục Không đạt thì mọi đường xuất bị khóa. */
 export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({
-  report, review, onOpenQuestion, onConfirmLevel, onRerunReview, onReviewChanged, onOpenOcrPage,
+  report, review, onOpenQuestion, onConfirmLevel, onRerunReview, onReviewChanged,
   answerReport, answerVerifyState, onRerunAnswerVerify, onRerunChangedAnswers, onConfirmAnswer,
 }) => {
   const running = review?.status === 'running';
@@ -153,7 +140,6 @@ export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({
                         Tôi đã kiểm, mức đúng
                       </button>
                     )}
-                    {issue.nearMatch && <NearMatchBox near={issue.nearMatch} onOpenOcrPage={onOpenOcrPage} />}
                   </li>
                 ))}
                 {r.issues.length > 12 && <li className="text-slate-500">… và {r.issues.length - 12} mục khác</li>}
@@ -162,6 +148,7 @@ export const PrinciplesPanel: React.FC<PrinciplesPanelProps> = ({
           </div>
         ))}
       </div>
+      {!!report.scanQuotes?.length && <ScanQuotesBox items={report.scanQuotes} onOpenQuestion={onOpenQuestion} />}
       {answerReport && (
         <AnswerVerifySection
           report={answerReport}

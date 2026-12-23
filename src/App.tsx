@@ -11,7 +11,6 @@ import PrintPreviewModal from './components/PrintPreviewModal';
 import StandardExamExporterModal from './components/StandardExamExporterModal';
 import { useToast } from './components/Toast';
 import ErrorBoundary from './components/ErrorBoundary';
-import OcrReviewModal from './components/OcrReviewModal';
 
 import {
   ExamConfig,
@@ -24,7 +23,6 @@ import {
   GradeTabState,
   ShuffleOptions,
   ExamHistoryItem,
-  OcrPage,
   UploadedDocItem,
 } from './types/exam';
 import {
@@ -44,7 +42,7 @@ import { solveExamQuestions } from './services/answerVerifier';
 import { confirmAnswer, MIN_CONFIRM_REASON_CHARS, questionsNeedingSolve } from './utils/answerVerification';
 import { expectedTrueFalseItems } from './utils/answerIntegrity';
 import { examReleaseError, ReleaseContext } from './utils/releaseGate';
-import { ocrDocContent, sourceGateError, unreviewedAiPages } from './utils/sourceMatcher';
+import { sourceGateError } from './utils/sourceMatcher';
 import { questionContentHash, questionsNeedingReview } from './utils/examPrinciples';
 import { ReleaseGateContext } from './components/ReleaseGate';
 import { generateCauAllocation, PRESETS } from './utils/cv7991Engine';
@@ -146,14 +144,9 @@ const createDefaultTabState = (grade: string): GradeTabState => {
   };
 };
 
-/**
- * Khóa "đầu vào đề" của danh sách tài liệu: với tài liệu scan dùng chữ AI đọc gốc, nên giáo viên SỬA/SOÁT CHỮ
- * (đọc lại đúng cùng trang sách) không xóa đề đã tạo — chỉ làm kiểm định dò lại trên chữ đã sửa.
- */
+/** Khóa "đầu vào đề" của danh sách tài liệu. */
 function docsInputKey(docs: UploadedDocItem[] = []) {
-  return docs.map((d) => (d.ocr
-    ? { id: d.id, name: d.name, size: d.size, ocrRaw: d.ocr.pages.map((p) => p.rawText) }
-    : d));
+  return docs.map((d) => ({ id: d.id, name: d.name, size: d.size, content: d.content, scan: !!d.scan }));
 }
 
 function updateExamInputs(previous: GradeTabState, next: GradeTabState): GradeTabState {
@@ -379,7 +372,7 @@ export default function App() {
 
       const targetTab = next[finalGrade] || createDefaultTabState(finalGrade);
       // Danh sách gửi lên là bản chụp lúc bắt đầu đọc tệp; tài liệu cũ (cùng id — mỗi lần tải là id mới)
-      // có thể đã được GV sửa/soát chữ đọc từ ảnh trong lúc chờ → lấy bản mới nhất đang lưu, không ghi đè bằng bản cũ.
+      // có thể đã được cập nhật trong lúc chờ → lấy bản mới nhất đang lưu, không ghi đè bằng bản cũ.
       const latestById = new Map<string, any>();
       [...(prev[activeGrade]?.uploadedDocs || []), ...(targetTab.uploadedDocs || [])].forEach((d: any) => latestById.set(d.id, d));
       docs = docs.map((d) => latestById.get(d.id) || d);
@@ -485,8 +478,6 @@ export default function App() {
   const [workspaceTab, setWorkspaceTab] = useState<WorkspaceTab>(restored?.workspaceTab ?? 'matrix');
   const [showResetConfirm, setShowResetConfirm] = useState(false);
   const [history, setHistory] = useState<ExamHistoryItem[]>(loadHistory);
-  /** Khung "Xem & soát chữ đọc từ ảnh" đang mở (tài liệu scan của khối hiện tại). */
-  const [ocrEditor, setOcrEditor] = useState<{ docId: string; page?: number } | null>(null);
 
   const toast = useToast();
 
@@ -1081,7 +1072,6 @@ export default function App() {
               isGenerating={isGenerating}
               apiKey={apiKey}
               onClearOldContent={handleClearAllContent}
-              onOpenOcrEditor={(docId, page) => setOcrEditor({ docId, page })}
             />
           </section>
 
@@ -1094,7 +1084,6 @@ export default function App() {
           <section id="workspace-section" className="w-full">
             <Workspace
               config={config}
-              onOpenOcrPage={(docId, page) => setOcrEditor({ docId, page })}
               releaseMessage={releaseBlocked ? releaseMessage : undefined}
               examOrigin={currentTabState.examOrigin}
               chuDeList={currentTabState.chuDeList || []}
@@ -1268,31 +1257,6 @@ export default function App() {
             }}
           />
         )}
-
-        {ocrEditor && (() => {
-          const doc = (currentTabState.uploadedDocs || []).find((d) => d.id === ocrEditor.docId && d.ocr);
-          if (!doc) return null;
-          return (
-            <OcrReviewModal
-              key={`${doc.id}-${ocrEditor.page ?? 0}`}
-              doc={doc}
-              initialPage={ocrEditor.page}
-              onClose={() => setOcrEditor(null)}
-              onSave={(pages: OcrPage[]) => {
-                updateCurrentTabState((prev) => ({
-                  ...prev,
-                  uploadedDocs: (prev.uploadedDocs || []).map((d) => (d.id === doc.id && d.ocr
-                    ? { ...d, ocr: { ...d.ocr, pages }, content: ocrDocContent(pages) }
-                    : d)),
-                }));
-                setOcrEditor(null);
-                const left = unreviewedAiPages({ ocr: { pages } });
-                if (left.length) toast.info(`Đã lưu ${doc.name}. Còn ${left.length} trang chưa soát / AI đọc lỗi chưa có chữ (trang ${left.join(', ')}) — chưa tạo đề được với tài liệu này.`);
-                else toast.success(`Đã lưu chữ đã soát của ${doc.name}. Kiểm định nguyên tắc 1 dò lại trên chữ mới.`);
-              }}
-            />
-          );
-        })()}
 
         <ConfirmModal
           isOpen={showResetConfirm}
