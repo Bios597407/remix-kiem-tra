@@ -34,7 +34,7 @@ function ScanQuotesBox({ items, onOpenQuestion }: { items: NonNullable<Principle
       <ul className="mt-1.5 space-y-1 pl-1">
         {items.map((it) => (
           <li key={it.questionId} className="flex flex-wrap items-start gap-1.5">
-            <span className="font-bold whitespace-nowrap">Câu {it.number} (Phần {PART_ROMAN[it.part] ?? 'I'}):</span>
+            <span className="font-bold whitespace-nowrap">Câu {it.number} (Phần {it.roman ?? PART_ROMAN[it.part] ?? 'I'}):</span>
             <span className="min-w-0 flex-1">“{it.quote}” <span className="text-slate-500">— {it.docName}</span></span>
             {onOpenQuestion && (
               <button

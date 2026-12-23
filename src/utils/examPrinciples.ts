@@ -7,6 +7,7 @@ import {
   QuestionMaterial,
 } from '../types/exam';
 import { normalizeSubject } from './subjectInference';
+import { partRomanMap } from './answerIntegrity';
 import { checkQuote, docBaseName, GateDoc, isScanDoc, readableDocs, SourceDoc, strictTokens, tokenize } from './sourceMatcher';
 
 /**
@@ -247,6 +248,8 @@ export interface PrincipleIssue {
   levelMismatch?: boolean;
   /** Câu chưa có kết quả phản biện hợp lệ (mới/đã sửa) — cần chấm lại riêng câu này. */
   needsReview?: boolean;
+  /** Số La Mã của phần theo các phần có mặt trong đề (đề không có Trả lời ngắn: Tự luận là Phần III). */
+  roman?: string;
 }
 
 export interface PrincipleResult {
@@ -260,6 +263,7 @@ export interface PrincipleResult {
 export interface ScanQuoteItem {
   questionId: string;
   part: string;
+  roman?: string;
   number: number;
   quote: string;
   docName: string;
@@ -294,7 +298,7 @@ export interface PrincipleContext {
 }
 
 export function issueLabel(issue: PrincipleIssue): string {
-  const where = issue.number ? `Câu ${issue.number} (Phần ${PART_LABEL[issue.part ?? 'part1']}) ` : '';
+  const where = issue.number ? `Câu ${issue.number} (Phần ${issue.roman ?? PART_LABEL[issue.part ?? 'part1']}) ` : '';
   return `${where}${issue.message}`;
 }
 
@@ -498,13 +502,14 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
   const list = questions.filter(Boolean);
   const counters: Record<string, number> = { part1: 0, part2: 0, part3: 0, part4: 0 };
   const where = new Map<string, { part: string; number: number }>();
+  const romans = partRomanMap(list);
   list.forEach((q) => {
     const part = partOfQuestion(q);
     where.set(q.id, { part, number: ++counters[part] });
   });
   const push = (principle: PrincipleId, q: QuestionItem | undefined, message: string, extra: Partial<PrincipleIssue> = {}) => {
     const w = q ? where.get(q.id) : undefined;
-    issues.push({ principle, questionId: q?.id, part: w?.part, number: w?.number, message, ...extra });
+    issues.push({ principle, questionId: q?.id, part: w?.part, number: w?.number, roman: w ? romans[w.part] : undefined, message, ...extra });
   };
   const profile = subjectProfile(ctx.subject);
   const planned = plannedSlots(list, ctx.cauList ?? []);
@@ -544,7 +549,7 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
       if (!s.trich?.trim()) push('P1', q, 'chưa có đoạn trích nguyên văn từ tệp scan');
       else {
         const w = where.get(q.id);
-        scanQuotes.push({ questionId: q.id, part: w?.part ?? 'part1', number: w?.number ?? 0, quote: s.trich.trim(), docName: scanDoc.name });
+        scanQuotes.push({ questionId: q.id, part: w?.part ?? 'part1', roman: romans[w?.part ?? 'part1'], number: w?.number ?? 0, quote: s.trich.trim(), docName: scanDoc.name });
       }
     } else if (docs.length) {
       const res = checkQuote(s.trich, s.taiLieu, docs);
@@ -633,16 +638,16 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
     if (!inPart.length) return;
     const vd = inPart.filter((q) => levelOf(q) === 'VanDung');
     if (!vd.length) {
-      push('P4', undefined, `Phần ${PART_LABEL[part]} không có câu mức Vận dụng theo ma trận — học sinh giỏi không có cơ hội thể hiện tư duy vận dụng ở phần này.`);
+      push('P4', undefined, `Phần ${romans[part]} không có câu mức Vận dụng theo ma trận — học sinh giỏi không có cơ hội thể hiện tư duy vận dụng ở phần này.`);
     }
     const high = inPart.filter((q) => q.highDifferentiation);
     high.filter((q) => levelOf(q) !== 'VanDung').forEach((q) => push('P4', q, 'được đánh dấu vận dụng cao nhưng vị trí ma trận không phải mức Vận dụng'));
     const highVd = high.filter((q) => levelOf(q) === 'VanDung');
     if (vd.length && !highVd.length) {
-      push('P4', undefined, `Phần ${PART_LABEL[part]} chưa có câu vận dụng cao để phân hóa (đánh dấu 1–2 câu Vận dụng là "vận dụng cao" và nêu lí do khó ở tư duy).`);
+      push('P4', undefined, `Phần ${romans[part]} chưa có câu vận dụng cao để phân hóa (đánh dấu 1–2 câu Vận dụng là "vận dụng cao" và nêu lí do khó ở tư duy).`);
     }
     if (highVd.length > MAX_HIGH_DIFF_PER_PART) {
-      push('P4', undefined, `Phần ${PART_LABEL[part]} có ${highVd.length} câu vận dụng cao (khuyến nghị 1–2).`, { warning: true });
+      push('P4', undefined, `Phần ${romans[part]} có ${highVd.length} câu vận dụng cao (khuyến nghị 1–2).`, { warning: true });
     }
     highVd.filter((q) => !q.thinkingNote?.trim()).forEach((q) => push('P4', q, 'câu vận dụng cao chưa ghi rõ vì sao khó ở yêu cầu tư duy (thinkingNote)'));
   });
@@ -665,7 +670,7 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
       const b = planned.get(list[j].id);
       const sameYccd = !!a && !!b && a.maYCCD.length > 0 && a.maYCCD.some((m) => b.maYCCD.includes(m)) && a.max === b.max;
       const wj = where.get(list[j].id)!;
-      const ref = `Câu ${wj.number} (Phần ${PART_LABEL[wj.part]})`;
+      const ref = `Câu ${wj.number} (Phần ${romans[wj.part]})`;
       if (sim >= DUPLICATE_THRESHOLD) {
         push('P6', list[i], `gần trùng nội dung với ${ref} (độ giống ${Math.round(sim * 100)}%)`);
       } else if (sameYccd && sim >= SAME_YCCD_THRESHOLD) {

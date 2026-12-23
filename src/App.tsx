@@ -296,6 +296,43 @@ export default function App() {
     }
   };
 
+  /**
+   * Tài liệu vừa nạp/phân tích thuộc khối khác tab đang mở: CHUYỂN nguyên nội dung vừa nhận diện (tài liệu,
+   * môn, bài, YCCĐ, ma trận) sang tab của khối đó, thay vì mở tab trống (trước đây giáo viên thấy tab mới
+   * trống trơn, môn "Toán học", còn kết quả nhận diện nằm lại ở tab cũ). Tab đích đã có tài liệu riêng thì giữ nguyên.
+   */
+  const handleMoveToGrade = (grade: string) => {
+    if (!grade || grade === activeGrade) return;
+    const from = activeGrade;
+    let moved = false;
+    setTabStates((prev) => {
+      const src = prev[from];
+      const target = prev[grade];
+      if (!src || (target && ((target.uploadedDocs?.length ?? 0) > 0 || (target.generatedQuestions?.length ?? 0) > 0))) {
+        return target ? prev : { ...prev, [grade]: createDefaultTabState(grade) };
+      }
+      moved = true;
+      const fresh = createDefaultTabState(from);
+      return {
+        ...prev,
+        [grade]: {
+          ...src,
+          grade,
+          generatedQuestions: [],
+          shuffledCodes: [],
+          examOrigin: undefined,
+          examRevision: (src.examRevision ?? 0) + 1,
+        },
+        [from]: { ...fresh, generatedQuestions: [], shuffledCodes: [], chuDeList: [], cauList: [], examOrigin: undefined },
+      };
+    });
+    if (!activeTabs.includes(grade)) setActiveTabs([...activeTabs, grade]);
+    setActiveGrade(grade);
+    setTimeout(() => {
+      if (moved) toast.success(`Tài liệu thuộc Khối ${grade}: đã chuyển nội dung nhận diện sang tab Khối ${grade}.`);
+    }, 0);
+  };
+
   const handleRemoveTab = (grade: string) => {
     if (activeTabs.length <= 1) return;
     const filtered = activeTabs.filter((g) => g !== grade);
@@ -1065,6 +1102,7 @@ export default function App() {
               onSelectGradeLevel={handleSelectGradeLevel}
               onSelectTab={handleSelectTab}
               onAddTab={handleAddTab}
+              onMoveToGrade={handleMoveToGrade}
               onRemoveTab={handleRemoveTab}
               onGenerate={handleGenerateQuestions}
               generateBlockedReason={sourceGateError(config.uploadedDocs)}
