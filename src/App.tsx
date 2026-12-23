@@ -390,6 +390,11 @@ export default function App() {
       }
 
       const targetTab = next[finalGrade] || createDefaultTabState(finalGrade);
+      // Danh sách gửi lên là bản chụp lúc bắt đầu đọc tệp; tài liệu cũ (cùng id — mỗi lần tải là id mới)
+      // có thể đã được GV sửa chữ OCR trong lúc chờ → lấy bản mới nhất đang lưu, không ghi đè bằng bản cũ.
+      const latestById = new Map<string, any>();
+      [...(prev[activeGrade]?.uploadedDocs || []), ...(targetTab.uploadedDocs || [])].forEach((d: any) => latestById.set(d.id, d));
+      docs = docs.map((d) => latestById.get(d.id) || d);
       const fileTitles = docs.map((d) => d.name.replace(/\.[^/.]+$/, '')).join('\n');
       const fullText = docs.map((d) => d.content).join('\n\n');
 
