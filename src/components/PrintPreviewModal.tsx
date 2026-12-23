@@ -291,11 +291,11 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                       </div>
                     )}
 
-                    {/* Phần IV */}
+                    {/* Phần Tự luận (III theo mẫu 3 phần) */}
                     {p4.length > 0 && (
                       <div className="space-y-3 pt-2 border-t border-slate-200">
                         <div className="font-bold text-sm uppercase border-b pb-1 text-slate-800">
-                          PHẦN IV. TỰ LUẬN ({fmtScore(p4.reduce((s, q) => s + (q.score || 1.0), 0))} điểm)
+                          PHẦN {p3.length ? 'IV' : 'III'}. TỰ LUẬN ({fmtScore(p4.reduce((s, q) => s + (q.score || 1.0), 0))} điểm)
                         </div>
                         <p className="text-xs italic text-slate-600">
                           Thí sinh trình bày chi tiết lời giải từ Câu 1 đến Câu {p4.length} vào giấy làm bài.
@@ -408,7 +408,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
                   {p4.length > 0 && (
                     <div className="space-y-2 pt-3">
-                      <div className="font-bold text-xs uppercase text-slate-700">Phần IV: Tự luận (Từ Câu 1 đến Câu {p4.length})</div>
+                      <div className="font-bold text-xs uppercase text-slate-700">Phần {p3.length ? 'IV' : 'III'}: Tự luận (Từ Câu 1 đến Câu {p4.length})</div>
                       <table className="w-full text-xs text-left border-collapse border border-slate-300">
                         <thead>
                           <tr className="bg-slate-100 font-bold">

@@ -11,9 +11,34 @@ import {
 import { buildMatrixRefLines } from './matrixTemplate';
 
 /**
- * Default preset values for CV 7991 reference templates
+ * Preset hiển thị cho giáo viên: chỉ mẫu 3 phần (I Trắc nghiệm, II Đúng/Sai, III Tự luận), số câu Trả lời ngắn = 0.
+ * Mặc định là 4-3-3 đúng mẫu "ĐỀ KIỂM TRA - RÚT GỌN - CHUẨN CHỈNH" của giáo viên.
  */
 export const PRESETS: Record<string, { label: string; tag?: string; luat: LuatConfig }> = {
+  '4-3-3': {
+    label: 'Mẫu 4-3-3 của giáo viên: 16 TN (4đ) + 3 Đ/S (3đ) + 3 Tự luận × 1đ (3đ)',
+    tag: 'Mặc định – mẫu 3 phần',
+    luat: {
+      nlcCount: 16,
+      nlcPrice: 0.25,
+      dsCount: 3,
+      dsSubItems: 4,
+      dsPricePerSub: 0.25,
+      tlnCount: 0,
+      tlnPrice: 0.5,
+      tlCount: 3,
+      tlUnit: 'cau',
+      tlPrice: 1.0,
+      bietTarget: 4.0,
+      hieuTarget: 3.0,
+      vanDungTarget: 3.0,
+      tolerance: 0,
+      presetName: '4-3-3',
+      showTlnColumnsIfZero: false,
+      groupYccdMode: 'by_level',
+      showQuestionColInSpec: false,
+    },
+  },
   '3-4-3': {
     label: 'Preset 3-4-3 (Mẫu tham khảo phổ biến GDPT 2018)',
     tag: 'Phụ lục CV 7991',
@@ -33,54 +58,6 @@ export const PRESETS: Record<string, { label: string; tag?: string; luat: LuatCo
       vanDungTarget: 3.0,
       tolerance: 0,
       presetName: '3-4-3',
-      showTlnColumnsIfZero: false,
-      groupYccdMode: 'by_level',
-      showQuestionColInSpec: false,
-    },
-  },
-  '3-2-2-3': {
-    label: 'Preset 3-2-2-3 (Mẫu tham khảo có Trắc nghiệm Trả lời ngắn)',
-    tag: 'Suy từ mẫu CV 7991',
-    luat: {
-      nlcCount: 12,
-      nlcPrice: 0.25,
-      dsCount: 2,
-      dsSubItems: 4,
-      dsPricePerSub: 0.25,
-      tlnCount: 4,
-      tlnPrice: 0.5,
-      tlCount: 3,
-      tlUnit: 'cau',
-      tlPrice: 1.0,
-      bietTarget: 4.0,
-      hieuTarget: 3.0,
-      vanDungTarget: 3.0,
-      tolerance: 0,
-      presetName: '3-2-2-3',
-      showTlnColumnsIfZero: true,
-      groupYccdMode: 'by_level',
-      showQuestionColInSpec: false,
-    },
-  },
-  '4-3-3': {
-    label: 'Preset 4-3-3 (Biến thể tỷ lệ)',
-    tag: 'biến thể, không theo chú thích 3 của Phụ lục',
-    luat: {
-      nlcCount: 16,
-      nlcPrice: 0.25,
-      dsCount: 3,
-      dsSubItems: 4,
-      dsPricePerSub: 0.25,
-      tlnCount: 0,
-      tlnPrice: 0.5,
-      tlCount: 3,
-      tlUnit: 'cau',
-      tlPrice: 1.0,
-      bietTarget: 4.0,
-      hieuTarget: 3.0,
-      vanDungTarget: 3.0,
-      tolerance: 0,
-      presetName: '4-3-3',
       showTlnColumnsIfZero: false,
       groupYccdMode: 'by_level',
       showQuestionColInSpec: false,
@@ -106,6 +83,36 @@ export const PRESETS: Record<string, { label: string; tag?: string; luat: LuatCo
       tolerance: 0,
       presetName: '5-2-3',
       showTlnColumnsIfZero: false,
+      groupYccdMode: 'by_level',
+      showQuestionColInSpec: false,
+    },
+  },
+};
+
+/**
+ * Preset cũ có Trả lời ngắn: KHÔNG hiện cho giáo viên (mẫu 3 phần), chỉ giữ để kiểm thử bộ giải CV 7991 nội bộ.
+ */
+export const LEGACY_TLN_PRESETS: Record<string, { label: string; tag?: string; luat: LuatConfig }> = {
+  '3-2-2-3': {
+    label: 'Preset 3-2-2-3 (Mẫu tham khảo có Trắc nghiệm Trả lời ngắn)',
+    tag: 'Suy từ mẫu CV 7991',
+    luat: {
+      nlcCount: 12,
+      nlcPrice: 0.25,
+      dsCount: 2,
+      dsSubItems: 4,
+      dsPricePerSub: 0.25,
+      tlnCount: 4,
+      tlnPrice: 0.5,
+      tlCount: 3,
+      tlUnit: 'cau',
+      tlPrice: 1.0,
+      bietTarget: 4.0,
+      hieuTarget: 3.0,
+      vanDungTarget: 3.0,
+      tolerance: 0,
+      presetName: '3-2-2-3',
+      showTlnColumnsIfZero: true,
       groupYccdMode: 'by_level',
       showQuestionColInSpec: false,
     },

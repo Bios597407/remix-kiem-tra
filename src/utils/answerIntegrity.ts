@@ -1,4 +1,5 @@
 import { CauItem, QuestionItem } from '../types/exam';
+import { rubricLineIssues, tfExplanationIssues } from './answerKeyRules';
 
 /**
  * Kiểm tra đáp án trước khi phát hành đề: không có chỗ nào được tự điền đáp án.
@@ -9,6 +10,10 @@ export interface AnswerIntegrityIssue {
   part: string;
   number: number;
   message: string;
+  /** answer: thiếu/sai đáp án; tf_explanation: giải thích ý Đúng/Sai; rubric_line: dòng barem theo mẫu. */
+  kind?: 'answer' | 'tf_explanation' | 'rubric_line';
+  /** Số La Mã của phần trong đề đang kiểm (mẫu 3 phần: Tự luận là III). */
+  roman?: string;
 }
 
 export const MISSING_RUBRIC_MESSAGE = 'chưa có hướng dẫn chấm (barem)';
@@ -16,7 +21,16 @@ export const MISSING_RUBRIC_MESSAGE = 'chưa có hướng dẫn chấm (barem)';
 const PART_LABEL: Record<string, string> = { part1: 'I', part2: 'II', part3: 'III', part4: 'IV' };
 const MCQ_LETTERS = ['A', 'B', 'C', 'D'];
 
-function partOf(q: QuestionItem): string {
+/**
+ * Số La Mã của từng phần theo các phần CÓ trong đề (mẫu 3 phần: I Trắc nghiệm, II Đúng/Sai, III Tự luận).
+ * Đề cũ còn Trả lời ngắn thì Tự luận là IV (đề đó bị khóa xuất cho tới khi tạo lại).
+ */
+export function partRomanMap(questions: QuestionItem[] = []): Record<string, string> {
+  const hasShort = questions.some((q) => q && partOf(q) === 'part3');
+  return { part1: 'I', part2: 'II', part3: 'III', part4: hasShort ? 'IV' : 'III' };
+}
+
+export function partOf(q: QuestionItem): string {
   if (q.part && PART_LABEL[q.part]) return q.part;
   if (q.type === 'true_false_group') return 'part2';
   if (q.type === 'short_answer') return 'part3';
@@ -56,12 +70,14 @@ export function checkAnswerIntegrity(
   const expectedItems = options.trueFalseItems;
   const issues: AnswerIntegrityIssue[] = [];
   const counters: Record<string, number> = { part1: 0, part2: 0, part3: 0, part4: 0 };
+  const romans = partRomanMap(questions);
 
   for (const q of questions) {
     if (!q) continue;
     const part = partOf(q);
     const number = ++counters[part];
-    const push = (message: string) => issues.push({ questionId: q.id, part, number, message });
+    const push = (message: string, kind: AnswerIntegrityIssue['kind'] = 'answer') =>
+      issues.push({ questionId: q.id, part, number, message, kind, roman: romans[part] });
 
     if (part === 'part1') {
       const answer = typeof q.correctAnswer === 'string' ? q.correctAnswer.trim().toUpperCase() : '';
@@ -78,6 +94,8 @@ export function checkAnswerIntegrity(
       }
       const missing = items.filter((s) => typeof s?.isCorrect !== 'boolean').map((s, i) => s?.label || 'abcd'[i]);
       if (missing.length) push(`thiếu đáp án Đúng/Sai ở ý ${missing.join(', ')}`);
+      // Mẫu: cột "Hướng dẫn giải thích ngắn gọn" bắt buộc cho từng ý; ý có số liệu ghi phép tính
+      tfExplanationIssues(q).forEach((issue) => push(`ý ${issue.label}: ${issue.message}`, 'tf_explanation'));
     } else if (part === 'part3') {
       const answer = q.correctAnswer === undefined || q.correctAnswer === null ? '' : String(q.correctAnswer).trim();
       if (!answer) push('thiếu đáp án');
@@ -91,6 +109,8 @@ export function checkAnswerIntegrity(
         if (total !== Math.round((q.score || 0) * 100)) {
           push(`tổng barem ${(total / 100).toLocaleString('vi-VN')} khác điểm câu ${(q.score || 0).toLocaleString('vi-VN')}`);
         }
+        // Mẫu: mỗi dòng 0,25 điểm; dòng tính có công thức, thay số, kết quả kèm đơn vị
+        rubricLineIssues(q).forEach((issue) => push(issue.message, 'rubric_line'));
       }
     }
   }
@@ -100,7 +120,7 @@ export function checkAnswerIntegrity(
 export function formatAnswerIntegrityIssues(issues: AnswerIntegrityIssue[], limit = 5): string | undefined {
   if (!issues.length) return undefined;
   const shown = issues.slice(0, limit)
-    .map((issue) => `Câu ${issue.number} (Phần ${PART_LABEL[issue.part]}) ${issue.message}`);
+    .map((issue) => `Câu ${issue.number} (Phần ${issue.roman ?? PART_LABEL[issue.part]}) ${issue.message}`);
   const more = issues.length > limit ? `; và ${issues.length - limit} lỗi khác` : '';
   return `${shown.join('; ')}${more}. Hãy sửa đáp án hoặc tạo lại đề trước khi xuất.`;
 }

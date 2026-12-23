@@ -8,6 +8,7 @@ import { answerOrMissing, trueFalseMark } from '../utils/answerIntegrity';
 import MathRenderer from '../utils/mathRenderer';
 import { useToast } from './Toast';
 import { useReleaseGate } from './ReleaseGate';
+import { cleanRubricDetail } from '../utils/answerKeyRules';
 import { QuestionMaterialView } from './QuestionMaterialView';
 
 interface StandardExamExporterModalProps {
@@ -703,7 +704,8 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                               {trueFalseMark(sub.isCorrect, 'ĐÚNG', 'SAI')}
                             </td>
                             <td className="p-1.5 border border-[#CCCCCC] text-left">
-                              <MathRenderer text={sub.explanation || q.explanation || 'Hướng dẫn giải chi tiết'} />
+                              {/* Giải thích chỉ lấy từ dữ liệu ý; thiếu thì cổng xuất đã khóa, không bịa chữ thay */}
+                              <MathRenderer text={sub.explanation || ''} />
                             </td>
                           </tr>
                         ));
@@ -755,11 +757,8 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                   {p4Questions.map((q, idx) => {
                     const qNum = idx + 1;
                     const qScore = q.score || 1.0;
-                    const rubric = q.rubric && q.rubric.length > 0 ? q.rubric : [
-                      { step: '1', point: qScore * 0.25, detail: q.explanation || 'Nêu đúng định nghĩa / ý chính câu hỏi.' },
-                      { step: '2', point: qScore * 0.25, detail: 'Viết công thức biến đổi và thay số chuẩn.' },
-                      { step: '3', point: qScore * 0.5, detail: 'Tính toán chính xác kết quả kèm đơn vị đo.' },
-                    ];
+                    // Barem chỉ lấy từ dữ liệu câu (mẫu: mỗi dòng 0,25 điểm); không bịa barem thay
+                    const rubric = q.rubric ?? [];
 
                     return (
                       <div key={idx} className="space-y-1">
@@ -770,7 +769,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                               <tr key={rIdx} className="border-b border-[#CCCCCC]">
                                 <td className="p-2 border border-[#CCCCCC] w-[82%] text-left">
                                   <span className="font-bold">• </span>
-                                  <MathRenderer text={r.detail} />
+                                  <MathRenderer text={cleanRubricDetail(r.detail)} />
                                 </td>
                                 <td className="p-2 border border-[#CCCCCC] w-[18%] text-center font-bold">
                                   {fmtScore(r.point)} điểm

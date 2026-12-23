@@ -7,6 +7,8 @@
  */
 import { ExamConfig, QuestionItem } from '../types/exam';
 import { answerOrMissing } from './answerIntegrity';
+import { cleanRubricDetail } from './answerKeyRules';
+import { rubricGroups } from './essayAssessment';
 import { latexTextToUnicode } from './latexToUnicode';
 import { sanitizeInlineHtml } from './safeHtml';
 import { materialHeightTw } from './materialRender';
@@ -249,16 +251,16 @@ const SUB_PREFIX = /^\s*[a-d]\)\s*/u;
 /** Tách ý tự luận: khối đuôi "a) …\nb) …" ứng với barem (do applyEssayPlan dựng). */
 function essayParts(q: QuestionItem): { stem: string; parts: EssayItem['parts'] } {
   const text = (q.question ?? '').replace(LEADING_CAU, '').trimEnd();
-  const rubric = Array.isArray(q.rubric) ? q.rubric : [];
+  const groups = rubricGroups(Array.isArray(q.rubric) ? q.rubric : []);
   const ep = q.essayParts ?? [];
-  if (ep.length && rubric.length === ep.length) {
-    const labels = rubric.map((s) => (s?.step ?? '').trim());
+  if (ep.length && groups.length === ep.length) {
+    const labels = groups.map((g) => g.step);
     if (labels.every((y) => /^[a-zđ]$/iu.test(y))) {
       const block = labels.map((y, i) => `${y}) ${(ep[i]?.question ?? '').trim()}`).join('\n');
       if (text === block || text.endsWith(`\n${block}`)) {
         return {
           stem: text === block ? '' : text.slice(0, text.length - block.length - 1),
-          parts: labels.map((y, i) => ({ label: y, point: rubric[i].point, text: (ep[i]?.question ?? '').trim() })),
+          parts: labels.map((y, i) => ({ label: y, point: groups[i].point, text: (ep[i]?.question ?? '').trim() })),
         };
       }
     }
@@ -396,7 +398,7 @@ export function buildExamTemplateModel(
       const { stem, parts } = essayParts(q);
       return {
         ...base, kind, stem, parts,
-        rubric: (q.rubric ?? []).map((r) => ({ detail: String(r?.detail ?? '').trim(), point: Number(r?.point) || 0 })),
+        rubric: (q.rubric ?? []).map((r) => ({ detail: cleanRubricDetail(r?.detail), point: Number(r?.point) || 0 })),
       };
     });
     const score = items.reduce((s, it) => s + it.score, 0);

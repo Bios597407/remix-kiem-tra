@@ -135,7 +135,7 @@ export const QuestionBankModal: React.FC<QuestionBankModalProps> = ({
                 <div className="flex items-start justify-between">
                   <div className="flex items-center space-x-2">
                     <span className="rounded-md bg-blue-50 px-2 py-0.5 text-[11px] font-bold text-blue-700">
-                      {q.part === 'part1' ? 'Phần I (TN 4 LC)' : q.part === 'part2' ? 'Phần II (Đ/S)' : q.part === 'part3' ? 'Phần III (Ngắn)' : 'Phần IV (Tự luận)'}
+                      {q.part === 'part1' ? 'Phần I (TN 4 LC)' : q.part === 'part2' ? 'Phần II (Đ/S)' : q.part === 'part3' ? 'Trả lời ngắn (ngoài mẫu)' : 'Phần III (Tự luận)'}
                     </span>
                     <span className="rounded-md bg-slate-100 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
                       {q.level}
