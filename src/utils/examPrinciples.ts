@@ -269,7 +269,15 @@ export interface PrincipleReport {
 
 /** Câu cần (chấm lại) phản biện độc lập: chưa có kết quả, kết quả thiếu, hoặc nội dung đã đổi sau lượt chấm. */
 export function questionsNeedingReview(questions: QuestionItem[]): QuestionItem[] {
-  return questions.filter((q) => !q.levelReview || q.levelReview.missing || q.levelReview.hash !== questionContentHash(q));
+  return questions.filter((q) => !q.levelReview || q.levelReview.missing || q.levelReview.hash !== questionContentHash(q)
+    || subLevelsMissing(q).length > 0);
+}
+
+/** Ý Đúng/Sai chưa có mức phản biện riêng (luật Đ/S chấm từng ý a, b, c, d). */
+export function subLevelsMissing(q: QuestionItem): string[] {
+  if (partOfQuestion(q) !== 'part2' || !q.levelReview || q.levelReview.missing) return [];
+  return (q.subItems ?? []).map((sub, i) => (String(sub.label || 'abcd'[i]).trim().toLowerCase().replace(/[^a-d]/g, '').slice(0, 1) || 'abcd'[i]))
+    .filter((label) => !q.levelReview?.subLevels?.[label]);
 }
 
 export interface PrincipleContext {
@@ -686,7 +694,13 @@ export function checkExamPrinciples(questions: QuestionItem[] = [], ctx: Princip
       const plan = planned.get(q.id);
       const want = plan?.max ?? levelFromText(q.level);
       const mismatches: string[] = [];
-      if (partOfQuestion(q) === 'part2' && plan?.sub && r.subLevels) {
+      if (partOfQuestion(q) === 'part2' && plan?.sub) {
+        // Mức kỳ vọng từng ý lấy từ bảng câu (luật Đ/S: a Biết, b Hiểu, c, d Vận dụng); phản biện phải chấm riêng từng ý.
+        const unrated = Object.keys(plan.sub).filter((label) => !r.subLevels?.[label]);
+        if (unrated.length) {
+          push('P6', q, `phản biện độc lập chưa chấm mức riêng ý ${unrated.join(', ')} — bấm "Chấm lại các câu đã sửa"`, { needsReview: true });
+          continue;
+        }
         Object.entries(plan.sub).forEach(([label, lvl]) => {
           const got = r.subLevels?.[label];
           if (got && got !== lvl) mismatches.push(`ý ${label}: ma trận ${LEVEL_NAME[lvl]}, phản biện ${LEVEL_NAME[got]}`);

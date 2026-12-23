@@ -106,7 +106,7 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
             }`}
           >
             <ShieldAlert className="w-3.5 h-3.5" />
-            <span>Khung kiểm tra Audit (K1–K17)</span>
+            <span>Khung kiểm tra Audit (K1–K18)</span>
           </button>
         </div>
       </div>
@@ -219,7 +219,7 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
         {activeTab === 'audit' && (
           <div className="space-y-4">
             <h3 className="font-extrabold text-sm uppercase text-slate-900">
-              Khung kiểm tra Audit Chi Tiết (17 Tiêu chí K1–K17)
+              Khung kiểm tra Audit Chi Tiết (18 Tiêu chí K1–K18)
             </h3>
             <div className="space-y-2">
               {auditReport.checks.map((check) => (

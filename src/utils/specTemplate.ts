@@ -6,7 +6,7 @@
 import type { CauItem, ChuDeItem, CognitiveLevel, LuatConfig, QuestionType } from '../types/exam';
 import type { UnifiedTableData } from './cv7991Engine';
 import {
-  buildMatrixTemplateModel, MATRIX_LEVEL_LABELS, MATRIX_LEVELS, MATRIX_TYPES,
+  buildMatrixTemplateModel, dsFootnoteText, MATRIX_LEVEL_LABELS, MATRIX_LEVELS, MATRIX_TYPES,
   type MatrixTemplateFootnote, type MatrixTemplateHeaderInfo, type MatrixTemplateRow, type MatrixTemplateTypeTotal,
 } from './matrixTemplate';
 
@@ -76,7 +76,7 @@ export function buildSpecTemplateModel(
 
   const typeTotals = matrix.typeTotals;
   const footnotes: MatrixTemplateFootnote[] = [
-    { mark: '2', text: `Mỗi câu hỏi gồm ${luat.dsSubItems || 4} ý nhỏ, mỗi ý học sinh phải chọn đúng hoặc sai.` },
+    { mark: '2', text: dsFootnoteText(luat) },
     {
       mark: '3',
       text: typeTotals.TLN.used
