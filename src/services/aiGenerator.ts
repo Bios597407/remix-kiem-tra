@@ -18,7 +18,9 @@ import {
   CONTEXT_MIN_RATIO,
   MIN_VISUAL_QUESTIONS,
   FIGURE_EVERY_N_QUESTIONS,
+  emphasizeCriterionWords,
 } from '../utils/examPrinciples';
+import { figureListText, SourceFigure, SourceTable, tableListText } from '../utils/figureAuto';
 
 export const SHORT_ANSWER_CONFIG_ERROR =
   'Mẫu đề 3 phần (I. Trắc nghiệm nhiều lựa chọn, II. Đúng/Sai, III. Tự luận) không có phần Trả lời ngắn. '
@@ -51,7 +53,9 @@ export async function generateExamQuestions(
   isEquivalentMode = false,
   cauList?: CauItem[],
   chuDeList?: ChuDeItem[],
-  luat?: LuatConfig
+  luat?: LuatConfig,
+  /** Danh mục hình có thật trong SGK đã tải (định vị sẵn để app tự cắt ảnh) — AI chỉ được chọn hình trong danh mục. */
+  options: { figures?: SourceFigure[]; tables?: SourceTable[] } = {}
 ): Promise<QuestionItem[]> {
   onProgress?.(1, 'Đang phân tích cấu hình, môn học, lớp và bộ sách giáo khoa...');
   await delay(150);
@@ -84,7 +88,7 @@ export async function generateExamQuestions(
   }
 
   try {
-    const generated = await callGeminiAPI(config, activeApiKey, isEquivalentMode, cauList, chuDeList, luat);
+    const generated = await callGeminiAPI(config, activeApiKey, isEquivalentMode, cauList, chuDeList, luat, options.figures ?? [], options.tables ?? []);
     const partOf = (q: QuestionItem) =>
       q.part && ['part1', 'part2', 'part3', 'part4'].includes(q.part) ? q.part
         : q.type === 'true_false_group' || q.subItems?.length ? 'part2'
@@ -256,7 +260,9 @@ async function callGeminiAPI(
   isEquivalent: boolean,
   cauList?: CauItem[],
   chuDeList?: ChuDeItem[],
-  luat?: LuatConfig
+  luat?: LuatConfig,
+  figures: SourceFigure[] = [],
+  tables: SourceTable[] = []
 ): Promise<QuestionItem[]> {
   const p1 = cauList && cauList.length > 0 ? cauList.filter(c => c.dang === 'NLC').length : (luat?.nlcCount ?? config.sectionCounts.part1 ?? 12);
   const p2 = cauList && cauList.length > 0 ? new Set(cauList.filter(c => c.dang === 'DS').map(c => c.cauSo || 1)).size : (luat?.dsCount ?? config.sectionCounts.part2 ?? 4);
@@ -341,7 +347,19 @@ ${tlCau.map((c, i) => {
 `;
   }
 
-  const principlesInstruction = buildPrinciplesInstruction(subject, (config.uploadedDocs ?? []).map((d) => d.name));
+  const principlesInstruction = buildPrinciplesInstruction(subject, (config.uploadedDocs ?? []).map((d) => d.name))
+    + (figures.length ? `
+=== DANH MỤC HÌNH CÓ THẬT TRONG SGK ĐÃ TẢI (app đã định vị và sẽ TỰ CẮT ẢNH hình từ tệp) ===
+${figureListText(figures)}
+- Câu hình vẽ ("material" loại "hinh"/"so_do") CHỈ được dùng hình trong danh mục này; "figureRef" ghi ĐÚNG số hiệu (vd "${figures[0].label}"). KHÔNG dùng hình ngoài danh mục.
+- Phân bổ để MỖI cụm 3 câu liên tiếp trong MỖI phần (câu 1–3, 4–6, …) có ít nhất 1 câu dùng một hình trong danh mục; một hình có thể dùng cho nhiều câu nhưng mỗi câu hỏi một khía cạnh khác nhau của hình.
+- Câu nào nhắc "Hình …"/"sơ đồ" thì PHẢI có "material" hình tương ứng.
+` : '')
+    + (tables.length ? `
+=== DANH MỤC BẢNG SỐ LIỆU CÓ THẬT TRONG SGK ĐÃ TẢI ===
+${tableListText(tables)}
+- Câu dùng bảng ("material" loại "bang") CHỈ dùng bảng trong danh mục này, chép ĐÚNG tiêu đề cột và số liệu; KHÔNG tự tạo bảng/số liệu.
+` : '');
 
   const isPrimary = config.gradeLevel === 'primary' || Number(config.grade) <= 5;
   const isVan = subject.toLowerCase().includes('văn') || subject.toLowerCase().includes('ngữ văn');
@@ -461,7 +479,7 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
     "context": "san_xuat" | "thi_nghiem" | "hien_tuong" | "thuc_te" | "ngu_lieu" | "ly_thuyet",
     "material": null hoặc {"type": "bang", "title": "...", "table": {"headers": ["...", "..."], "rows": [["...", "..."]]}, "sourceNote": "căn cứ: Bảng ... SGK / số liệu thí nghiệm ... SGK"}
               hoặc {"type": "do_thi", "title": "...", "chart": {"xLabel": "...", "yLabel": "...", "series": [{"name": "...", "points": [[0, 20], [2, 35]]}]}, "sourceNote": "..."}
-              hoặc {"type": "hinh" | "so_do", "title": "...", "figureRef": "Hình ... SGK (giáo viên sẽ gắn ảnh thật)", "sourceNote": "..."},
+              hoặc {"type": "hinh" | "so_do", "title": "...", "figureRef": "${figures.length ? 'Hình X.Y (đúng số hiệu trong danh mục hình)' : 'Hình ... SGK (giáo viên sẽ gắn ảnh thật)'}", "sourceNote": "..."},
     "highDifferentiation": false,
     "thinkingNote": "vì sao câu khó ở yêu cầu tư duy (bắt buộc với câu vận dụng cao)"
   }
@@ -487,7 +505,7 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
   const questionsList = extractQuestionArray(parsed);
 
   if (questionsList && questionsList.length > 0) {
-    return normalizeExamQuestions(questionsList);
+    return normalizeExamQuestions(questionsList).map((q) => ({ ...q, question: emphasizeCriterionWords(q.question) }));
   }
 
   throw new Error('Không bóc tách được mảng câu hỏi từ phản hồi AI.');
@@ -508,6 +526,7 @@ export function buildPrinciplesInstruction(subject: string, docNames: string[] =
 === SÁU NGUYÊN TẮC RA ĐỀ — LUẬT CỨNG (app sẽ tự kiểm từng câu, câu vi phạm bị khóa xuất) ===
 CHỈ ĐƯỢC dùng kiến thức, hình ảnh, hoạt động, thí nghiệm, số liệu, dẫn chứng CÓ TRONG TÀI LIỆU SGK ĐÃ TẢI${docNames.length ? ` (${docNames.join('; ')})` : ''}. KHÔNG dựa trí nhớ, KHÔNG hư cấu, KHÔNG xa rời thực tế.
 1. Bám sát kiến thức, hình ảnh và hoạt động học tập trong SGK; có thể MỞ RỘNG ra ngoài nhưng câu mở rộng phải đặt "isExtension": true, vẫn neo vào kiến thức SGK có trích dẫn, và không quá ${EXTENSION_MAX_RATIO * 100}% số câu/số điểm.
+   - "isExtension": true CHỈ khi để trả lời đúng học sinh cần kiến thức KHÔNG có trong SGK (khái niệm, số liệu, công nghệ, quy trình ngoài sách). Câu Vận dụng đặt trong tình huống thực tế (nhà máy, xưởng, sản phẩm cụ thể…) mà đáp án suy ra được từ kiến thức SGK là câu BÁM SGK: đặt "isExtension": false. Trước khi trả kết quả, đếm số câu isExtension = true; vượt ${EXTENSION_MAX_RATIO * 100}% thì sửa các câu đó về kiến thức SGK.
    - MỖI câu bắt buộc có "source": tên tệp ("tai_lieu"), bài, mục, hình/hoạt động/thí nghiệm ("tham_chieu") và "trich" là đoạn CHÉP NGUYÊN VĂN ≥ ${MIN_QUOTE_WORDS} từ liên tiếp từ tài liệu (không diễn giải, không sửa chữ). App sẽ dò đoạn trích trong tài liệu; không tìm thấy là câu bị khóa.
 2. Môn ${profile.label}: ${profile.promptGuide}
    - Ghi "context" cho mỗi câu, một trong: ${allowed}, hoặc "ly_thuyet" nếu chỉ hỏi lí thuyết.

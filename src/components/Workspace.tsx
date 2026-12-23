@@ -100,6 +100,8 @@ interface WorkspaceProps {
   trueFalseItems?: number;
   /** Lưu câu đã sửa tay vào đề gốc (App trộn lại các mã đề). */
   onUpdateQuestion?: (updated: QuestionItem) => void;
+  /** Tự sửa đề bằng AI: tự cắt hình từ SGK (P3), viết lại câu lệch mức (P6). */
+  autoFix?: { busy?: 'figure' | 'level'; onAutoFigures: () => void; onRewriteLevels: () => void };
   /** AI viết bù giải thích cho các ý Đúng/Sai còn thiếu (không đổi đáp án, không đổi nhận định). */
   onFillTfExplanations?: () => Promise<void>;
   /** Dữ liệu kiểm 6 nguyên tắc (môn, tài liệu SGK, bảng câu, trạng thái phản biện). */
@@ -140,6 +142,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   onLoadSampleExam,
   trueFalseItems,
   onUpdateQuestion,
+  autoFix,
   onFillTfExplanations,
   principleContext,
   onConfirmLevel,
@@ -843,6 +846,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               onRerunReview={onRerunReview}
               onReviewChanged={onReviewChanged}
               onAttachFigure={onUpdateQuestion ? attachFigureToGroup : undefined}
+              autoFix={autoFix}
               answerReport={answerReport}
               answerVerifyState={answerVerify?.state}
               onRerunAnswerVerify={answerVerify?.onRerun}

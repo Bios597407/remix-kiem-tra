@@ -26,6 +26,8 @@ import { buildExamTemplateDocx } from '../utils/examTemplateDocx';
 import { attachFigureToAll, figureGroupKey, figureNumber, questionsMissingFigure } from '../utils/figureShare';
 import { safeFileName } from '../utils/downloadFile';
 import { docxImageSize } from '../utils/materialRender';
+import { boxToPixels, cropRenderScale, figureGaps, fitLongEdge, fixFigureReferences, isFigureQuestion, levelMismatches, mergeRewrittenQuestion, needsDataTable, parseFigureInventory, parseTableInventory, pickTableTarget, shareExistingImages } from '../utils/figureAuto';
+import { buildRewritePrompt } from '../services/questionRewriter';
 import { generateShuffledCodes } from '../utils/examShuffler';
 import {
   checkQuote, isScanDoc, migrateLegacyScanDoc, readableDocs, SCAN_DOC_LABEL, SCAN_NEEDS_RELOAD_MESSAGE, sourceGateError,
@@ -1981,6 +1983,122 @@ export async function runSharedFigureTests(): Promise<TestGroupResult> {
 }
 
 /**
+ * 16. TỰ HOÀN THIỆN ĐỀ BẰNG AI: danh mục hình SGK (trang + khung 0–1000) → cắt hình đúng pixel; cụm 3 câu thiếu hình
+ *     → chọn câu viết lại thành câu dùng hình CÓ THẬT; gộp câu viết lại (giữ id/phần/mức/điểm, loại câu bịa hình/sai dạng);
+ *     câu lệch mức (phản biện ≠ ma trận) được chọn để viết lại, câu đã đạt/đã xác nhận không đụng.
+ */
+export function runAutoFixTests(): TestGroupResult {
+  const logs: string[] = [];
+  let passed = 0;
+  let total = 0;
+  const check = (label: string, ok: boolean, detail = '') => {
+    total++;
+    if (ok) passed++;
+    logs.push(`${label}: ${ok ? 'ĐẠT' : 'THẤT BẠI'}${detail ? ` (${detail})` : ''}`);
+  };
+  const pages = [1, 2, 3].map((page) => ({ docId: 'd1', docName: 'in.pdf', page }));
+  const inv = parseFigureInventory([
+    { so_hieu: 'Hình 11.2', trang: 2, box_2d: [100, 120, 820, 880], chu_thich: 'Sơ đồ quá trình sản xuất cơ khí', mo_ta: 'các bước' },
+    { so_hieu: 'hình 11.2', trang: 2, box_2d: [200, 200, 300, 300] },
+    { so_hieu: 'Hình 12.6', trang: '3', box_2d: ['50', 60, 400, 900] },
+    { so_hieu: 'Hình 13.1', trang: 9, box_2d: [0, 0, 500, 500] },
+    { so_hieu: 'Ảnh minh họa', trang: 1, box_2d: [0, 0, 500, 500] },
+    { so_hieu: 'Hình 12.1', trang: 1, box_2d: [100, 100, 110, 900] },
+  ], pages);
+  check('Danh mục hình: giữ Hình 11.2 (khung lớn nhất khi trùng), Hình 12.6 (đọc số dạng chuỗi); bỏ trang ngoài tệp, không số hiệu, khung quá mỏng',
+    inv.length === 2 && inv[0].label === 'Hình 11.2' && inv[0].page === 2 && inv[0].box[0] === 100 && inv[1].number === '12.6' && inv[1].page === 3,
+    inv.map((f) => `${f.label}@${f.page}`).join(', '));
+  const px = boxToPixels([100, 200, 600, 800], 1000, 2000, 0);
+  check('Khung 0–1000 → điểm ảnh: [ymin 100, xmin 200, ymax 600, xmax 800] trên trang 1000×2000 → x 200, y 200, rộng 600, cao 1000',
+    px.sx === 200 && px.sy === 200 && px.sw === 600 && px.sh === 1000, JSON.stringify(px));
+  const pad = boxToPixels([0, 990, 1000, 1000], 1000, 1000);
+  check('Nới lề không vượt mép trang', pad.sx + pad.sw <= 1000 && pad.sy === 0 && pad.sh === 1000, JSON.stringify(pad));
+  const sc = cropRenderScale([100, 100, 300, 400], 595, 842);
+  const short = Math.min(0.3 * 595 * sc, 0.2 * 842 * sc);
+  check('Tỉ lệ dựng trang đủ nét: hình nhỏ trên trang A4 → cạnh ngắn ảnh cắt ≥ 400 px (≥ 300 px luật P3)', short >= 399 && sc <= 6, `scale ${sc.toFixed(2)}, cạnh ngắn ${Math.round(short)} px`);
+  check('Ảnh cắt quá lớn thu về cạnh dài 1600 px giữ tỉ lệ', JSON.stringify(fitLongEdge(3200, 1600)) === JSON.stringify({ width: 1600, height: 800 }));
+
+  const mk = (i: number, extra: Partial<QuestionItem> = {}) => ({
+    id: `p1_${i}`, part: 'part1', type: 'mcq_single', level: 'Nhận biết', topic: i <= 8 ? 'Bài 11' : 'Bài 12',
+    question: `Câu hỏi số ${i} về quá trình sản xuất?`, options: ['A. a', 'B. b', 'C. c', 'D. d'], correctAnswer: 'A', explanation: '', score: 0.25,
+    source: { bai: i <= 8 ? 'Bài 11' : 'Bài 12', trich: 'Quá trình sản xuất cơ khí là quá trình con người tác động vào vật liệu' }, ...extra,
+  }) as unknown as QuestionItem;
+  const figNoImg = { type: 'so_do' as const, title: 'Sơ đồ', figureRef: 'Hình 11.2 SGK', sourceNote: 'Hình 11.2 SGK' };
+  const qs = Array.from({ length: 7 }, (_, k) => mk(k + 1, k === 1 ? { material: figNoImg } : k === 3 ? { highDifferentiation: true } : {}));
+  check('Câu dùng hình có trong danh mục (chưa có ảnh, sẽ tự cắt) tính là câu hình vẽ; hình ngoài danh mục thì không',
+    isFigureQuestion(qs[1], inv) && !isFigureQuestion({ ...qs[1], material: { ...figNoImg, figureRef: 'Hình 99.9' } }, inv));
+  const gaps = figureGaps(qs, 'Công nghệ', inv);
+  check('Cụm thiếu hình: Phần I câu 4–6 và câu 7; cụm 4–6 chọn câu không phải vận dụng cao để viết lại',
+    gaps.length === 2 && gaps[0].from === 4 && gaps[0].to === 6 && gaps[0].target.id !== 'p1_4' && gaps[1].from === 7 && gaps[1].target.id === 'p1_7',
+    gaps.map((g) => `${g.from}–${g.to}:${g.target.id}`).join(', '));
+  check('Ngữ văn không áp dụng luật hình', figureGaps(qs, 'Ngữ văn', inv).length === 0);
+
+  const orig = { ...qs[4], score: 0.25, level: 'Thông hiểu' } as QuestionItem;
+  const good = { id: orig.id, question: 'Quan sát Hình 11.2, sau bước "Gia công tạo hình sản phẩm" là bước nào?', options: ['A. Xử lí và bảo vệ', 'B. Chế tạo phôi', 'C. Lắp ráp', 'D. Đóng gói'], correctAnswer: 'A',
+    explanation: 'Theo sơ đồ', source: { bai: 'Bài 11', trich: 'Hình 11.2 trình bày sơ đồ tổng quát của quá trình sản xuất cơ khí' },
+    material: { type: 'so_do', title: 'Sơ đồ quá trình sản xuất cơ khí', figureRef: 'Hình 11.2', sourceNote: 'Hình 11.2 SGK' }, level: 'Vận dụng', score: 9 };
+  const m1 = mergeRewrittenQuestion(orig, good, 'figure', inv);
+  check('Gộp câu viết lại (hình có thật): giữ id/phần/mức/điểm của câu cũ, nhận câu dẫn + hình Hình 11.2',
+    !!m1.question && m1.question.id === orig.id && m1.question.level === 'Thông hiểu' && m1.question.score === 0.25 && m1.question.material?.figureRef === 'Hình 11.2' && /Hình 11\.2/.test(m1.question.question),
+    m1.error ?? '');
+  const m2 = mergeRewrittenQuestion(orig, { ...good, material: { ...good.material, figureRef: 'Hình 99.9' } }, 'figure', inv);
+  check('Loại câu viết lại dùng hình KHÔNG có trong SGK (không bịa hình) — giữ câu cũ', !m2.question && /không có trong danh mục/.test(m2.error ?? ''), m2.error ?? '');
+  const m3 = mergeRewrittenQuestion(orig, { ...good, options: ['A. x', 'B. y', 'C. z'] }, 'figure', inv);
+  check('Loại câu trắc nghiệm viết lại thiếu phương án', !m3.question, m3.error ?? '');
+  const tf = { id: 'tf1', part: 'part2', type: 'true_false_group', level: 'Vận dụng', topic: 'Bài 12', question: 'Bối cảnh', correctAnswer: '', explanation: '', score: 1,
+    subItems: ['a', 'b', 'c', 'd'].map((l) => ({ id: `s_${l}`, label: l, statement: `ý ${l}`, isCorrect: true, explanation: 'vì đúng theo SGK nêu rõ' })) } as unknown as QuestionItem;
+  const m4 = mergeRewrittenQuestion(tf, { id: 'tf1', question: 'Bối cảnh mới', subItems: [{ label: 'a', statement: 'x', isCorrect: true, explanation: 'e e e e e' }] }, 'level');
+  check('Loại câu Đúng/Sai viết lại không đủ 4 ý', !m4.question && /4 ý/.test(m4.error ?? ''), m4.error ?? '');
+  const m5 = mergeRewrittenQuestion(tf, { id: 'tf1', question: 'Bối cảnh mới ở nhà máy', subItems: ['a', 'b', 'c', 'd'].map((l, k) => ({ label: l, statement: `nhận định ${l}`, isCorrect: k % 2 === 0, explanation: 'giải thích đủ dài theo SGK' })) }, 'level');
+  check('Câu Đúng/Sai viết lại hợp lệ: giữ id các ý cũ, nội dung mới', !!m5.question && m5.question.subItems?.map((s) => s.id).join() === 's_a,s_b,s_c,s_d' && m5.question.subItems?.[1].isCorrect === false, m5.error ?? '');
+
+  // Lệch mức: plan Vận dụng, phản biện Hiểu → cần viết lại; câu đã xác nhận mức / đúng mức thì không đụng
+  const cau = [1, 2, 3].map((i) => ({ id: `C${i}`, noiDungId: 'ND1', dang: 'NLC', muc: i === 3 ? 'VanDung' : 'Biet', diem: 0.25, maYCCD: ['YC1'] })) as unknown as CauItem[];
+  const base = [mk(1), mk(2), mk(3)];
+  const rv = (q: QuestionItem, level: 'Biet' | 'Hieu' | 'VanDung') => ({ ...q, levelReview: { hash: questionContentHash(q), level, at: 0 } });
+  const reviewed = [rv(base[0], 'Biet'), rv(base[1], 'Hieu'), rv(base[2], 'Hieu')];
+  const mm = levelMismatches(reviewed, cau, []);
+  check('Câu lệch mức được chọn viết lại (câu 2: Biết→Hiểu, câu 3: Vận dụng→Hiểu); câu đúng mức không đụng',
+    mm.map((x) => `${x.question.id}:${x.want}`).join() === 'p1_2:Biet,p1_3:VanDung' && mm[0].yccd.join() === 'YC1', mm.map((x) => x.question.id).join());
+  const confirmed = reviewed.map((q, k) => (k === 2 ? { ...q, levelConfirmed: { hash: questionContentHash(q), at: 0 } } : q));
+  check('Câu giáo viên đã xác nhận "mức đúng" không bị viết lại', levelMismatches(confirmed, cau, []).every((x) => x.question.id !== 'p1_3'));
+  // Câu nhắc hình mà không kèm hình: số hình có trong SGK → tự thêm học liệu (không cần AI); không xác định → cần AI viết lại
+  const refQs = [mk(1, { question: 'Quan sát Hình 12.6, robot ở vị trí nào thực hiện hàn?' }), mk(2, { question: 'Dựa vào hình bên, cho biết…?' }), mk(3)];
+  const rf = fixFigureReferences(refQs, inv);
+  check('Câu nhắc "Hình 12.6" (có trong SGK) được tự thêm học liệu hình; câu nhắc "hình bên" không rõ hình → đưa AI viết lại',
+    rf.fixedLocally.join() === 'p1_1' && rf.questions[0].material?.figureRef === 'Hình 12.6' && !!rf.questions[0].material?.sourceNote && rf.needRewrite.map((q) => q.id).join() === 'p1_2');
+  // Dùng chung ảnh cùng hình (câu viết lại SAU bước cắt hình vẫn được gắn)
+  const IMG2 = { dataUrl: 'data:image/jpeg;base64,AAAA', width: 800, height: 600 };
+  const sh = shareExistingImages([mk(1, { material: { ...figNoImg, image: IMG2 } }), mk(2, { material: { ...figNoImg, figureRef: 'hình 11,2' } }), mk(3, { material: { ...figNoImg, figureRef: 'Hình 12.7' } })]);
+  check('Câu dùng Hình 11.2 chưa có ảnh nhận ảnh của câu khác cùng Hình 11.2; Hình 12.7 không bị gắn nhầm',
+    sh.shared.join() === 'p1_2' && sh.questions[1].material?.image?.dataUrl === IMG2.dataUrl && !sh.questions[2].material?.image);
+  // Bảng số liệu có thật trong SGK
+  const tabs = parseTableInventory({ bang: [
+    { so_hieu: 'Bảng 12.1', trang: 3, tieu_de: 'So sánh dây chuyền', headers: ['Tiêu chí', 'Cứng', 'Mềm'], rows: [['Chi phí', 'thấp', 'cao']] },
+    { so_hieu: 'Bảng 9.9', trang: 1, headers: ['A', 'B'], rows: [['1']] },
+  ] }, pages);
+  check('Danh mục bảng: nhận bảng đủ cột/dòng, bỏ bảng lệch số cột', tabs.length === 1 && tabs[0].label === 'Bảng 12.1' && tabs[0].page === 3);
+  check('Môn Công nghệ chưa có bảng/đồ thị → cần bổ sung; Ngữ văn không cần', needsDataTable(qs, 'Công nghệ') && !needsDataTable(qs, 'Ngữ văn'));
+  const tgt = pickTableTarget(qs, tabs);
+  check('Chọn câu chuyển thành câu bảng: không dùng hình, không vận dụng cao, ưu tiên bài có bảng (Bài 12)', !!tgt && !tgt.material && !tgt.highDifferentiation, tgt?.id);
+  const tb = mergeRewrittenQuestion(orig, { ...good, material: { type: 'bang', title: 'Bảng tự bịa', table: { headers: ['x', 'y'], rows: [['9', '9']] } }, tableRef: 'Bảng 12.1' }, 'table', inv, tabs);
+  check('Câu bảng viết lại: số liệu lấy NGUYÊN từ bảng SGK (bỏ bảng AI tự viết), có nguồn',
+    !!tb.question && tb.question.material?.type === 'bang' && JSON.stringify(tb.question.material.table) === JSON.stringify(tabs[0].table) && /Bảng 12\.1 SGK/.test(tb.question.material.sourceNote ?? ''), tb.error ?? '');
+  const tb2 = mergeRewrittenQuestion(orig, { ...good, tableRef: 'Bảng 3.3' }, 'table', inv, tabs);
+  check('Loại câu bảng dùng bảng không có trong SGK (không bịa số)', !tb2.question && /không có trong danh mục bảng/.test(tb2.error ?? ''), tb2.error ?? '');
+  const prompt = buildRewritePrompt('figure', [{ question: qs[4], cluster: 'Phần I, câu 4–6' }], { subject: 'Công nghệ', grade: '11' }, inv, ['in.pdf']);
+  check('Prompt viết lại câu hình: có danh mục hình thật (Hình 11.2 trang 2), cấm bịa hình, giữ dạng/mức', /Hình 11\.2: Sơ đồ quá trình sản xuất cơ khí/.test(prompt) && /KHÔNG bịa hình/.test(prompt) && /Phần I, câu 4–6/.test(prompt));
+  return {
+    groupName: '16. Tự hoàn thiện đề: cắt hình SGK, bổ sung câu hình, viết lại câu lệch mức',
+    description: 'Danh mục hình (trang, khung 0–1000) → vùng cắt đúng pixel, đủ nét; cụm 3 câu thiếu hình → chọn câu viết lại thành câu dùng hình có thật; gộp câu viết lại giữ id/phần/mức/điểm, loại câu bịa hình/sai dạng; chọn đúng câu lệch mức.',
+    passed: passed === total,
+    totalRun: total,
+    passedRun: passed,
+    logs,
+  };
+}
+
+/**
  * Execute all test groups
  */
 export function runFullCv7991TestSuite(): FullTestSuiteResult {
@@ -2014,6 +2132,6 @@ export async function runFullCv7991TestSuiteAsync(): Promise<FullTestSuiteResult
   const base = runFullCv7991TestSuite();
   const flow = await runAiPageReaderFlowTests();
   const shared = await runSharedFigureTests();
-  const groups = [...base.groups, flow, shared];
+  const groups = [...base.groups, flow, shared, runAutoFixTests()];
   return { timestamp: Date.now(), passedAll: groups.every((g) => g.passed), groups };
 }
