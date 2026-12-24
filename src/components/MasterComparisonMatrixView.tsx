@@ -19,6 +19,7 @@ import {
 import { generateMasterComparisonMatrix } from '../utils/examShuffler';
 import { downloadComparisonMatrixDocx } from '../utils/multiCodeExporter';
 import { useToast } from './Toast';
+import { usePrintSheet } from '../utils/usePrintSheet';
 import MathRenderer from '../utils/mathRenderer';
 
 interface MasterComparisonMatrixViewProps {
@@ -33,6 +34,7 @@ export const MasterComparisonMatrixView: React.FC<MasterComparisonMatrixViewProp
   onSelectCode,
 }) => {
   const toast = useToast();
+  const sheet = usePrintSheet<HTMLDivElement>();
   const [copied, setCopied] = useState<boolean>(false);
   const [partFilter, setPartFilter] = useState<'all' | 'part1' | 'part2' | 'part3' | 'part4'>('all');
   const [isExporting, setIsExporting] = useState<boolean>(false);
@@ -98,7 +100,7 @@ export const MasterComparisonMatrixView: React.FC<MasterComparisonMatrixViewProp
   }
 
   return (
-    <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs">
+    <div ref={sheet} className="print-sheet print-landscape space-y-4 rounded-2xl border border-slate-200 bg-white p-4 sm:p-6 shadow-xs">
       {/* Top Action Bar */}
       <div className="no-print flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 pb-4">
         <div>
@@ -174,6 +176,10 @@ export const MasterComparisonMatrixView: React.FC<MasterComparisonMatrixViewProp
         </div>
       </div>
 
+      <div className="print-only hidden text-center text-black">
+        <p className="text-base font-bold">BẢNG ĐỐI CHIẾU ĐÁP ÁN CÁC MÃ ĐỀ {matrix.codes.join(', ')}</p>
+        <p className="text-sm">{config.examTitle}. Môn {config.customSubject || config.subject} {config.grade}. Năm học {config.academicYear}</p>
+      </div>
       {/* Comparison Matrix Table */}
       <div className="overflow-x-auto border border-slate-300 rounded-xl shadow-xs">
         <table className="w-full text-xs text-left border-collapse">
@@ -302,7 +308,7 @@ export const MasterComparisonMatrixView: React.FC<MasterComparisonMatrixViewProp
       </div>
 
       {/* Legend & Guide */}
-      <div className="p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-3">
+      <div className="no-print p-3 bg-slate-50 rounded-xl border border-slate-200 text-xs text-slate-600 flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center space-x-4">
           <div className="flex items-center space-x-1.5">
             <span className="w-3 h-3 rounded bg-blue-100 border border-blue-300"></span>

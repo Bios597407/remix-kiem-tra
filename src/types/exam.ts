@@ -175,8 +175,29 @@ export interface ExamHistoryItem {
   gradeLevel: GradeLevel;
   totalQuestions: number;
   totalScore: number;
-  config: ExamConfig;
-  questions: QuestionItem[];
+  topicTitle?: string;
+  tab: GradeTabState;        // Trọn bài lúc cất: đề, các mã đề, ma trận, đặc tả, kết quả kiểm
+}
+
+/** Kết quả AI đọc tài liệu, đã đổi ra chữ để điền vào các ô */
+export interface LessonAnalysis {
+  grade: string;             // khối AI nhận diện
+  subject: string;
+  textbook: string;
+  topicTitle: string;
+  chapter: string;
+  learningOutcomes: string;
+  readingPassage: string;
+  chuDeList: ChuDeItem[];
+}
+
+/** Một câu cất trong ngân hàng câu hỏi */
+export interface BankItem {
+  id: string;
+  savedAt: number;
+  subject: string;
+  grade: string;
+  question: QuestionItem;
 }
 
 export interface StudyGuideFormula {
@@ -312,6 +333,7 @@ export interface ExamOrigin {
 }
 
 export interface GradeTabState {
+  historyId?: string | null;          // Mã của đề này trong Lịch sử; null: Thầy đã xóa khỏi Lịch sử, không cất lại
   manualPlan?: boolean;
   periods?: Record<string, number>;   // Số tiết giáo viên đã nhập, theo tên bài
   approvedMatrixRevision?: number;

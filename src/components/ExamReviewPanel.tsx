@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertTriangle, BookOpen, DraftingCompass, CheckCircle, HelpCircle, Pencil, RotateCw, ShieldCheck, Undo2 } from 'lucide-react';
+import { AlertTriangle, BookOpen, Database, DraftingCompass, CheckCircle, HelpCircle, Pencil, RotateCw, ShieldCheck, Undo2 } from 'lucide-react';
 import type { CauItem, QuestionItem, UploadedDocItem } from '../types/exam';
 import { openReview, type QuestionReview } from '../services/examReview';
 import { examSlots, slotLabel } from '../utils/examPlan';
@@ -23,6 +23,7 @@ export interface ReviewActions {
   onEdit: (key: string) => void;
   onKeep: (key: string) => void;
   onUndo: (key: string) => void;
+  onBank: (key: string) => void;         // cất câu vào ngân hàng
   onDraw?: () => void;                 // mở xưởng bản vẽ (chỉ môn Công nghệ)
 }
 interface Props extends ReviewActions {
@@ -42,7 +43,7 @@ const LOOK: Record<Verdict, { name: string; chip: string; icon: typeof CheckCirc
 const HOW = { 'chữ': 'đã dò thấy trong tệp', 'ảnh': 'AI đã xem lại trang', 'không thấy': 'không thấy trong tệp', 'chưa dò': 'chưa dò lại' };
 
 /** Kết quả thẩm định từng câu, căn cứ SGK, và các nút sửa, đổi câu. */
-export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, docs, busy, undoable, onReview, onRewrite, onEdit, onKeep, onUndo, onDraw }) => {
+export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, docs, busy, undoable, onReview, onRewrite, onEdit, onKeep, onUndo, onBank, onDraw }) => {
   const [onlyBad, setOnlyBad] = useState(false);
   const [showing, setShowing] = useState('');
   const rows = examSlots(cauList).flatMap((slot) => {
@@ -120,6 +121,7 @@ export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, 
                 <button type="button" disabled={!!busy} onClick={() => onEdit(slot.key)} className={`${small} border-slate-300 bg-white text-slate-700 hover:bg-slate-100`}><Pencil className="h-3 w-3" /> Sửa câu</button>
                 <button type="button" disabled={!!busy} onClick={() => onRewrite([slot.key])} className={`${small} border-purple-200 bg-purple-50 text-purple-700 hover:bg-purple-100`}><RotateCw className={`h-3 w-3 ${working ? 'animate-spin' : ''}`} /> Đổi câu</button>
                 {(verdict === 'error' || verdict === 'warn') && <button type="button" disabled={!!busy} onClick={() => onKeep(slot.key)} className={`${small} border-emerald-300 bg-emerald-50 text-emerald-800 hover:bg-emerald-100`}><CheckCircle className="h-3 w-3" /> Giữ nguyên</button>}
+                <button type="button" onClick={() => onBank(slot.key)} className={`${small} border-blue-200 bg-blue-50 text-blue-800 hover:bg-blue-100`}><Database className="h-3 w-3" /> Lưu vào ngân hàng</button>
                 {undoable.has(slot.key) && <button type="button" disabled={!!busy} onClick={() => onUndo(slot.key)} className={`${small} border-slate-300 bg-slate-100 text-slate-700 hover:bg-slate-200`}><Undo2 className="h-3 w-3" /> Lấy lại câu cũ</button>}
               </div>
             </li>

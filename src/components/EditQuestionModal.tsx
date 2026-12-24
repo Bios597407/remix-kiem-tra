@@ -7,6 +7,7 @@ import MathToolbar from './MathToolbar';
 interface EditQuestionModalProps {
   onClose: () => void;
   title: string;
+  note?: string;                                          // thay dòng ghi chú khi câu không nằm trong ma trận
   question: QuestionItem;
   figures: SgkFigure[];                                   // hình đã duyệt, còn dùng được cho câu này
   onSave: (updated: QuestionItem) => string | undefined;  // trả về lời báo nếu câu chưa dùng được
@@ -15,6 +16,7 @@ interface EditQuestionModalProps {
 export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
   onClose,
   title,
+  note,
   question,
   figures,
   onSave,
@@ -65,7 +67,7 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
           <div>
             <h3 className="font-bold text-slate-800 text-lg">Sửa {title}</h3>
             <p className="text-xs text-slate-500">
-              {formData.topic}. Mức {formData.level}, {String(formData.score).replace('.', ',')} điểm: giữ theo ma trận, không sửa ở đây.
+              {note ?? `${formData.topic}. Mức ${formData.level}, ${String(formData.score).replace('.', ',')} điểm: giữ theo ma trận, không sửa ở đây.`}
             </p>
           </div>
           <button

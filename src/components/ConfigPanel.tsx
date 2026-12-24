@@ -26,18 +26,19 @@ import {
   LuatConfig,
   NangLucItem,
   UploadedDocItem,
+  LessonAnalysis,
 } from '../types/exam';
 import { extractTextFromFile } from '../utils/fileParser';
 import { useToast } from './Toast';
 import { extractStructuredContentFromDocs } from '../services/lessonAnalyzer';
 import { lessonGaps } from '../utils/lessons';
-import { cacheFileObject, releaseCachedFile } from '../utils/memoryManager';
+import { cacheFileObject } from '../utils/memoryManager';
 import { CurriculumStandardModal } from './CurriculumStandardModal';
 import { CurriculumTopic } from '../data/curriculumStandards';
 import LuatConfigForm from './LuatConfigForm';
 import GradeTabBar from './GradeTabBar';
 import { PRESETS } from '../utils/cv7991Engine';
-import { inferSubjectAndTextbook } from '../utils/subjectInference';
+import { inferSubjectAndTextbook, type InferredExamMeta } from '../utils/subjectInference';
 
 interface ConfigPanelProps {
   /** Khung hình SGK, đặt ngay dưới ô tải tài liệu. */
@@ -54,11 +55,10 @@ interface ConfigPanelProps {
   availableGrades: string[];
   activeTabs: string[];
   docCountsByGrade?: Record<string, number>;
-  onProcessUploadedDocs?: (
-    docs: UploadedDocItem[],
-    inferredGrade?: string,
-    inferredMeta?: any
-  ) => void;
+  /** Cất tài liệu vừa tải vào đúng khối; trả về khối đó và mọi tài liệu khối đó đang có. */
+  onAddDocs: (added: UploadedDocItem[], inferred: InferredExamMeta) => { grade: string; docs: UploadedDocItem[] };
+  /** Đưa kết quả AI đọc tài liệu vào đúng khối. */
+  onAnalyzed: (home: string, docs: UploadedDocItem[], result: LessonAnalysis) => void;
   otherTabsWithDocs?: Array<{ grade: string; docs: UploadedDocItem[] }>;
   onCopyDocsFromGrade?: (fromGrade: string) => void;
   onSelectGradeLevel: (level: GradeLevel) => void;
@@ -87,7 +87,8 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   availableGrades,
   activeTabs,
   docCountsByGrade,
-  onProcessUploadedDocs,
+  onAddDocs,
+  onAnalyzed,
   otherTabsWithDocs,
   onCopyDocsFromGrade,
   onSelectGradeLevel,
@@ -133,20 +134,10 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       isAi: false,
     });
 
-    if (inferred.grade && inferred.grade !== config.grade && onProcessUploadedDocs) {
-      onProcessUploadedDocs(config.uploadedDocs, inferred.grade, inferred);
+    if (inferred.grade && inferred.grade !== config.grade) {
+      onAddDocs(config.uploadedDocs, inferred);
     } else {
-      onChangeConfig({
-        ...config,
-        subject: inferred.subject,
-        textbook: inferred.textbook,
-        grade: inferred.grade || config.grade,
-        gradeLevel: inferred.gradeLevel || config.gradeLevel,
-      });
-
-      if (inferred.grade && inferred.grade !== config.grade) {
-        onAddTab(inferred.grade);
-      }
+      onChangeConfig({ ...config, subject: inferred.subject, textbook: inferred.textbook });
     }
 
     toast.success(`🎯 AI đã nhận diện lại từ tài liệu: Môn "${inferred.subject}" • Bộ sách "${inferred.textbook}"!`);
@@ -298,37 +289,13 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
     if (!fileList || fileList.length === 0) return;
 
     setUploading(true);
-    const currentDocs = config.uploadedDocs || [];
-    const newDocs = [...currentDocs];
-    let countSuccess = 0;
+    const added: UploadedDocItem[] = [];
     const errors: string[] = [];
 
-    for (let i = 0; i < fileList.length; i++) {
-      const file = fileList[i];
+    for (const file of Array.from(fileList)) {
       try {
-        const text = await extractTextFromFile(file);
-        const fileId = cacheFileObject(file);
-
-        // Check duplicate by name and size to avoid accidental re-adds
-        const existingIdx = newDocs.findIndex((d) => d.name === file.name && d.size === file.size);
-        if (existingIdx !== -1) {
-          // Update existing with new parsed text
-          newDocs[existingIdx] = {
-            id: fileId,
-            name: file.name,
-            content: text,
-            size: file.size,
-          };
-          countSuccess++;
-        } else {
-          newDocs.push({
-            id: fileId,
-            name: file.name,
-            content: text,
-            size: file.size,
-          });
-          countSuccess++;
-        }
+        const content = await extractTextFromFile(file);
+        added.push({ id: cacheFileObject(file), name: file.name, content, size: file.size });
       } catch (err: any) {
         console.error('File parsing error', file.name, err);
         errors.push(file.name);
@@ -339,44 +306,16 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       toast.error(`Không thể đọc được ${errors.length} file: ${errors.join(', ')}`);
     }
 
-    const fileTitles = newDocs.map((d) => d.name.replace(/\.[^/.]+$/, '')).join('\n');
-    const fullTextContent = newDocs.map((d) => d.content).join('\n\n');
-
-    // Tự động nhận diện nhanh Môn học & Bộ sách ngay khi nạp file
-    const instantInfer = inferSubjectAndTextbook(fullTextContent, fileTitles);
-    setAiDetectedInfo({
-      subject: instantInfer.subject,
-      textbook: instantInfer.textbook,
-      grade: instantInfer.grade,
-      isAi: false,
-    });
-
-    if (onProcessUploadedDocs) {
-      onProcessUploadedDocs(newDocs, instantInfer.grade, instantInfer);
-    } else {
-      onChangeConfig({
-        ...config,
-        uploadedDocs: newDocs,
-        subject: instantInfer.subject || config.subject,
-        textbook: instantInfer.textbook || config.textbook,
-        grade: instantInfer.grade || config.grade,
-        gradeLevel: instantInfer.gradeLevel || config.gradeLevel,
-        topicTitle: config.topicTitle ? `${config.topicTitle}\n${fileTitles}`.trim() : fileTitles,
-        chapter: config.chapter ? config.chapter : 'Chương I',
-        knowledgeScope: config.knowledgeScope ? config.knowledgeScope : 'Chương I',
-        readingPassage: fullTextContent || config.readingPassage || '',
-      });
-      if (instantInfer.grade && instantInfer.grade !== config.grade) {
-        onAddTab(instantInfer.grade);
-      }
-    }
     setUploading(false);
     if (fileInputRef.current) fileInputRef.current.value = '';
+    if (!added.length) return;
 
-    if (countSuccess > 0) {
-      toast.success(`Đã thêm thành công ${countSuccess} tài liệu! (Tổng: ${newDocs.length} file). Đang tự động phân tích...`);
-      handleAnalyzeDocs(newDocs);
-    }
+    // Đoán nhanh khối, môn, bộ sách từ chính tệp vừa tải
+    const inferred = inferSubjectAndTextbook(added.map((d) => d.content).join('\n\n'), added.map((d) => d.name).join('\n'));
+    setAiDetectedInfo({ subject: inferred.subject, textbook: inferred.textbook, grade: inferred.grade, isAi: false });
+    const { grade, docs } = onAddDocs(added, inferred);
+    toast.success(`Đã thêm ${added.length} tài liệu vào Lớp ${grade} (tổng ${docs.length} tệp). Đang phân tích...`);
+    handleAnalyzeDocs(docs, grade);
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -415,7 +354,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   const gaps = useMemo(() => lessonGaps({ topicTitle: config.topicTitle, learningOutcomes: config.learningOutcomes }),
     [config.topicTitle, config.learningOutcomes]);
 
-  const handleAnalyzeDocs = async (docsToAnalyze = config.uploadedDocs) => {
+  const handleAnalyzeDocs = async (docsToAnalyze = config.uploadedDocs, home = activeGrade) => {
     if (!docsToAnalyze || docsToAnalyze.length === 0) {
       toast.info('Vui lòng tải lên tài liệu học tập trước khi phân tích!');
       return;
@@ -455,7 +394,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       // Now run structured extraction for full aggregated document set
       const result = await extractStructuredContentFromDocs(
         docsToAnalyze,
-        config,
+        { ...config, grade: home },
         apiKey,
         (msg) => setAnalysisProgress(msg)
       );
@@ -487,28 +426,17 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
         isAi: true,
       });
 
-      onChangeConfig({
-        ...config,
-        uploadedDocs: docsToAnalyze,
-        gradeLevel: result.cap,
+      setShowLessonDetails(true);
+      onAnalyzed(home, docsToAnalyze, {
         grade: result.khoi,
         subject: result.mon,
         textbook: result.textbook,
         topicTitle: result.rawTopicsStr || topicLines,
         chapter: chapterLines || 'Chương I',
-        knowledgeScope: chapterLines || 'Chương I',
         learningOutcomes: structuredOutcomes || result.rawOutcomesStr,
         readingPassage: result.readingPassageStr,
+        chuDeList: result.chuDeList,
       });
-      onChangeChuDeList(result.chuDeList);
-
-      setShowLessonDetails(true);
-
-      if (result.khoi && result.khoi !== config.grade) {
-        onAddTab(result.khoi);
-      }
-
-      toast.success(`🎉 AI đã nhận diện thành công: Môn "${result.mon}" • Bộ sách "${result.textbook}"! Đã đồng bộ vào Thông tin kỳ thi.`);
       const gaps = lessonGaps({ topicTitle: result.rawTopicsStr, learningOutcomes: structuredOutcomes });
       if (gaps.length) toast.info(`Tài liệu chưa có đủ yêu cầu cần đạt ở ${gaps.length} bài. App không tự điền; xem danh sách dưới ô Yêu cầu cần đạt.`);
     } catch (err: any) {
@@ -527,8 +455,6 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   };
 
   const removeDoc = (idx: number) => {
-    const doc = config.uploadedDocs[idx];
-    if (doc?.id) releaseCachedFile(doc.id);
     const newDocs = config.uploadedDocs.filter((_, i) => i !== idx);
     onChangeConfig({ ...config, uploadedDocs: newDocs });
     toast.info(`Đã xóa tài liệu đính kèm.`);
@@ -593,10 +519,10 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                 type="button"
                 onClick={onClearOldContent}
                 className="px-3 py-1.5 bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 rounded-lg text-xs font-bold transition flex items-center gap-1.5 cursor-pointer shadow-2xs"
-                title="Xóa toàn bộ tài liệu & đề thi cũ"
+                title="Xóa bài đang soạn ở khối lớp này (có hỏi lại)"
               >
                 <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                <span className="hidden sm:inline">Xóa dữ liệu cũ</span>
+                <span className="hidden sm:inline">Xóa bài cũ</span>
               </button>
             )}
 
@@ -1097,18 +1023,6 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
 
               {/* Right Action Buttons */}
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                {onClearOldContent && (
-                  <button
-                    type="button"
-                    onClick={onClearOldContent}
-                    className="px-2.5 py-1 bg-rose-50 border border-rose-200 text-rose-700 hover:bg-rose-100 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer shadow-2xs"
-                    title="Xóa toàn bộ nội dung bài cũ"
-                  >
-                    <Trash2 className="w-3.5 h-3.5 text-rose-600" />
-                    <span>Xóa nội dung</span>
-                  </button>
-                )}
-
                 <button
                   type="button"
                   onClick={handleSyncDocsToLessonFields}

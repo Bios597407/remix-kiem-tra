@@ -22,6 +22,7 @@ import {
 import { downloadDe } from '../utils/deMau';
 import DeTheoMau from './DeTheoMau';
 import { useToast } from './Toast';
+import { usePrintSheet } from '../utils/usePrintSheet';
 import OfficialMatrixTable from './OfficialMatrixTable';
 import OfficialSpecificationTable from './OfficialSpecificationTable';
 
@@ -71,6 +72,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 }) => {
   const toast = useToast();
   const [activeDocType, setActiveDocType] = useState<PrintDocType>(docType);
+  const sheet = usePrintSheet<HTMLDivElement>();
 
   if (!isOpen) return null;
 
@@ -167,7 +169,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
         {/* Printable Paper Area */}
         <div className="p-8 overflow-y-auto flex-1 bg-slate-100 font-sans">
-          <div className="max-w-[210mm] mx-auto bg-white p-10 shadow-lg rounded-sm print-sheet text-slate-900 space-y-6" style={getDisplayScaleStyle(config.appUiScale)}>
+          <div ref={sheet} className="max-w-[210mm] mx-auto bg-white p-10 shadow-lg rounded-sm print-sheet text-slate-900 space-y-6" style={getDisplayScaleStyle(config.appUiScale)}>
             {/* View 1 và 2: ĐỀ KIỂM TRA, ĐÁP ÁN – HƯỚNG DẪN CHẤM */}
             {(activeDocType === 'exam' || activeDocType === 'full') && (
               <DeTheoMau config={config} questions={questions} examCode={examCode} phan="examOnly" />
@@ -179,7 +181,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
             {/* View 3: MA TRẬN */}
             {(activeDocType === 'matrix' || activeDocType === 'full') && (
-              <div className={`space-y-4 ${activeDocType === 'full' ? 'pt-8 border-t-2 border-slate-300 page-break-before' : ''}`}>
+              <div className={`print-landscape space-y-4 ${activeDocType === 'full' ? 'pt-8 border-t-2 border-slate-300 page-break-before print:border-0 print:pt-0' : ''}`}>
                 <OfficialMatrixTable
                   config={config}
                   chuDeList={chuDeList}
@@ -192,7 +194,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
 
             {/* View 4: BẢN ĐẶC TẢ */}
             {(activeDocType === 'spec' || activeDocType === 'full') && (
-              <div className={`space-y-4 ${activeDocType === 'full' ? 'pt-8 border-t-2 border-slate-300 page-break-before' : ''}`}>
+              <div className={`print-landscape space-y-4 ${activeDocType === 'full' ? 'pt-8 border-t-2 border-slate-300 page-break-before print:border-0 print:pt-0' : ''}`}>
                 <OfficialSpecificationTable
                   config={config}
                   chuDeList={chuDeList}

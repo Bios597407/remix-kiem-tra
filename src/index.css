@@ -60,6 +60,11 @@
   font-family: 'Lora', 'Tinos', 'Times New Roman', Times, serif;
 }
 
+@page kho-ngang {
+  size: A4 landscape;
+  margin: 12mm;
+}
+
 @media print {
   @page {
     size: A4;
@@ -102,6 +107,35 @@
 
   .page-break-inside-avoid {
     page-break-inside: avoid;
+    break-inside: avoid;
+  }
+
+  /* Đang in một tờ (usePrintSheet): chỉ còn tờ đó, chảy tự do qua các trang */
+  html[data-printing],
+  html[data-printing] body {
+    overflow: visible !important;
+    max-width: none !important;
+  }
+
+  html[data-printing] body > *:not(#print-root) {
+    display: none !important;
+  }
+
+  #print-root .overflow-x-auto {
+    overflow: visible !important;
+  }
+
+  #print-root .print-landscape {
+    page: kho-ngang;
+  }
+
+  #print-root > .print-landscape td,
+  #print-root > .print-landscape th {
+    padding-block: 3pt;
+  }
+
+  #print-root tr,
+  #print-root img {
     break-inside: avoid;
   }
 }

@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useLayoutEffect, useMemo, useRef } from 'react';
-import { Sliders, Grid, FileDown, Sparkles } from 'lucide-react';
+import { Sliders, Grid, FileDown, Sparkles, Undo2, X } from 'lucide-react';
 import Header from './components/Header';
 import ConfigPanel from './components/ConfigPanel';
 import Workspace from './components/Workspace';
@@ -10,6 +10,7 @@ import ExamHistoryModal from './components/ExamHistoryModal';
 import PrintPreviewModal from './components/PrintPreviewModal';
 import StandardExamExporterModal from './components/StandardExamExporterModal';
 import EditQuestionModal from './components/EditQuestionModal';
+import ConfirmModal from './components/ConfirmModal';
 import DrawingWorkshop from './components/DrawingWorkshop';
 import { drawnContent, type DrawnType } from './utils/drawingCanvas';
 import type { DrawingSpec } from './utils/drawings';
@@ -26,18 +27,22 @@ import {
   SgkFigure,
   CauItem,
   GradeTabState,
+  ExamHistoryItem,
+  LessonAnalysis,
+  UploadedDocItem,
 } from './types/exam';
 
 import { draftFlaw, generateExamQuestions, rewriteQuestion } from './services/aiGenerator';
 import { fingerprint, openReview, reviewExam, type QuestionReview } from './services/examReview';
 import { bindToSlot, examPlanError, examSlots, slotLabel } from './utils/examPlan';
-import { essayReleaseError } from './utils/essayAssessment';
+import { essayReleaseError, essayStem } from './utils/essayAssessment';
 import { generateCauAllocation } from './utils/cv7991Engine';
 import { TEACHER_POSITION, buildManualAssessmentPlan } from './utils/manualAssessmentPlan';
 import { runCv7991Audit } from './utils/cv7991Audit';
 import { initializeAndClearModelCache } from './utils/geminiModels';
-import { downloadStandaloneSingleFileHtml } from './utils/singleFileBundle';
-import { releaseCachedFile } from './utils/memoryManager';
+import { getCachedFile, releaseCachedFile } from './utils/memoryManager';
+import { isGrade, levelOfGrade, newHistoryId, useLibrary } from './utils/useLibrary';
+import type { InferredExamMeta } from './utils/subjectInference';
 import { saveDraft, type Draft } from './utils/draftStore';
 import FigureLibrary from './components/FigureLibrary';
 import {
@@ -162,10 +167,25 @@ function updateExamInputs(previous: GradeTabState, next: GradeTabState): GradeTa
     examNeedsRegeneration: previous.examNeedsRegeneration || hadExam,
     generatedQuestions: [],
     shuffledCodes: [],
+    historyId: undefined,
     reviews: undefined,
     activeExamCode: '101',
   };
 }
+
+/** Đổi số lần sửa của một bài cất sẵn mà vẫn giữ dấu đã duyệt ma trận, đặc tả. */
+function atRevision(tab: GradeTabState, examRevision: number): GradeTabState {
+  const keep = (approved?: number) => (approved === tab.examRevision ? examRevision : undefined);
+  return { ...tab, examRevision, approvedMatrixRevision: keep(tab.approvedMatrixRevision), approvedSpecRevision: keep(tab.approvedSpecRevision) };
+}
+
+/** Thêm tài liệu; tệp trùng tên và dung lượng thì thay bằng bản mới. */
+const mergeDocs = (now: UploadedDocItem[], added: UploadedDocItem[]) =>
+  [...now.filter((d) => !added.some((x) => x.id === d.id || (x.name === d.name && x.size === d.size))), ...added];
+
+/** Phần cấu trúc quyết định ma trận, không kể các lựa chọn hiển thị. */
+const structureOf = ({ showTlnColumnsIfZero: _a, groupYccdMode: _b, showQuestionColInSpec: _c, presetName: _d, ...rest }: LuatConfig) =>
+  JSON.stringify(Object.entries(rest).sort());
 
 export default function App({ draft }: { draft?: Draft }) {
   // Global Model Cache Cleaning
@@ -321,65 +341,99 @@ export default function App({ draft }: { draft?: Draft }) {
       }));
   }, [tabStates, activeGrade]);
 
-  // Xử lý nạp tài liệu: Tự động chuyển file đúng khối khi AI nhận diện khác khối hiện tại
-  const handleProcessUploadedDocs = (
-    docs: any[],
-    inferredGrade?: string,
-    inferredMeta?: any
-  ) => {
-    const finalGrade = inferredGrade || activeGrade;
-    const isDifferentGrade = finalGrade !== activeGrade;
+  /** Đặt nguyên một bài vào một khối (hoàn tác, mở lịch sử, trả lại khối): giữ đúng ma trận của bài đó, không chia lại. */
+  const putTab = (grade: string, tab: GradeTabState) => {
+    allocated.current.set(grade, { chuDeList: tab.chuDeList, luat: tab.luat });
+    setTabStates((prev) => ({ ...prev, [grade]: tab }));
+  };
+  const showGrade = (grade: string) => {
+    const level = levelOfGrade(grade);
+    setActiveTabs((prev) => (prev.includes(grade) ? prev : [...prev.filter((g) => levelOfGrade(g) === level), grade]));
+    setGradeLevel(level);
+    setActiveGrade(grade);
+  };
 
+  // Bài của mỗi khối ngay trước khi nhận tài liệu chưa phân tích xong, để trả lại nguyên vẹn nếu tài liệu hóa ra thuộc khối khác
+  const beforeUpload = useRef(new Map<string, GradeTabState>());
+  const withoutDocs = (grade: string, tab: GradeTabState, ids: Set<string>): GradeTabState => {
+    const uploadedDocs = tab.uploadedDocs.filter((d) => !ids.has(d.id));
+    const clean = beforeUpload.current.get(grade);
+    beforeUpload.current.delete(grade);
+    if (!clean || clean.uploadedDocs.length !== uploadedDocs.length || (clean.learningOutcomes ?? '') !== (tab.learningOutcomes ?? '')) {
+      return updateExamInputs(tab, { ...tab, uploadedDocs });
+    }
+    const back = { ...atRevision(clean, tab.examRevision + 1), examTitle: tab.examTitle, appUiScale: tab.appUiScale };
+    return updateExamInputs(back, { ...back, durationMinutes: tab.durationMinutes });
+  };
+
+  // Cất tài liệu vừa tải vào khối ghi trong tài liệu; không ghi thì vào khối đang mở
+  const handleAddDocs = (added: UploadedDocItem[], inferred: InferredExamMeta) => {
+    const from = latestGrade.current;
+    const grade = isGrade(inferred.grade) ? inferred.grade : from;
+    const ids = new Set(added.map((d) => d.id));
+    const source = latestTabs.current[from];
+    if (grade !== from && source?.uploadedDocs.some((d) => ids.has(d.id))) putTab(from, withoutDocs(from, source, ids));
+
+    const target = latestTabs.current[grade] ?? createDefaultTabState(grade);
+    const docs = mergeDocs(target.uploadedDocs, added);
+    if (!beforeUpload.current.has(grade)) beforeUpload.current.set(grade, target);
+    const hadDocs = target.uploadedDocs.length > 0;      // khối đã có tài liệu thì giữ môn và bộ sách của khối đó
     setTabStates((prev) => {
-      const next = { ...prev };
-      // Nếu tự động chuyển sang khối lớp khác thì gỡ tài liệu khỏi khối lớp cũ để tránh lưu nhầm chỗ
-      if (isDifferentGrade && next[activeGrade]) {
-        const docIds = new Set(docs.map((d) => d.id));
-        const sourceTab = next[activeGrade];
-        next[activeGrade] = updateExamInputs(sourceTab, {
-          ...sourceTab,
-          uploadedDocs: sourceTab.uploadedDocs.filter((d) => !docIds.has(d.id)),
-        });
-      }
-
-      const targetTab = next[finalGrade] || createDefaultTabState(finalGrade);
-      const fileTitles = docs.map((d) => d.name.replace(/\.[^/.]+$/, '')).join('\n');
-      const fullText = docs.map((d) => d.content).join('\n\n');
-
-      next[finalGrade] = updateExamInputs(targetTab, {
-        ...targetTab,
-        grade: finalGrade,
-        uploadedDocs: docs,
-        chuDeList: [],
-        cauList: [],
-        manualPlan: false,
-
-        unsolvableReason: undefined,
-        subject: inferredMeta?.subject || targetTab.subject,
-        textbook: inferredMeta?.textbook || targetTab.textbook,
-        topicTitle: targetTab.topicTitle ? `${targetTab.topicTitle}\n${fileTitles}`.trim() : fileTitles,
-        readingPassage: fullText || targetTab.readingPassage || '',
-      });
-
-      return next;
+      const tab = prev[grade] ?? target;
+      return {
+        ...prev,
+        [grade]: updateExamInputs(tab, {
+          ...tab,
+          uploadedDocs: docs,
+          chuDeList: [],
+          cauList: [],
+          manualPlan: false,
+          unsolvableReason: undefined,
+          subject: (!hadDocs && inferred.subject) || tab.subject,
+          textbook: (!hadDocs && inferred.textbook) || tab.textbook,
+          topicTitle: [tab.topicTitle, ...added.map((d) => d.name.replace(/\.[^/.]+$/, ''))].filter(Boolean).join('\n'),
+          readingPassage: docs.map((d) => d.content).join('\n\n') || tab.readingPassage || '',
+        }),
+      };
     });
+    showGrade(grade);
+    return { grade, docs };
+  };
 
-    if (inferredMeta?.gradeLevel && inferredMeta.gradeLevel !== gradeLevel) {
-      setGradeLevel(inferredMeta.gradeLevel);
+  // Đưa kết quả AI đọc vào đúng khối. Chạy sau vài giây đến vài phút nên mọi thứ đều lấy trạng thái mới nhất.
+  const handleAnalyzed = (home: string, docs: UploadedDocItem[], result: LessonAnalysis) => {
+    const tabs = latestTabs.current, current = tabs[home], ids = new Set(docs.map((d) => d.id));
+    if (!current?.uploadedDocs.some((d) => ids.has(d.id))) {
+      toast.info(`Tài liệu không còn ở Lớp ${home} nên bỏ kết quả phân tích.`);
+      return;
+    }
+    const { grade: named, ...content } = result;
+    const fill = (tab: GradeTabState, uploadedDocs: UploadedDocItem[]) => updateExamInputs(tab, {
+      ...tab, ...content, knowledgeScope: content.chapter, uploadedDocs, cauList: [], manualPlan: false, unsolvableReason: undefined,
+    });
+    const settledHere = beforeUpload.current.has(home) ? beforeUpload.current.get(home)!.uploadedDocs.length > 0 : current.chuDeList.length > 0;
+    const copied = isGrade(named) && tabs[named]?.uploadedDocs.some((d) => ids.has(d.id));
+    const following = latestGrade.current === home;
+
+    if (!isGrade(named) || named === home || settledHere || copied) {
+      beforeUpload.current.delete(home);
+      setTabStates((prev) => ({ ...prev, [home]: fill(prev[home] ?? current, (prev[home] ?? current).uploadedDocs) }));
+      toast.success(`Đã đọc xong tài liệu: ${result.subject}, ${result.textbook}. Nội dung ở Lớp ${home}.`);
+      if (isGrade(named) && named !== home) toast.info(`AI nhận diện tài liệu thuộc Lớp ${named}, nhưng nội dung vẫn để ở Lớp ${home} vì ${copied ? 'Thầy đã chép tài liệu sang đây' : 'lớp này đang có tài liệu khác'}.`);
+      return;
     }
 
-    if (!activeTabs.includes(finalGrade)) {
-      setActiveTabs((prevTabs) => [...prevTabs, finalGrade]);
-    }
-
-    if (isDifferentGrade) {
-      setActiveGrade(finalGrade);
-      toast.success(
-        `🎯 AI nhận diện tài liệu thuộc Khối Lớp ${finalGrade} (Môn: "${inferredMeta?.subject || 'Công nghệ'}"): Đã tự động chuyển tài liệu sang đúng Tab Khối Lớp ${finalGrade}!`
-      );
-    } else {
-      toast.success(`Đã nạp ${docs.length} tài liệu vào Tab Khối Lớp ${finalGrade}!`);
-    }
+    const target = tabs[named] ?? createDefaultTabState(named);
+    const busy = target.uploadedDocs.length > 0 || !!target.learningOutcomes?.trim();
+    putTab(home, withoutDocs(home, current, ids));
+    setTabStates((prev) => {
+      const tab = prev[named] ?? target, all = mergeDocs(tab.uploadedDocs, docs);
+      return { ...prev, [named]: busy ? updateExamInputs(tab, { ...tab, uploadedDocs: all }) : fill(tab, all) };
+    });
+    if (following) showGrade(named);
+    else if (levelOfGrade(named) === levelOfGrade(latestGrade.current)) setActiveTabs((prev) => (prev.includes(named) ? prev : [...prev, named]));
+    if (busy) toast.info(`Tài liệu thuộc Lớp ${named} nên đã chuyển sang đó. Lớp ${named} đang có bài khác: bấm “Phân tích AI” ở Lớp ${named} để gộp.`);
+    else toast.success(`Tài liệu thuộc ${result.subject} Lớp ${named}: đã đưa tệp và nội dung sang Lớp ${named}. Lớp ${home} giữ nguyên như trước.`);
   };
 
   // Sao chép tài liệu từ một khối khác sang khối hiện tại chỉ với 1 cú click
@@ -474,28 +528,97 @@ export default function App({ draft }: { draft?: Draft }) {
 
   const toast = useToast();
 
-  // Clear all files & old exams (1 Click Reset)
-  const handleClearAllContent = () => {
-    releaseCachedFile();
-    setTabStates((prev) => ({
-      ...prev,
-      [activeGrade]: {
-        ...prev[activeGrade],
-        chuDeList: [],
-        cauList: [],
-        uploadedDocs: [],
-        generatedQuestions: [],
-        shuffledCodes: [],
-        activeExamCode: '101',
-        unsolvableReason: undefined,
-        examRevision: prev[activeGrade].examRevision + 1,
-        examOrigin: undefined,
-        manualPlan: false,
+  const library = useLibrary(tabStates, setTabStates, (message) => toast.error(message));
 
-        examNeedsRegeneration: false,
+  // Bài vừa bị thay (xóa, khôi phục mặc định, mở đề cũ), giữ lại để hoàn tác cho tới khi có lần thay khác hoặc tải lại trang
+  const [asking, setAsking] = useState<{ title: string; message: React.ReactNode; label: string; danger?: boolean; run: () => void }>();
+  const [backup, setBackup] = useState<{ grade: string; tab: GradeTabState; note: string }>();
+  const keepBackup = (next?: typeof backup) => {
+    const inUse = new Set([...Object.values(latestTabs.current), ...(next ? [next.tab] : [])].flatMap((tab) => tab.uploadedDocs.map((d) => d.id)));
+    backup?.tab.uploadedDocs.forEach((d) => { if (!inUse.has(d.id)) releaseCachedFile(d.id); });
+    setBackup(next);
+  };
+  const handleUndoReplace = () => {
+    if (!backup) return;
+    const { grade, tab } = backup, now = latestTabs.current[grade];
+    putTab(grade, atRevision(tab, (now?.examRevision ?? 0) + 1));
+    setBackup(undefined);
+    showGrade(grade);
+    toast.success(`Đã lấy lại bài ở Lớp ${grade}.`);
+  };
+
+  const askClear = () => {
+    const tab = currentTabState, grade = activeGrade;
+    const has = [
+      tab.uploadedDocs.length && `${tab.uploadedDocs.length} tài liệu`,
+      tab.cauList.length && 'ma trận và đặc tả',
+      tab.generatedQuestions.length && `đề ${tab.generatedQuestions.length} câu`,
+      [tab.topicTitle, tab.chapter, tab.learningOutcomes, tab.readingPassage].some((t) => t?.trim()) && 'nội dung bài học và yêu cầu cần đạt',
+    ].filter(Boolean);
+    if (!has.length) { toast.info(`Lớp ${grade} chưa có bài nào để xóa.`); return; }
+    setAsking({
+      title: `Xóa bài đang soạn ở Lớp ${grade}?`,
+      message: <><p>Sẽ xóa: {has.join(', ')}.</p><p>Giữ lại: cấu hình kỳ thi, môn, cấu trúc đề, các lớp khác, Lịch sử và Ngân hàng. Xóa xong vẫn bấm Hoàn tác được.</p></>,
+      label: 'Xóa bài', danger: true,
+      run: () => {
+        keepBackup({ grade, tab, note: `Đã xóa bài ở Lớp ${grade}.` });
+        beforeUpload.current.delete(grade);
+        putTab(grade, {
+          ...tab,
+          chuDeList: [], cauList: [], uploadedDocs: [], generatedQuestions: [], shuffledCodes: [],
+          topicTitle: '', chapter: '', knowledgeScope: '', learningOutcomes: '', readingPassage: '',
+          reviews: undefined, shuffleOptions: undefined, periods: undefined, historyId: undefined,
+          activeExamCode: '101', unsolvableReason: undefined, examOrigin: undefined,
+          manualPlan: false, examNeedsRegeneration: false, examRevision: tab.examRevision + 1,
+        });
       },
-    }));
-    toast.success('✨ Đã xóa sạch toàn bộ tài liệu, ma trận và kết quả kiểm tra cũ!');
+    });
+  };
+
+  const askDefaults = () => {
+    const tab = currentTabState, grade = activeGrade, base = createDefaultTabState(grade);
+    const restructure = structureOf(tab.luat) !== structureOf(DEFAULT_LUAT);
+    const changes = [
+      tab.examTitle !== base.examTitle && `tên kỳ thi: ${base.examTitle}`,
+      tab.durationMinutes !== base.durationMinutes && `thời gian: ${base.durationMinutes} phút`,
+      (tab.appUiScale ?? 'standard') !== 'standard' && 'cỡ chữ: Vừa',
+      JSON.stringify(tab.luat) !== JSON.stringify(DEFAULT_LUAT) && 'cấu trúc đề: 3-4-3 (12 câu nhiều lựa chọn, 4 câu Đúng – Sai, 3 câu tự luận)',
+      tab.nangLucList.length > 0 && 'bảng năng lực: để trống',
+    ].filter(Boolean) as string[];
+    if (!changes.length) { toast.info(`Cấu hình Lớp ${grade} đang ở mặc định.`); return; }
+    setAsking({
+      title: `Khôi phục cấu hình mặc định ở Lớp ${grade}?`,
+      message: <>
+        <ul className="list-disc pl-4">{changes.map((c) => <li key={c}>{c}</li>)}</ul>
+        <p>Giữ nguyên: môn, bộ sách, tài liệu, nội dung bài học.</p>
+        {restructure && tab.cauList.length > 0 && <p className="font-semibold text-amber-900">Cấu trúc đề đổi nên ma trận phải chia lại{tab.generatedQuestions.length ? ' và đề hiện tại phải tạo lại' : ''}. Bấm Hoàn tác thì lấy lại được.</p>}
+      </>,
+      label: 'Khôi phục',
+      run: () => {
+        keepBackup({ grade, tab, note: `Đã khôi phục cấu hình mặc định ở Lớp ${grade}.` });
+        // Tên, thời gian, cỡ chữ, bảng năng lực không làm đổi câu hỏi nên đề giữ nguyên
+        const plain: GradeTabState = {
+          ...tab, examTitle: base.examTitle, durationMinutes: base.durationMinutes, appUiScale: 'standard', nangLucList: [],
+          luat: restructure ? tab.luat : DEFAULT_LUAT,
+        };
+        if (restructure) setTabStates((prev) => ({ ...prev, [grade]: updateExamInputs(plain, { ...plain, luat: DEFAULT_LUAT }) }));
+        else putTab(grade, plain);
+      },
+    });
+  };
+
+  const openHistoryExam = ({ grade, tab, examTitle }: ExamHistoryItem) => {
+    const now = latestTabs.current[grade];
+    if (now && (now.uploadedDocs.length || now.generatedQuestions.length || now.cauList.length) && now.historyId !== tab.historyId) {
+      keepBackup({ grade, tab: now, note: `Đã mở “${examTitle}” từ Lịch sử, thay cho bài ở Lớp ${grade}.` });
+    }
+    putTab(grade, atRevision({
+      ...createDefaultTabState(grade), ...tab, uploadedDocs: (tab.uploadedDocs ?? []).filter((d) => getCachedFile(d.id)),
+    }, (now?.examRevision ?? 0) + 1));
+    beforeUpload.current.delete(grade);
+    showGrade(grade);
+    setWorkspaceTab('exam');
+    toast.success(`Đã mở đề ${tab.generatedQuestions.length} câu ở Lớp ${grade}.`);
   };
 
   // Load Sample Exam (Grade 12 CV 7991 with 4 pre-shuffled codes)
@@ -684,6 +807,25 @@ export default function App({ draft }: { draft?: Draft }) {
       return undefined;
     } catch (error) { return error instanceof Error ? error.message : String(error); }
   };
+  const handleInsertBank = (key: string, source: QuestionItem): string | undefined => {
+    const { generatedQuestions, cauList, chuDeList, examRevision } = currentTabState;
+    const slot = examSlots(cauList).find((s) => s.key === key), old = generatedQuestions.find((q) => q.planId === key);
+    if (!slot || !old) return 'Vị trí này không còn trong đề.';
+    try {
+      const { essayParts, ...rest } = source;
+      const split = slot.items.some((c) => c.y) && slot.type === 'TL';
+      const next = bindToSlot({
+        ...rest, id: `${key}_${Date.now()}`,
+        ...(split ? { question: essayStem(source), essayParts: essayParts?.map((part, i) => ({ ...part, positionId: slot.items[i]?.id })) } : {}),
+      }, slot, chuDeList);
+      const flaw = draftFlaw(next, generatedQuestions.filter((q) => q.planId !== key));
+      if (flaw) return `Câu này ${flaw}.`;
+      remember(old);
+      replaceQuestion(activeGrade, examRevision, key, next);
+      toast.success(`Đã thay ${slotLabel(slot)} trong mọi mã đề. Muốn đổi lại thì bấm “Lấy lại câu cũ” ở mục Kiểm đề.`);
+      return undefined;
+    } catch (error) { return error instanceof Error ? error.message : String(error); }
+  };
   const handleUndo = (key: string) => {
     const saved = undo[undoId(key)];
     if (!saved) return;
@@ -737,6 +879,7 @@ export default function App({ draft }: { draft?: Draft }) {
             ...tab,
             examOrigin: { grade: config.grade, subject: config.subject },
             examNeedsRegeneration: false,
+            historyId: newHistoryId(activeGrade),
             generatedQuestions: generated,
             shuffledCodes: autoCodes,
             shuffleOptions: AUTO_SHUFFLE,
@@ -794,12 +937,10 @@ export default function App({ draft }: { draft?: Draft }) {
           onOpenApiKey={() => setShowApiKeyModal(true)}
           onOpenQuestionBank={() => setShowBankModal(true)}
           onOpenHistory={() => setShowHistoryModal(true)}
-          onResetDefaults={handleClearAllContent}
-          onDownloadStandalone={() => downloadStandaloneSingleFileHtml()}
+          onResetDefaults={askDefaults}
           onOpenStandardExporter={openStandardExporter}
-          onClearOldContent={handleClearAllContent}
-          savedBankCount={0}
-          historyCount={0}
+          savedBankCount={library.bank.length}
+          historyCount={library.history.length}
           onConfigChange={(newCfg) => {
             updateCurrentTabState((prev) => ({
               ...prev,
@@ -810,6 +951,13 @@ export default function App({ draft }: { draft?: Draft }) {
         />
 
         <main className="flex-1 max-w-[1720px] w-full mx-auto p-3 sm:p-5 lg:p-6 space-y-6">
+          {backup && (
+            <div role="status" className="no-print flex flex-wrap items-center gap-2 rounded-lg border border-blue-300 bg-blue-50 px-4 py-2.5 text-sm text-blue-950">
+              <span className="min-w-0 flex-1">{backup.note}</span>
+              <button type="button" onClick={handleUndoReplace} className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800"><Undo2 className="h-3.5 w-3.5" /> Hoàn tác</button>
+              <button type="button" aria-label="Ẩn dòng này, không hoàn tác nữa" title="Ẩn, không hoàn tác nữa" onClick={() => keepBackup(undefined)} className="cursor-pointer rounded p-1.5 text-blue-900 hover:bg-blue-100"><X className="h-4 w-4" /></button>
+            </div>
+          )}
           {saveNote && <p role="status" aria-live="off" className="no-print -mb-3 text-right text-xs text-slate-600">{saveNote}</p>}
           {/* Top Section: App Configuration & Workflow arranged Horizontally */}
           <section id="config-section" className="w-full">
@@ -867,7 +1015,8 @@ export default function App({ draft }: { draft?: Draft }) {
               availableGrades={gradeLevel === 'THPT' ? ['12', '11', '10'] : ['9', '8', '7']}
               activeTabs={activeTabs}
               docCountsByGrade={docCountsByGrade}
-              onProcessUploadedDocs={handleProcessUploadedDocs}
+              onAddDocs={handleAddDocs}
+              onAnalyzed={handleAnalyzed}
               otherTabsWithDocs={otherTabsWithDocs}
               onCopyDocsFromGrade={handleCopyDocsFromGrade}
               onSelectGradeLevel={handleSelectGradeLevel}
@@ -879,7 +1028,7 @@ export default function App({ draft }: { draft?: Draft }) {
               onOpenDrawing={() => setDrawing('rieng')}
               isGenerating={isGenerating}
               apiKey={apiKey}
-              onClearOldContent={handleClearAllContent}
+              onClearOldContent={askClear}
             />
           </section>
 
@@ -954,6 +1103,12 @@ export default function App({ draft }: { draft?: Draft }) {
                 onKeep: (key) => patchExam(activeGrade, currentTabState.examRevision, (tab) =>
                   tab.reviews?.[key] ? { reviews: { ...tab.reviews, [key]: { ...tab.reviews[key], accepted: true } } } : {}),
                 onUndo: handleUndo,
+                onBank: (key) => {
+                  const q = currentTabState.generatedQuestions.find((x) => x.planId === key);
+                  if (!q) return;
+                  if (library.bank.some((x) => fingerprint(x.question) === fingerprint(q))) { toast.info('Câu này đã có trong ngân hàng.'); return; }
+                  void library.saveToBank(q, config.subject, config.grade).then(() => toast.success('Đã lưu câu vào ngân hàng.'), () => undefined);
+                },
                 onDraw: /công nghệ/i.test(config.subject) ? () => setDrawing('de') : undefined,
               }}
               onUpdateShuffledCodes={(codes, options) => {
@@ -975,6 +1130,30 @@ export default function App({ draft }: { draft?: Draft }) {
             />
           </section>
         </main>
+
+        <ConfirmModal isOpen={!!asking} title={asking?.title ?? ''} message={asking?.message} confirmLabel={asking?.label} cancelLabel="Hủy"
+          isDestructive={asking?.danger} onConfirm={() => asking?.run()} onClose={() => setAsking(undefined)} />
+        <ExamHistoryModal
+          isOpen={showHistoryModal}
+          onClose={() => setShowHistoryModal(false)}
+          history={library.history}
+          onRestore={openHistoryExam}
+          onDeleteHistoryItem={library.removeHistory}
+          onClearAllHistory={library.clearHistory}
+          onImportHistory={library.importHistory}
+        />
+        {showBankModal && (
+          <QuestionBankModal
+            onClose={() => setShowBankModal(false)}
+            bank={library.bank}
+            subject={config.subject}
+            questions={currentTabState.generatedQuestions}
+            cauList={currentTabState.cauList}
+            onInsert={handleInsertBank}
+            onDelete={library.removeFromBank}
+            onSave={(q, id) => library.saveToBank(q, library.bank.find((x) => x.id === id)?.subject ?? config.subject, library.bank.find((x) => x.id === id)?.grade ?? config.grade, id)}
+          />
+        )}
 
         {/* Api Key Modal */}
         <ApiKeyModal

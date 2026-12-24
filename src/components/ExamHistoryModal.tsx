@@ -1,6 +1,8 @@
 import React, { useState, useRef } from 'react';
 import { X, History, RotateCcw, Trash2, Calendar, Download, Upload, Search } from 'lucide-react';
 import { ExamHistoryItem } from '../types/exam';
+import { useToast } from './Toast';
+import ConfirmModal from './ConfirmModal';
 
 interface ExamHistoryModalProps {
   isOpen: boolean;
@@ -9,7 +11,7 @@ interface ExamHistoryModalProps {
   onRestore: (item: ExamHistoryItem) => void;
   onDeleteHistoryItem: (id: string) => void;
   onClearAllHistory: () => void;
-  onImportHistory?: (items: ExamHistoryItem[]) => void;
+  onImportHistory: (raw: unknown) => Promise<number>;
 }
 
 export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
@@ -21,10 +23,12 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
   onClearAllHistory,
   onImportHistory,
 }) => {
-  if (!isOpen) return null;
-
+  const toast = useToast();
   const [searchKw, setSearchKw] = useState('');
+  const [asking, setAsking] = useState<ExamHistoryItem | 'all' | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
+
+  if (!isOpen) return null;
 
   const filteredHistory = history.filter((item) => {
     if (!searchKw.trim()) return true;
@@ -32,39 +36,33 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
     return (
       item.examTitle.toLowerCase().includes(kw) ||
       item.subject.toLowerCase().includes(kw) ||
-      (item.config.topicTitle && item.config.topicTitle.toLowerCase().includes(kw)) ||
+      (item.topicTitle ?? '').toLowerCase().includes(kw) ||
       item.dateStr.toLowerCase().includes(kw)
     );
   });
 
   const handleExportBackup = () => {
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(history, null, 2));
-    const dlAnchor = document.createElement('a');
-    dlAnchor.setAttribute('href', dataStr);
-    dlAnchor.setAttribute('download', `Sao_Luu_Lich_Su_De_Thi_${Date.now()}.json`);
-    dlAnchor.click();
+    const url = URL.createObjectURL(new Blob([JSON.stringify(history)], { type: 'application/json' }));
+    Object.assign(document.createElement('a'), { href: url, download: `Sao_luu_lich_su_de_${new Date().toISOString().slice(0, 10)}.json` }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10_000);
   };
 
-  const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+  const handleFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = (event) => {
-      try {
-        const parsed = JSON.parse(event.target?.result as string);
-        if (Array.isArray(parsed) && onImportHistory) {
-          onImportHistory(parsed);
-        }
-      } catch (err) {
-        alert('Tệp sao lưu không hợp lệ.');
-      }
-    };
-    reader.readAsText(file);
     e.target.value = '';
+    if (!file) return;
+    try {
+      const count = await onImportHistory(JSON.parse(await file.text()));
+      if (count) toast.success(`Đã nạp ${count} đề vào Lịch sử.`);
+      else toast.error('Tệp này không phải bản sao lưu Lịch sử của app.');
+    } catch {
+      toast.error('Không đọc được tệp sao lưu này.');
+    }
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+    <div role="dialog" aria-modal="true" aria-label="Lịch sử đề" onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
+      className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
       <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-white shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="flex items-center justify-between border-b px-6 py-4">
@@ -85,6 +83,8 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
             </div>
           </div>
           <button
+            autoFocus
+            aria-label="Đóng"
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600 cursor-pointer"
           >
@@ -116,8 +116,7 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
               <span>Xuất sao lưu (JSON)</span>
             </button>
 
-            {onImportHistory && (
-              <>
+            <>
                 <input
                   type="file"
                   ref={fileInputRef}
@@ -133,8 +132,7 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
                   <Upload className="h-3.5 w-3.5" />
                   <span>Nạp sao lưu</span>
                 </button>
-              </>
-            )}
+            </>
           </div>
         </div>
 
@@ -143,9 +141,9 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
           {filteredHistory.length === 0 ? (
             <div className="py-12 text-center text-slate-400">
               <History className="mx-auto h-12 w-12 text-slate-300 mb-2" />
-              <p className="text-sm font-medium">Không tìm thấy đề nào phù hợp.</p>
+              <p className="text-sm font-medium">{history.length ? 'Không tìm thấy đề nào phù hợp.' : 'Chưa có đề nào.'}</p>
               <p className="text-xs text-slate-400 mt-1">
-                Mỗi khi thầy cô bấm "✨ TẠO ĐỀ KIỂM TRA", đề mới sẽ tự động được lưu vào đây.
+                Mỗi lần bấm “TẠO ĐỀ VỚI AI” xong, đề mới tự được cất vào đây trên trình duyệt này.
               </p>
             </div>
           ) : (
@@ -157,7 +155,7 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
                 <div className="space-y-1">
                   <div className="flex items-center space-x-2">
                     <span className="rounded-md bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
-                      {item.gradeLevel === 'primary' ? 'Tiểu học' : item.gradeLevel === 'secondary' ? 'THCS' : 'THPT'} – Lớp {item.grade}
+                      {item.gradeLevel} – Lớp {item.grade}
                     </span>
                     <span className="text-xs font-bold text-slate-800">{item.subject}</span>
                     <span className="text-[11px] text-slate-500">
@@ -170,7 +168,7 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
                     <span>{item.dateStr}</span>
                     <span>•</span>
                     <span className="truncate max-w-[280px]">
-                      Chủ đề: {item.config.topicTitle || 'Kiến thức trọng tâm'}
+                      {item.topicTitle}
                     </span>
                   </div>
                 </div>
@@ -187,7 +185,7 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
                     <span>Mở đề này</span>
                   </button>
                   <button
-                    onClick={() => onDeleteHistoryItem(item.id)}
+                    onClick={() => setAsking(item)}
                     className="p-1.5 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50 cursor-pointer"
                     title="Xóa đề này khỏi lịch sử"
                   >
@@ -203,7 +201,7 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
         <div className="border-t bg-slate-50 px-6 py-3 flex items-center justify-between rounded-b-2xl">
           {history.length > 0 ? (
             <button
-              onClick={onClearAllHistory}
+              onClick={() => setAsking('all')}
               className="text-xs font-medium text-rose-600 hover:underline cursor-pointer"
             >
               Xóa sạch lịch sử
@@ -219,6 +217,16 @@ export const ExamHistoryModal: React.FC<ExamHistoryModalProps> = ({
           </button>
         </div>
       </div>
+      <ConfirmModal
+        isOpen={!!asking}
+        title={asking === 'all' ? `Xóa sạch ${history.length} đề trong Lịch sử?` : 'Xóa đề này khỏi Lịch sử?'}
+        message={<p>{asking && asking !== 'all' && <b>{asking.examTitle}, {asking.subject} {asking.grade}, {asking.dateStr}. </b>}Không lấy lại được. Muốn giữ thì bấm “Xuất sao lưu (JSON)” trước.</p>}
+        confirmLabel="Xóa"
+        cancelLabel="Hủy"
+        isDestructive
+        onConfirm={() => (asking === 'all' ? onClearAllHistory() : asking && onDeleteHistoryItem(asking.id))}
+        onClose={() => setAsking(null)}
+      />
     </div>
   );
 };

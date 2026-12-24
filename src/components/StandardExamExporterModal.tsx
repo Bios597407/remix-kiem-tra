@@ -3,6 +3,7 @@ import { Download, Printer, X, FileCheck, Sliders, ChevronDown, ChevronUp } from
 import { QuestionItem, ExamConfig, ShuffledExamCode } from '../types/exam';
 import { deFileName, downloadDe } from '../utils/deMau';
 import DeTheoMau from './DeTheoMau';
+import { usePrintSheet } from '../utils/usePrintSheet';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
 
 interface StandardExamExporterModalProps {
@@ -25,6 +26,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
   initialExamCode = '101',
 }) => {
   const [pageSize, setPageSize] = useState<'A4' | 'Letter'>(config.pageSize || 'A4');
+  const sheet = usePrintSheet<HTMLDivElement>(pageSize);
 
   // Unit configuration state (saved in user config, editable per exam, default pre-filled)
   const [department, setDepartment] = useState<string>(
@@ -333,6 +335,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
         {/* Live Paper Preview Sheet */}
         <div className="p-6 overflow-y-auto flex-1 bg-slate-200">
           <div
+            ref={sheet}
             className={`mx-auto bg-white shadow-xl rounded-xs print-sheet text-black font-serif scale-${fontScale} ${
               pageSize === 'Letter' ? 'max-w-[215.9mm]' : 'max-w-[210mm]'
             }`}

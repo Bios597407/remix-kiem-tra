@@ -172,6 +172,7 @@ export function paragraphHtml(p: Element): string {
   const gap = child(pPr, 'spacing');
   const style = [
     `margin:${pt(attr(gap, 'before'))}pt 0 ${pt(attr(gap, 'after'))}pt`,
+    child(pPr, 'keepNext') ? 'break-after:avoid;break-inside:avoid' : '',
     ind ? `padding-left:${pt(attr(ind, 'left'))}pt;text-indent:${pt(attr(ind, 'firstLine')) - pt(attr(ind, 'hanging'))}pt` : '',
     `text-align:${align === 'both' ? 'justify' : align || 'left'}`,
     /^-{40,}$/.test(textOf(p)) ? 'white-space:nowrap;overflow:hidden' : '',      // đường kẻ bằng dấu gạch

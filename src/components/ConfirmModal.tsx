@@ -4,7 +4,7 @@ import { AlertTriangle, X } from 'lucide-react';
 interface ConfirmModalProps {
   isOpen: boolean;
   title: string;
-  message: string;
+  message: React.ReactNode;
   confirmLabel?: string;
   cancelLabel?: string;
   isDestructive?: boolean;
@@ -25,7 +25,8 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
   if (!isOpen) return null;
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs animate-in fade-in">
+    <div role="alertdialog" aria-modal="true" aria-label={title} onKeyDown={(e) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } }}
+      className="no-print fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs animate-in fade-in">
       <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 animate-in zoom-in-95 duration-150">
         <div className="flex items-start space-x-3.5">
           <div
@@ -37,9 +38,11 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
           </div>
           <div className="flex-1">
             <h3 className="font-bold text-slate-900 text-base">{title}</h3>
-            <p className="mt-1 text-xs text-slate-600 leading-relaxed">{message}</p>
+            <div className="mt-1 space-y-1.5 text-xs text-slate-600 leading-relaxed">{message}</div>
           </div>
           <button
+            type="button"
+            aria-label="Đóng"
             onClick={onClose}
             className="text-slate-400 hover:text-slate-600 p-1 rounded-lg hover:bg-slate-100"
           >
@@ -50,6 +53,7 @@ export const ConfirmModal: React.FC<ConfirmModalProps> = ({
         <div className="mt-6 flex items-center justify-end space-x-2.5">
           <button
             type="button"
+            autoFocus
             onClick={onClose}
             className="px-4 py-2 rounded-xl border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 transition cursor-pointer"
           >

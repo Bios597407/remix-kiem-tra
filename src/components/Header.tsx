@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Sparkles, Key, Download, Database, RotateCcw, History, Trash2, Sliders, ChevronDown, Check } from 'lucide-react';
+import { Sparkles, Key, Download, Database, RotateCcw, History, Sliders, ChevronDown, Check } from 'lucide-react';
 import { ExamConfig } from '../types/exam';
 
 interface HeaderProps {
@@ -7,9 +7,7 @@ interface HeaderProps {
   onOpenQuestionBank: () => void;
   onOpenHistory: () => void;
   onResetDefaults: () => void;
-  onDownloadStandalone: () => void;
   onOpenStandardExporter?: () => void;
-  onClearOldContent?: () => void;
   savedBankCount: number;
   historyCount: number;
   hasApiKey: boolean;
@@ -22,9 +20,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenQuestionBank,
   onOpenHistory,
   onResetDefaults,
-  onDownloadStandalone,
   onOpenStandardExporter,
-  onClearOldContent,
   savedBankCount,
   historyCount,
   hasApiKey,
@@ -124,21 +120,6 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="hidden sm:inline">Cấu hình AI</span>
             <span className="sm:hidden">AI</span>
           </button>
-
-          {/* Clear Old Content */}
-          {onClearOldContent && (
-            <button
-              type="button"
-              onClick={onClearOldContent}
-              className="flex h-10 items-center space-x-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 border-rose-300 px-2.5 sm:px-3 text-xs font-extrabold text-rose-800 transition-all shadow-2xs shrink-0 cursor-pointer group"
-              title="Xóa toàn bộ nội dung bài cũ trước khi nạp bài mới"
-            >
-              <Trash2 className="h-4 w-4 text-rose-600 transition-colors shrink-0" />
-              <span className="hidden xl:inline">Xóa toàn bộ bài cũ</span>
-              <span className="xl:hidden hidden sm:inline">Xóa bài cũ</span>
-              <span className="sm:hidden">Xóa</span>
-            </button>
-          )}
 
           {/* Cài đặt hiển thị dạng sổ xuống với 3 lựa chọn */}
           <div className="relative shrink-0" ref={displayDropdownRef}>
@@ -253,19 +234,10 @@ export const Header: React.FC<HeaderProps> = ({
 
           <div className="h-6 w-px bg-slate-200 mx-0.5 hidden sm:block"></div>
 
-          {/* Standalone HTML Download */}
-          <button
-            onClick={onDownloadStandalone}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-indigo-200 bg-indigo-50/70 text-indigo-700 hover:bg-indigo-600 hover:text-white transition-all shadow-2xs shrink-0 cursor-pointer"
-            title="Tải về file HTML độc lập chạy offline không cần mạng"
-          >
-            <Download className="h-4.5 w-4.5" />
-          </button>
-
           {/* Reset Defaults */}
           <button
             onClick={onResetDefaults}
-            className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-400 hover:bg-rose-50 hover:text-rose-600 hover:border-rose-200 transition-all shrink-0 cursor-pointer"
+            className="flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-500 hover:bg-slate-50 hover:text-indigo-700 hover:border-indigo-300 transition-all shrink-0 cursor-pointer"
             title="Khôi phục cấu hình mặc định"
           >
             <RotateCcw className="h-4.5 w-4.5" />
