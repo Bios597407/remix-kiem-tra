@@ -9,6 +9,8 @@ import {
   CognitiveLevel,
 } from '../types/exam';
 
+import { allocate } from './allocate';
+
 /**
  * Default preset values for CV 7991 reference templates
  */
@@ -374,34 +376,7 @@ export function generateCauAllocation(
     };
   }
 
-  // Determine question count target per type × level
-  // Mức Biết (Biết Target: default 4.0), Mức Hiểu (3.0), Mức Vận dụng (3.0)
-  // Let's allocate NLC, DS sub-items, TLN, TL to levels to match level target scores exactly!
-  
-  // Total NLC = luat.nlcCount (score = nlcCount * nlcPrice, e.g., 12 * 0.25 = 3.0)
-  // Total DS = luat.dsCount (score = dsCount * dsSubItems * dsPricePerSub, e.g., 4 * 4 * 0.25 = 4.0)
-  // Total TLN = luat.tlnCount (score = tlnCount * tlnPrice, e.g., 0 * 0.5 = 0.0)
-  // Total TL = luat.tlCount (score = tlCount * tlPrice, e.g., 3 * 1.0 = 3.0)
-
-  // Standard CV 7991 distribution matrix by question type & cognitive level:
-  // NLC (12 câu): 8 câu Biết (2.0đ), 4 câu Hiểu (1.0đ), 0 câu Vận dụng (0.0đ)
-  // DS (4 câu = 16 ý): 1 câu Biết (1.0đ), 2 câu Hiểu (2.0đ), 1 câu Vận dụng (1.0đ)
-  // TLN (0 câu): 0 câu
-  // TL (3 câu): 1 câu Biết (1.0đ), 0 câu Hiểu, 2 câu Vận dụng (2.0đ)
-  // Sum Biết = 2.0 + 1.0 + 1.0 = 4.0đ
-  // Sum Hiểu = 1.0 + 2.0 + 0.0 = 3.0đ
-  // Sum Vận dụng = 0.0 + 1.0 + 2.0 = 3.0đ
-
-  // Verify whether content items have available YCCĐs for each level (with automatic fallback to all topics)
-  const hasBiet = allNoiDung.some((nd) => getAvailableLevelsForNoiDung(nd.noiDung).Biet);
-  const hasHieu = allNoiDung.some((nd) => getAvailableLevelsForNoiDung(nd.noiDung).Hieu);
-  const hasVD = allNoiDung.some((nd) => getAvailableLevelsForNoiDung(nd.noiDung).VanDung);
-
-  const levelAvailability = {
-    Biet: true,
-    Hieu: true,
-    VanDung: true,
-  };
+  const levelAvailability = { Biet: true, Hieu: true, VanDung: true };
 
   // Solve integer partition (dang × muc) satisfying luat and targets
   let solvedDist = solveTypeLevelDistribution(luat, levelAvailability);
@@ -420,196 +395,7 @@ export function generateCauAllocation(
     };
   }
 
-  const { nlcDist, dsDist, tlnDist, tlDist } = solvedDist;
-
-  const getFilteredOrAll = (level: 'Biet' | 'Hieu' | 'VanDung') => {
-    const filtered = allNoiDung.filter((nd) => getAvailableLevelsForNoiDung(nd.noiDung)[level]);
-    return filtered.length > 0 ? filtered : allNoiDung;
-  };
-
-  const levelContentMap = {
-    Biet: getFilteredOrAll('Biet'),
-    Hieu: getFilteredOrAll('Hieu'),
-    VanDung: getFilteredOrAll('VanDung'),
-  };
-
-  // Now, distribute each (type, level) across allNoiDung using Largest Remainder Method
-  const cauList: CauItem[] = [];
-  let nlcCounter = 1;
-  let dsCounter = 1;
-  let tlnCounter = 1;
-  let tlCounter = 1;
-
-  // 1. Distribute NLC
-  (['Biet', 'Hieu', 'VanDung'] as CognitiveLevel[]).forEach((lvl) => {
-    const totalForLevel = nlcDist[lvl];
-    if (totalForLevel <= 0) return;
-
-    const availableNoiDung = levelContentMap[lvl];
-    if (availableNoiDung.length === 0) return;
-
-    const items = availableNoiDung.map((nd) => ({
-      id: nd.noiDung.id,
-      weight: nd.noiDung.trongSo || nd.noiDung.yccd.length || 1,
-    }));
-
-    const allocated = largestRemainderAllocation(totalForLevel, items);
-
-    availableNoiDung.forEach((nd) => {
-      const count = allocated[nd.noiDung.id] || 0;
-      const matchingYccd = nd.noiDung.yccd.filter((y) => {
-        if (lvl === 'Biet') return y.mucToiDa === 'Biet' || y.mucToiDa === 'Hieu' || y.mucToiDa === 'VanDung';
-        if (lvl === 'Hieu') return y.mucToiDa === 'Hieu' || y.mucToiDa === 'VanDung';
-        return y.mucToiDa === 'VanDung';
-      });
-      const yccdCodes = matchingYccd.map((y) => y.ma);
-
-      for (let i = 0; i < count; i++) {
-        cauList.push({
-          id: `NLC${nlcCounter}`,
-          noiDungId: nd.noiDung.id,
-          chuDeId: nd.chuDeId,
-          dang: 'NLC',
-          muc: lvl,
-          cauSo: nlcCounter,
-          diem: luat.nlcPrice,
-          maYCCD: yccdCodes.length > 0 ? [yccdCodes[i % yccdCodes.length]] : [],
-          nguon: `Nguồn tài liệu ${nd.noiDung.ten}`,
-        });
-        nlcCounter++;
-      }
-    });
-  });
-
-  // 2. Distribute DS (True/False big questions)
-  (['Biet', 'Hieu', 'VanDung'] as CognitiveLevel[]).forEach((lvl) => {
-    const totalBigQ = dsDist[lvl];
-    if (totalBigQ <= 0) return;
-
-    const availableNoiDung = levelContentMap[lvl];
-    if (availableNoiDung.length === 0) return;
-
-    const items = availableNoiDung.map((nd) => ({
-      id: nd.noiDung.id,
-      weight: nd.noiDung.trongSo || nd.noiDung.yccd.length || 1,
-    }));
-
-    const allocated = largestRemainderAllocation(totalBigQ, items);
-
-    availableNoiDung.forEach((nd) => {
-      const bigCount = allocated[nd.noiDung.id] || 0;
-      const matchingYccd = nd.noiDung.yccd.filter((y) => {
-        if (lvl === 'Biet') return y.mucToiDa === 'Biet' || y.mucToiDa === 'Hieu' || y.mucToiDa === 'VanDung';
-        if (lvl === 'Hieu') return y.mucToiDa === 'Hieu' || y.mucToiDa === 'VanDung';
-        return y.mucToiDa === 'VanDung';
-      });
-      const yccdCodes = matchingYccd.map((y) => y.ma);
-
-      for (let i = 0; i < bigCount; i++) {
-        const subLabels: Array<'a' | 'b' | 'c' | 'd'> = ['a', 'b', 'c', 'd'];
-        const currentDsNum = dsCounter;
-        subLabels.forEach((label, subIdx) => {
-          cauList.push({
-            id: `DS${currentDsNum}_${label}`,
-            noiDungId: nd.noiDung.id,
-            chuDeId: nd.chuDeId,
-            dang: 'DS',
-            muc: lvl,
-            cauSo: currentDsNum,
-            y: label,
-            diem: luat.dsPricePerSub,
-            maYCCD: yccdCodes.length > 0 ? [yccdCodes[subIdx % yccdCodes.length]] : [],
-            nguon: `Nguồn tài liệu ${nd.noiDung.ten}`,
-          });
-        });
-        dsCounter++;
-      }
-    });
-  });
-
-  // 3. Distribute TLN (Short Answer)
-  if (luat.tlnCount > 0) {
-    (['Biet', 'Hieu', 'VanDung'] as CognitiveLevel[]).forEach((lvl) => {
-      const totalForLevel = tlnDist[lvl];
-      if (totalForLevel <= 0) return;
-
-      const availableNoiDung = levelContentMap[lvl];
-      if (availableNoiDung.length === 0) return;
-
-      const items = availableNoiDung.map((nd) => ({
-        id: nd.noiDung.id,
-        weight: nd.noiDung.trongSo || nd.noiDung.yccd.length || 1,
-      }));
-
-      const allocated = largestRemainderAllocation(totalForLevel, items);
-
-      availableNoiDung.forEach((nd) => {
-        const count = allocated[nd.noiDung.id] || 0;
-        const matchingYccd = nd.noiDung.yccd.filter((y) => {
-          if (lvl === 'Biet') return y.mucToiDa === 'Biet' || y.mucToiDa === 'Hieu' || y.mucToiDa === 'VanDung';
-          if (lvl === 'Hieu') return y.mucToiDa === 'Hieu' || y.mucToiDa === 'VanDung';
-          return y.mucToiDa === 'VanDung';
-        });
-        const yccdCodes = matchingYccd.map((y) => y.ma);
-
-        for (let i = 0; i < count; i++) {
-          cauList.push({
-            id: `TLN${tlnCounter}`,
-            noiDungId: nd.noiDung.id,
-            chuDeId: nd.chuDeId,
-            dang: 'TLN',
-            muc: lvl,
-            cauSo: tlnCounter,
-            diem: luat.tlnPrice,
-            maYCCD: yccdCodes.length > 0 ? [yccdCodes[i % yccdCodes.length]] : [],
-            nguon: `Nguồn tài liệu ${nd.noiDung.ten}`,
-          });
-          tlnCounter++;
-        }
-      });
-    });
-  }
-
-  // 4. Distribute TL (Essay)
-  (['Biet', 'Hieu', 'VanDung'] as CognitiveLevel[]).forEach((lvl) => {
-    const totalForLevel = tlDist[lvl];
-    if (totalForLevel <= 0) return;
-
-    const availableNoiDung = levelContentMap[lvl];
-    if (availableNoiDung.length === 0) return;
-
-    const items = availableNoiDung.map((nd) => ({
-      id: nd.noiDung.id,
-      weight: nd.noiDung.trongSo || nd.noiDung.yccd.length || 1,
-    }));
-
-    const allocated = largestRemainderAllocation(totalForLevel, items);
-
-    availableNoiDung.forEach((nd) => {
-      const count = allocated[nd.noiDung.id] || 0;
-      const matchingYccd = nd.noiDung.yccd.filter((y) => {
-        if (lvl === 'Biet') return y.mucToiDa === 'Biet' || y.mucToiDa === 'Hieu' || y.mucToiDa === 'VanDung';
-        if (lvl === 'Hieu') return y.mucToiDa === 'Hieu' || y.mucToiDa === 'VanDung';
-        return y.mucToiDa === 'VanDung';
-      });
-      const yccdCodes = matchingYccd.map((y) => y.ma);
-
-      for (let i = 0; i < count; i++) {
-        cauList.push({
-          id: `TL${tlCounter}`,
-          noiDungId: nd.noiDung.id,
-          chuDeId: nd.chuDeId,
-          dang: 'TL',
-          muc: lvl,
-          cauSo: tlCounter,
-          diem: luat.tlPrice,
-          maYCCD: yccdCodes.length > 0 ? [yccdCodes[i % yccdCodes.length]] : [],
-          nguon: `Nguồn tài liệu ${nd.noiDung.ten}`,
-        });
-        tlCounter++;
-      }
-    });
-  });
+  const cauList = allocate(chuDeList, luat, solvedDist);
 
   return {
     cauList,

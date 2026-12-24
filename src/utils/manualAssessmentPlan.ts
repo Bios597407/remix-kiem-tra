@@ -6,6 +6,9 @@ const levels: Record<string, CognitiveLevel> = {
   'thông hiểu': 'Hieu', 'vận dụng': 'VanDung',
 };
 
+/** Nguồn ghi ở câu có vị trí do giáo viên tự chốt trong ô yêu cầu cần đạt. */
+export const TEACHER_POSITION = 'Yêu cầu cần đạt do giáo viên nhập';
+
 const lines = (text?: string) => (text || '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
 const normalize = (text: string) => text.normalize('NFC').toLocaleLowerCase('vi-VN');
 
@@ -90,7 +93,7 @@ export function buildManualAssessmentPlan(
     if (ids.has(id)) throw new Error(`Vị trí ${suffix[0].trim()} xuất hiện nhiều lần.`);
     ids.add(id);
     const diem = { NLC: luat.nlcPrice, DS: luat.dsPricePerSub, TLN: luat.tlnPrice, TL: luat.tlPrice }[dang];
-    positions.push({ id, noiDungId: unit.id, chuDeId: topic.id, dang, muc, cauSo, y, diem, maYCCD: [ma], nguon: 'Yêu cầu cần đạt do giáo viên nhập' });
+    positions.push({ id, noiDungId: unit.id, chuDeId: topic.id, dang, muc, cauSo, y, diem, maYCCD: [ma], nguon: TEACHER_POSITION });
   }
 
   const empty = units.find(({ unit }) => !unit.yccd.length);

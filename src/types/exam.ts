@@ -311,6 +311,7 @@ export interface ExamOrigin {
 
 export interface GradeTabState {
   manualPlan?: boolean;
+  periods?: Record<string, number>;   // Số tiết giáo viên đã nhập, theo tên bài
   approvedMatrixRevision?: number;
   approvedSpecRevision?: number;
   examRevision: number;

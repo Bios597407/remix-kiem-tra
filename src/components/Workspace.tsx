@@ -37,6 +37,7 @@ import MathRenderer from '../utils/mathRenderer';
 import { buildStudyGuide, generateAIStudyGuide } from '../utils/studyGuideBuilder';
 import { useToast } from './Toast';
 import OfficialMatrixTable from './OfficialMatrixTable';
+import PeriodsBar from './PeriodsBar';
 import OfficialSpecificationTable from './OfficialSpecificationTable';
 import InteractiveMatrixDashboard from './InteractiveMatrixDashboard';
 import {
@@ -65,6 +66,7 @@ interface WorkspaceProps {
   activeTab: 'exam' | 'answers' | 'rubric' | 'matrix' | 'spec' | 'study_guide' | 'comparison';
   onTabChange: (tab: 'exam' | 'answers' | 'rubric' | 'matrix' | 'spec' | 'study_guide' | 'comparison') => void;
   onUpdateCauList?: (updated: CauItem[]) => void;
+  onApplyPeriods?: (periods: Record<string, number>) => void;
   onPrint: (type: 'exam' | 'answers' | 'matrix' | 'spec' | 'study_guide' | 'full', examCode?: string) => void;
   onOpenStandardExporter?: () => void;
   onConfigChange?: (updated: ExamConfig) => void;
@@ -95,6 +97,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   activeTab,
   onTabChange,
   onUpdateCauList,
+  onApplyPeriods,
   onPrint,
   onOpenStandardExporter,
   onConfigChange,
@@ -460,6 +463,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           </button>
           {!!planReview.errors.length && <span>Kiểm các mục {planReview.errors.join(', ')} trước khi duyệt.</span>}
         </div>
+      )}
+
+      {activeTab === 'matrix' && onApplyPeriods && cauList.length > 0 && (
+        <PeriodsBar chuDeList={chuDeList} cauList={cauList} hasExam={questions.length > 0} onApply={onApplyPeriods} />
       )}
 
       {/* Tab Content 1: MA TRẬN ĐỀ KIỂM TRA (VỚI BẢNG CÂU & AUDIT) */}

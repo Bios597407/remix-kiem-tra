@@ -395,7 +395,8 @@ ${structure}
   const essayJsonInstruction = essayGroups.length ? `
 TỰ LUẬN THEO TỪNG Ý (chỉ áp dụng part4):
 - Mỗi câu lớn là một đối tượng JSON. Trường "question" chỉ ghi dữ kiện chung hoặc để trống.
-- Bắt buộc dùng "essayParts": [{"positionId": "mã vị trí trong bảng", "question": "câu hỏi riêng của ý", "answer": "đáp án và hướng dẫn chấm riêng của ý"}].
+- Câu tự luận KHÔNG có mã trong danh sách dưới đây là câu nguyên: dùng "rubric" như bình thường, không dùng "essayParts".
+- Câu có mã trong danh sách bắt buộc dùng "essayParts": [{"positionId": "mã vị trí trong bảng", "question": "câu hỏi riêng của ý", "answer": "đáp án và hướng dẫn chấm riêng của ý"}].
 - Dùng chính xác các mã sau, theo đúng thứ tự câu; mỗi mã đúng một lần. Giáo viên đã chốt điểm cho từng mã, hệ thống tự gán điểm.
 ${essayGroups.map(group => group.map(position => `${position.y}) ${position.id}`).join(', ')).join('\n')}
 ` : '';

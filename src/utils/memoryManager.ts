@@ -53,3 +53,7 @@ export async function getCachedFileAsBase64(id: string): Promise<{ base64: strin
     reader.readAsDataURL(file);
   });
 }
+
+/** Dùng cho tự lưu: đọc và trả lại các tệp gốc sau khi tải lại trang. */
+export const allCachedFiles = (): Array<[string, File]> => [...FILE_OBJECT_CACHE];
+export const restoreCachedFile = (id: string, file: File) => { FILE_OBJECT_CACHE.set(id, file); };

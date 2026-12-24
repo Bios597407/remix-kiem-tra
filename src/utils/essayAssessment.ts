@@ -12,6 +12,7 @@ export function groupedEssayPositions(plan: CauItem[] = []): CauItem[][] {
   }
   return [...groups.entries()]
     .sort(([a], [b]) => a - b)
+    .filter(([, group]) => group.some((position) => position.y))     // câu nguyên (không chia ý) chấm theo rubric thường
     .map(([, group]) => group.sort((a, b) => (a.y ?? '').localeCompare(b.y ?? '')));
 }
 
@@ -62,9 +63,11 @@ export function applyEssayPlan(questions: QuestionItem[], groups: CauItem[][]): 
 export function essayReleaseError(questions: QuestionItem[], plan?: CauItem[]): string | undefined {
   const groups = groupedEssayPositions(plan);
   const essays = questions.filter((q) => q.part === 'part4' || q.type === 'essay');
-  if (groups.length && essays.length !== groups.length) {
-    return `Tự luận chưa đủ ${groups.length} câu theo đặc tả.`;
+  const planned = new Set((plan ?? []).filter((p) => p.dang === 'TL').map((p) => p.cauSo ?? 0)).size;
+  if (groups.length && essays.length !== planned) {
+    return `Tự luận chưa đủ ${planned} câu theo đặc tả.`;
   }
+  let whole = planned - groups.length;      // số câu nguyên, không chia ý
   const remainingGroups = new Map(groups.map((group) => [group[0].id, group]));
   for (const [index, question] of essays.entries()) {
     const prefix = `Tự luận Câu ${index + 1}`;
@@ -75,7 +78,8 @@ export function essayReleaseError(questions: QuestionItem[], plan?: CauItem[]): 
     const expectedBlock = group ? group.map((p, i) => `${p.y}) ${parts[i]?.question?.trim() ?? ''}`).join('\n') : '';
     const trimmedQuestion = question.question.trimEnd();
     const textOk = trimmedQuestion === expectedBlock || trimmedQuestion.endsWith(`\n${expectedBlock}`);
-    if (groups.length && (!group || parts.length !== group.length || rubric.length !== group.length || group.some((p, i) =>
+    if (groups.length && !group && !parts.length && whole > 0) whole--;
+    else if (groups.length && (!group || parts.length !== group.length || rubric.length !== group.length || group.some((p, i) =>
       parts[i]?.positionId !== p.id || !parts[i]?.question?.trim() ||
       rubric[i].step !== p.y || cents(rubric[i].point) !== cents(p.diem)
       || !rubric[i].detail.startsWith(`${p.y}) `)

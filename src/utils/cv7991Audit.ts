@@ -81,7 +81,14 @@ export function runCv7991Audit(
   const dsActualSub = cauList.filter((c) => c.dang === 'DS').length; // sub-items count
   const dsActualBig = Math.ceil(dsActualSub / (luat.dsSubItems || 4));
   const tlnActual = cauList.filter((c) => c.dang === 'TLN').length;
-  const tlActual = cauList.filter((c) => c.dang === 'TL').length;
+  // Tính theo "câu": một câu tự luận chia ý a, b vẫn là một câu, điểm bằng tổng các ý
+  const tlItems = cauList.filter((c) => c.dang === 'TL');
+  const tlGroups = new Map<string, number>();
+  tlItems.forEach((c) => {
+    const key = luat.tlUnit === 'cau' && c.cauSo && c.y ? `Câu ${c.cauSo}` : c.id;
+    tlGroups.set(key, (tlGroups.get(key) ?? 0) + c.diem);
+  });
+  const tlActual = tlGroups.size;
 
   const expectedDsSub = luat.dsCount * (luat.dsSubItems || 4);
   const k3Passed =
@@ -117,11 +124,18 @@ export function runCv7991Audit(
     let expectedUnit = luat.nlcPrice;
     if (c.dang === 'DS') expectedUnit = luat.dsPricePerSub;
     else if (c.dang === 'TLN') expectedUnit = luat.tlnPrice;
-    else if (c.dang === 'TL') expectedUnit = luat.tlPrice;
+    else if (c.dang === 'TL') return;
 
     if (Math.abs(c.diem - expectedUnit) > 0.001) {
       k4Passed = false;
       k4Msg = `Câu ${c.id} dạng ${c.dang} có điểm ${c.diem}đ khác đơn giá quy định ${expectedUnit}đ.`;
+    }
+  });
+
+  tlGroups.forEach((diem, key) => {
+    if (Math.abs(diem - luat.tlPrice) > 0.001) {
+      k4Passed = false;
+      k4Msg = `${key} dạng TL có điểm ${diem}đ khác đơn giá quy định ${luat.tlPrice}đ.`;
     }
   });
 

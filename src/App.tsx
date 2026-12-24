@@ -28,11 +28,12 @@ import { generateExamQuestions } from './services/aiGenerator';
 import { bindToSlot, examPlanError, examSlots } from './utils/examPlan';
 import { essayReleaseError } from './utils/essayAssessment';
 import { generateCauAllocation } from './utils/cv7991Engine';
-import { buildManualAssessmentPlan } from './utils/manualAssessmentPlan';
+import { TEACHER_POSITION, buildManualAssessmentPlan } from './utils/manualAssessmentPlan';
 import { runCv7991Audit } from './utils/cv7991Audit';
 import { initializeAndClearModelCache } from './utils/geminiModels';
 import { downloadStandaloneSingleFileHtml } from './utils/singleFileBundle';
 import { releaseCachedFile } from './utils/memoryManager';
+import { saveDraft, type Draft } from './utils/draftStore';
 import FigureLibrary from './components/FigureLibrary';
 import {
   SAMPLE_CHUDE_LIST,
@@ -158,19 +159,19 @@ function updateExamInputs(previous: GradeTabState, next: GradeTabState): GradeTa
   };
 }
 
-export default function App() {
+export default function App({ draft }: { draft?: Draft }) {
   // Global Model Cache Cleaning
   useEffect(() => {
     initializeAndClearModelCache();
   }, []);
 
   // Multi-Grade Parallel Tabs State (Isolated State per Tab)
-  const [gradeLevel, setGradeLevel] = useState<GradeLevel>('THPT');
-  const [activeGrade, setActiveGrade] = useState<string>('12');
-  const [activeTabs, setActiveTabs] = useState<string[]>(['12']);
+  const [gradeLevel, setGradeLevel] = useState<GradeLevel>(draft?.gradeLevel ?? 'THPT');
+  const [activeGrade, setActiveGrade] = useState<string>(draft?.activeGrade ?? '12');
+  const [activeTabs, setActiveTabs] = useState<string[]>(draft?.activeTabs ?? ['12']);
 
   // Grade Tab States Map
-  const [tabStates, setTabStates] = useState<Record<string, GradeTabState>>(() => ({
+  const [tabStates, setTabStates] = useState<Record<string, GradeTabState>>(() => draft?.tabStates ?? ({
     '12': createDefaultTabState('12'),
   }));
   const latestTabs = useRef(tabStates);
@@ -188,7 +189,7 @@ export default function App() {
   const currentTabState = tabStates[activeGrade] || createDefaultTabState(activeGrade);
 
   // Hình SGK đi theo tài liệu, nên chuyển tài liệu sang khối khác thì hình đi theo
-  const [allFigures, setAllFigures] = useState<SgkFigure[]>([]);
+  const [allFigures, setAllFigures] = useState<SgkFigure[]>(draft?.figures ?? []);
   const tabFigures = useMemo(() => {
     const ids = new Set((currentTabState.uploadedDocs || []).map((d) => d.id));
     return allFigures.filter((f) => ids.has(f.docId));
@@ -392,8 +393,14 @@ export default function App() {
     toast.success(`Đã sao chép ${sourceDocs.length} tài liệu từ Khối ${fromGrade} sang Khối ${activeGrade}!`);
   };
 
-  // Auto-generate or update "cau" allocation when chuDeList or luat changes
+  // Dựng ma trận khi nội dung hoặc cấu trúc đổi; mở lại trang hay chuyển khối thì giữ nguyên ma trận đang có
+  const allocated = useRef(new Map(Object.entries(tabStates).filter(([, tab]) => tab.cauList.length)
+    .map(([grade, tab]) => [grade, { chuDeList: tab.chuDeList, luat: tab.luat }])));
   useEffect(() => {
+    const { chuDeList, luat } = currentTabState;
+    const last = allocated.current.get(activeGrade);
+    if (last?.chuDeList === chuDeList && last.luat === luat) return;
+    allocated.current.set(activeGrade, { chuDeList, luat });
     if (!currentTabState.manualPlan && currentTabState.chuDeList.length > 0) {
       const alloc = generateCauAllocation(currentTabState.chuDeList, currentTabState.luat || DEFAULT_LUAT);
       updateCurrentTabState((prev) => ({
@@ -417,6 +424,31 @@ export default function App() {
       }
     );
   }, [currentTabState?.chuDeList, currentTabState?.cauList, currentTabState?.luat, activeGrade, currentTabState?.subject, currentTabState.examOrigin]);
+
+  // Tự lưu vào trình duyệt này: tải lại trang hoặc lỡ đóng tab không mất bài
+  const [saveNote, setSaveNote] = useState(draft ? 'Đã mở lại bài đang làm dở.' : '');
+  const pendingSave = useRef<(() => void) | undefined>(undefined);
+  const untouched = useRef(true);
+  useEffect(() => {
+    if (untouched.current) { untouched.current = false; return; }
+    const run = () => {
+      pendingSave.current = undefined;
+      saveDraft({ gradeLevel, activeGrade, activeTabs, tabStates, figures: allFigures })
+        .then(() => setSaveNote(`Đã tự lưu lúc ${new Date().toLocaleTimeString('vi-VN', { hour: '2-digit', minute: '2-digit' })}.`))
+        .catch((error) => {
+          console.warn('Tự lưu lỗi:', error);
+          setSaveNote('CHƯA tự lưu được trên trình duyệt này. Hãy tải file Word trước khi đóng trang.');
+        });
+    };
+    pendingSave.current = run;
+    const timer = setTimeout(run, 500);
+    return () => clearTimeout(timer);
+  }, [gradeLevel, activeGrade, activeTabs, tabStates, allFigures]);
+  useEffect(() => {
+    const flush = () => { if (document.visibilityState === 'hidden') pendingSave.current?.(); };
+    document.addEventListener('visibilitychange', flush);
+    return () => document.removeEventListener('visibilitychange', flush);
+  }, []);
 
   // Generation progress state
   const [isGenerating, setIsGenerating] = useState(false);
@@ -484,6 +516,8 @@ export default function App() {
     try {
       const luat = currentTabState.luat;
       const plan = buildManualAssessmentPlan(config, luat);
+      // Giữ số tiết đã nhập khi dựng lại ma trận
+      plan.topics.forEach((topic) => topic.noiDung.forEach((unit) => { unit.trongSo = currentTabState.periods?.[unit.ten] ?? unit.trongSo; }));
       const allocation = plan.positions ? { cauList: plan.positions, unsolvableReason: undefined }
         : generateCauAllocation(plan.topics, luat);
       if (!allocation.cauList.length) throw new Error(allocation.unsolvableReason || 'Chưa phân bổ được câu hỏi.');
@@ -502,10 +536,24 @@ export default function App() {
       }));
       toast.success(plan.positions
         ? 'Đã dựng ma trận theo vị trí câu/ý đã nhập.'
-        : 'Đã dựng ma trận dự thảo với trọng số bằng nhau. Kiểm tra phân bổ trước khi duyệt.');
+        : 'Đã dựng ma trận, điểm chia theo số tiết từng bài. Kiểm tra số tiết và phân bổ trước khi duyệt.');
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Chưa dựng được ma trận.');
     }
+  };
+
+  // Ma trận do giáo viên tự ghi vị trí từng câu thì không chia lại theo số tiết
+  const canApplyPeriods = !(currentTabState.manualPlan && currentTabState.cauList.some((c) => c.nguon === TEACHER_POSITION));
+  const handleApplyPeriods = (periods: Record<string, number>) => {
+    const chuDeList = currentTabState.chuDeList.map((topic) => ({
+      ...topic, noiDung: topic.noiDung.map((unit) => ({ ...unit, trongSo: periods[unit.id] ?? unit.trongSo })),
+    }));
+    const { cauList, unsolvableReason } = generateCauAllocation(chuDeList, currentTabState.luat);
+    updateCurrentTabState((prev) => ({
+      ...prev, chuDeList, cauList, unsolvableReason,
+      periods: { ...prev.periods, ...Object.fromEntries(chuDeList.flatMap((topic) => topic.noiDung.map((unit) => [unit.ten, unit.trongSo]))) },
+    }));
+    toast.success('Đã chia lại ma trận theo số tiết. Kiểm tra rồi duyệt lại.');
   };
 
   const approveMatrix = () => {
@@ -633,6 +681,7 @@ export default function App() {
         />
 
         <main className="flex-1 max-w-[1720px] w-full mx-auto p-3 sm:p-5 lg:p-6 space-y-6">
+          {saveNote && <p role="status" aria-live="off" className="no-print -mb-3 text-right text-xs text-slate-600">{saveNote}</p>}
           {/* Top Section: App Configuration & Workflow arranged Horizontally */}
           <section id="config-section" className="w-full">
             <ConfigPanel
@@ -722,6 +771,7 @@ export default function App() {
               questions={currentTabState.generatedQuestions || []}
               activeTab={workspaceTab}
               onTabChange={setWorkspaceTab}
+              onApplyPeriods={canApplyPeriods ? handleApplyPeriods : undefined}
               onUpdateCauList={(updated) => {
                 updateCurrentTabState((prev) => ({
                   ...prev,

@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { RotateCcw, AlertTriangle } from 'lucide-react';
+import { clearDraft } from '../utils/draftStore';
 
 interface Props {
   children?: ReactNode;
@@ -25,12 +26,11 @@ export class ErrorBoundary extends Component<Props, State> {
     console.error('Uncaught error:', error, errorInfo);
   }
 
-  private handleReset = () => {
-    // Clear potentially corrupted local storage keys but keep config/API key if possible
-    // Only clear questions which is the most likely cause of render crashes
-    localStorage.removeItem('exam_ai_questions_v2');
-    this.setState({ hasError: false, error: null });
-    window.location.reload();
+  private handleReset = () => window.location.reload();
+
+  /** Bản lưu hỏng làm trang lỗi lặp lại: bỏ bản lưu, giữ nguyên mã API. */
+  private handleClear = () => {
+    clearDraft().catch(() => undefined).finally(() => window.location.reload());
   };
 
   public render() {
@@ -50,7 +50,7 @@ export class ErrorBoundary extends Component<Props, State> {
               <h2 className="text-2xl font-black text-slate-900 tracking-tight">Ôi! Có lỗi xảy ra rồi</h2>
               <p className="text-slate-600 font-medium">
                 Giao diện bị sập do dữ liệu trả về không tương thích hoặc lỗi xử lý bộ nhớ. 
-                Đừng lo lắng, các thiết lập của bạn vẫn được an toàn.
+                Bài đang làm vẫn còn trong bản tự lưu. Hãy thử lại trước; chỉ xóa bản lưu nếu lỗi lặp lại.
               </p>
               {this.state.error && (
                 <div className="mt-4 p-3 bg-slate-100 rounded-lg text-left overflow-auto max-h-32">
@@ -66,7 +66,10 @@ export class ErrorBoundary extends Component<Props, State> {
               className="inline-flex items-center space-x-2 px-6 py-3 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl shadow-lg transition-all transform hover:scale-105 active:scale-95"
             >
               <RotateCcw className="h-5 w-5" />
-              <span>Khôi phục giao diện & Thử lại</span>
+              <span>Tải lại và thử lại</span>
+            </button>
+            <button type="button" onClick={this.handleClear} className="block mx-auto text-sm font-semibold text-red-700 underline">
+              Xóa bản lưu và mở lại từ đầu
             </button>
           </div>
         </div>
