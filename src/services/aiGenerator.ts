@@ -62,7 +62,7 @@ export async function generateExamQuestions(
 
   if (!activeApiKey) {
     throw new Error(
-      'Chưa thể kết nối tới Google AI Studio! Vui lòng nhấn nút "🔑 Cấu hình API Key" trên thanh Header để nhập Gemini API Key cá nhân.'
+      'Chưa thể kết nối tới Google AI Studio! Mở "Thêm" ở góc trên, chọn "Mã Gemini" để nhập mã.'
     );
   }
 
@@ -130,13 +130,7 @@ async function generateByPlan(
     for (const [slot, question] of matchToSlots(raw, missing)) {
       if (!question) { problems.push(`${slotLabel(slot)}: chưa có trong đề`); continue; }
       try {
-        const bound = bindToSlot(question, slot, chuDeList);
-        const figureId = String((question as QuestionItem & { figureId?: string }).figureId ?? '').trim();
-        bound.figure = figures.find((f) => f.id === figureId);
-        if (figureId && !bound.figure) throw new Error(`${slotLabel(slot)}: dùng hình "${figureId}" không có trong danh sách hình đã duyệt`);
-        const flaw = draftFlaw(bound, [...done.values()]);
-        if (flaw) throw new Error(`${slotLabel(slot)}: ${flaw}`);
-        done.set(slot.key, bound);
+        done.set(slot.key, acceptDraft(question, slot, chuDeList, figures, [...done.values()]));
       } catch (error) {
         problems.push(error instanceof Error ? error.message : String(error));
       }
@@ -148,6 +142,49 @@ async function generateByPlan(
     : examPlanError(questions, cauList, chuDeList) ?? essayReleaseError(questions, cauList);
   if (error) throw new Error(error);
   return questions;
+}
+
+/** Nhận một câu AI vừa viết: gắn vào vị trí ma trận, gắn hình, soi lỗi. Ném lỗi nếu chưa dùng được. */
+function acceptDraft(question: QuestionItem, slot: ExamSlot, chuDeList: ChuDeItem[], figures: SgkFigure[], others: QuestionItem[]): QuestionItem {
+  const bound = bindToSlot(question, slot, chuDeList);
+  const figureId = String((question as QuestionItem & { figureId?: string }).figureId ?? '').trim();
+  bound.figure = figures.find((f) => f.id === figureId);
+  if (figureId && !bound.figure) throw new Error(`${slotLabel(slot)}: dùng hình "${figureId}" không có trong danh sách hình đã duyệt`);
+  const flaw = draftFlaw(bound, others);
+  if (flaw) throw new Error(`${slotLabel(slot)}: ${flaw}`);
+  return bound;
+}
+
+/** Viết lại đúng một câu: giữ nguyên vị trí, bài, mức và điểm trong ma trận; không lặp lại câu nào đang có. */
+export async function rewriteQuestion(
+  config: ExamConfig, apiKey: string, planId: string, questions: QuestionItem[],
+  cauList: CauItem[], chuDeList: ChuDeItem[], luat?: LuatConfig,
+): Promise<QuestionItem> {
+  const slot = examSlots(cauList).find((s) => s.key === planId);
+  if (!slot) throw new Error('Không tìm thấy vị trí của câu này trong ma trận.');
+  const key = resolveApiKey(apiKey);
+  if (!key) throw new Error('Cần mã Gemini để đổi câu. Mở "Thêm", chọn "Mã Gemini".');
+  // Câu cũ vẫn nằm trong danh sách để không viết lại y như cũ, nhưng nhường lại hình của nó
+  const others = questions.map((q) => (q.planId === planId ? { ...q, figure: undefined } : q));
+  const figures = (config.figures ?? []).filter((f) => !others.some((q) => q.figure?.id === f.id));
+  let problems: string[] = [];
+  try {
+    for (let round = 0; round < 3; round++) {
+      const raw = await callGeminiAPI(config, key, false, slot.items, chuDeList, luat, {
+        fullPlan: cauList, figures, written: questions.map((q) => q.question), problems,
+      });
+      const [[, question]] = matchToSlots(raw, [slot]);
+      try {
+        if (!question) throw new Error(`${slotLabel(slot)}: AI chưa trả về câu này`);
+        return { ...acceptDraft(question, slot, chuDeList, figures, others), id: `${planId}_${Date.now()}` };
+      } catch (error) {
+        problems = [error instanceof Error ? error.message : String(error)];
+      }
+    }
+  } catch (error) {
+    throw new Error(translateErrorToVietnamese(error instanceof Error ? error.message : String(error)));
+  }
+  throw new Error(`${problems[0]}. Câu cũ vẫn giữ nguyên.`);
 }
 
 /** Lỗi máy nhận ra được theo nguyên tắc 3 và 6: nhắc tới hình không có trong đề, hoặc trùng câu đã soạn. */

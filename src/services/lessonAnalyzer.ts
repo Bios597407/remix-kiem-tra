@@ -24,6 +24,8 @@ export interface StructuredExtractionResult {
   mon: string;
   textbook: string;
   chuDeList: ChuDeItem[];
+  /** AI không đọc được bài nào: danh sách chỉ là câu chữ chung chung theo tên tệp. */
+  generic?: boolean;
   rawTopicsStr: string;
   rawOutcomesStr: string;
   readingPassageStr: string;
@@ -269,7 +271,8 @@ TRẢ VỀ DUY NHẤT MỘT JSON OBJECT CÓ CẤU TRÚC:
       }));
 
     // Smart Fallback if chuDeList is empty or extraction returned unparseable JSON
-    if (chuDeList.length === 0) {
+    const generic = chuDeList.length === 0;
+    if (generic) {
       const defaultName = docs[0]?.name ? docs[0].name.replace(/\.[^/.]+$/, '').trim() : 'Bài học trích xuất từ tài liệu';
       chuDeList = [
         {
@@ -331,6 +334,7 @@ TRẢ VỀ DUY NHẤT MỘT JSON OBJECT CÓ CẤU TRÚC:
       mon: finalMon,
       textbook: finalTextbook,
       chuDeList,
+      generic,
       rawTopicsStr: cleanTopics.join('\n'),
       rawOutcomesStr: cleanOutcomes.join('\n'),
       readingPassageStr: docs.map((d) => d.content || '').join('\n\n'),
@@ -343,6 +347,7 @@ TRẢ VỀ DUY NHẤT MỘT JSON OBJECT CÓ CẤU TRÚC:
       khoi: String(heuristic.grade || config.grade || '12'),
       mon: normalizeSubject(heuristic.subject || config.subject || 'Toán học'),
       textbook: normalizeTextbook(heuristic.textbook || config.textbook || 'Kết nối tri thức với cuộc sống'),
+      generic: true,
       chuDeList: [
         {
           id: 'CD1',

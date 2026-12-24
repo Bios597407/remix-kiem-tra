@@ -9,17 +9,14 @@ interface FigureLibraryProps {
   figures: SgkFigure[];
   apiKey: string;
   onChange: (update: (figures: SgkFigure[]) => SgkFigure[]) => void;
-  onUpload: () => void;
+  /** Thêm tệp chỉ để lấy hình, không đụng tới ma trận. */
+  onAttach: (files: File[]) => void;
 }
 
-const button = 'rounded-lg border px-3 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
-const plain = `${button} border-slate-300 bg-white text-slate-800 hover:bg-slate-50`;
-const primary = `${button} border-indigo-700 bg-indigo-700 text-white hover:bg-indigo-800`;
-const field = 'rounded border border-slate-300 bg-white px-2 py-1 text-xs text-slate-900';
 const MAX_PAGES = 40;
 
 /** Bộ hình SGK: cắt tự động hoặc cắt tay, giáo viên duyệt từng hình trước khi AI được dùng. */
-export const FigureLibrary: React.FC<FigureLibraryProps> = ({ docs, figures, apiKey, onChange, onUpload }) => {
+export const FigureLibrary: React.FC<FigureLibraryProps> = ({ docs, figures, apiKey, onChange, onAttach }) => {
   const toast = useToast();
   const sources = useMemo(() => figureDocs(docs), [docs]);
   const [docId, setDocId] = useState('');
@@ -40,14 +37,17 @@ export const FigureLibrary: React.FC<FigureLibraryProps> = ({ docs, figures, api
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc?.id]);
 
+  const attach = (primary: boolean) => (
+    <>
+      <input id="tep-lay-hinh" type="file" multiple hidden accept=".pdf,.docx,.png,.jpg,.jpeg,.webp" onChange={(e) => { onAttach([...(e.target.files ?? [])]); e.target.value = ''; }} />
+      <button type="button" className={primary ? 'btn' : 'link'} disabled={!!busy} onClick={() => document.getElementById('tep-lay-hinh')?.click()}>{primary ? 'Tải SGK để lấy hình' : 'Thêm tệp khác'}</button>
+    </>
+  );
   if (!doc) {
     return (
-      <section aria-label="Hình trong SGK" className="no-print flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-white p-4 shadow-2xs">
-        <div className="mr-auto">
-          <h3 className="text-sm font-black text-slate-900">HÌNH TRONG SGK</h3>
-          <p className="text-xs text-slate-700">Tải SGK lên (PDF, ảnh chụp trang sách hoặc Word) để cắt hình đưa vào đề.</p>
-        </div>
-        <button type="button" className={primary} onClick={onUpload}>Tải SGK để lấy hình</button>
+      <section aria-label="Hình trong SGK" className="drop">
+        {attach(true)}
+        <p className="hint">Chưa có SGK. Tải tệp PDF, Word hoặc ảnh chụp trang sách để cắt hình đưa vào đề.</p>
       </section>
     );
   }
@@ -64,7 +64,7 @@ export const FigureLibrary: React.FC<FigureLibraryProps> = ({ docs, figures, api
         return;
       }
       const key = resolveApiKey(apiKey);
-      if (!key) { toast.error('Cần mã Gemini API để tự tìm hình. Không có mã, Thầy/Cô vẫn cắt tay được bằng nút "Cắt tay".'); return; }
+      if (!key) { toast.error('Tự cắt hình cần mã Gemini (mở "Thêm", chọn "Mã Gemini"). Không có mã thì vẫn dùng được nút "Cắt tay".'); return; }
       const from = Math.max(1, Math.min(range.from, pages));
       const to = Math.max(from, Math.min(range.to, pages, from + MAX_PAGES - 1));
       const { figures: found, errors } = await findFigures(doc, from, to, key, setBusy);
@@ -81,44 +81,46 @@ export const FigureLibrary: React.FC<FigureLibraryProps> = ({ docs, figures, api
   };
 
   return (
-    <section aria-label="Hình trong SGK" className="no-print space-y-3 rounded-xl border border-indigo-200 bg-white p-4 shadow-2xs">
-      <div className="flex flex-wrap items-center gap-2">
-        <h3 className="mr-auto text-sm font-black text-slate-900">HÌNH TRONG SGK <span className="font-semibold text-slate-600">({approved} đã duyệt / {figures.length} hình)</span></h3>
-        <select aria-label="Tài liệu lấy hình" className={`${field} max-w-[260px]`} value={doc.id} onChange={(e) => setDocId(e.target.value)} disabled={!!busy}>
-          {sources.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
-        </select>
+    <section aria-label="Hình trong SGK" style={{ marginTop: 18 }}>
+      <div className="row">
+        {sources.length > 1 ? (
+          <select aria-label="Tài liệu lấy hình" className="box" style={{ width: 'auto', maxWidth: 320 }} value={doc.id} onChange={(e) => setDocId(e.target.value)} disabled={!!busy}>
+            {sources.map((d) => <option key={d.id} value={d.id}>{d.name}</option>)}
+          </select>
+        ) : <b style={{ overflowWrap: 'anywhere' }}>{doc.name}</b>}
         {pages > 1 && (
-          <span className="flex items-center gap-1 text-xs text-slate-700">
-            Trang
-            <input aria-label="Từ trang" type="number" min={1} max={pages} className={`${field} w-16`} value={range.from} onChange={(e) => setRange({ ...range, from: Number(e.target.value) || 1 })} />
+          <span className="row" style={{ gap: 6 }}>
+            trang
+            <input aria-label="Từ trang" type="number" min={1} max={pages} className="box" style={{ width: 72 }} value={range.from} onChange={(e) => setRange({ ...range, from: Number(e.target.value) || 1 })} />
             đến
-            <input aria-label="Đến trang" type="number" min={1} max={pages} className={`${field} w-16`} value={range.to} onChange={(e) => setRange({ ...range, to: Number(e.target.value) || 1 })} />
-            / {pages}
+            <input aria-label="Đến trang" type="number" min={1} max={pages} className="box" style={{ width: 72 }} value={range.to} onChange={(e) => setRange({ ...range, to: Number(e.target.value) || 1 })} />
+            trong {pages} trang
           </span>
         )}
-        <button type="button" className={primary} disabled={!!busy || (canReadPages(doc) && !pages)} onClick={autoCut}>{canReadPages(doc) ? 'Tự cắt hình' : 'Lấy hình trong Word'}</button>
-        {pages > 0 && <button type="button" className={plain} disabled={!!busy} onClick={() => setEditor({ doc, page: Math.max(1, Math.min(range.from, pages)) })}>Cắt tay</button>}
-        {figures.some((f) => !f.approved) && <button type="button" className={plain} disabled={!!busy} onClick={() => onChange((list) => list.map((f) => (figures.some((x) => x.id === f.id) ? { ...f, approved: true } : f)))}>Duyệt tất cả</button>}
       </div>
-      <p role="status" className="text-xs text-slate-700">{busy || (figures.length
-        ? 'AI chỉ được ra câu hỏi trên hình đã duyệt. Bỏ hình mờ, cắt lệch hoặc có chữ lộ đáp án.'
+      <div className="row" style={{ marginTop: 10 }}>
+        <button type="button" className="btn" disabled={!!busy || (canReadPages(doc) && !pages)} onClick={autoCut}>{canReadPages(doc) ? 'Tự cắt hình' : 'Lấy hình trong Word'}</button>
+        {pages > 0 && <button type="button" className="btn" disabled={!!busy} onClick={() => setEditor({ doc, page: Math.max(1, Math.min(range.from, pages)) })}>Cắt tay</button>}
+        {figures.some((f) => !f.approved) && <button type="button" className="btn" disabled={!!busy} onClick={() => onChange((list) => list.map((f) => (figures.some((x) => x.id === f.id) ? { ...f, approved: true } : f)))}>Duyệt tất cả</button>}
+        {attach(false)}
+      </div>
+      <p role="status" className="hint" style={{ marginTop: 10 }}>{busy || (figures.length
+        ? `Đã duyệt ${approved} trong ${figures.length} hình. Bỏ hình mờ, cắt lệch hoặc có chữ lộ đáp án.`
         : `Mỗi lượt tự cắt tối đa ${MAX_PAGES} trang. Nên chọn đúng các trang của bài cần kiểm tra.`)}</p>
 
       {figures.length > 0 && (
-        <ul className="grid grid-cols-2 gap-3 md:grid-cols-3 xl:grid-cols-5">
+        <ul className="figs">
           {figures.map((f) => (
-            <li key={f.id} className={`flex flex-col gap-2 rounded-lg border-2 p-2 ${f.approved ? 'border-emerald-600' : 'border-slate-200'}`}>
-              <img src={f.dataUrl} alt={f.label || `Hình trang ${f.page}`} className="h-32 w-full bg-slate-50 object-contain" />
-              <input aria-label="Tên hình" className={field} value={f.label} placeholder="Số hiệu (vd: Hình 3.2)" onChange={(e) => patch(f.id, { label: e.target.value })} />
-              <input aria-label="Chú thích hình" className={field} value={f.caption} placeholder="Chú thích để AI hiểu hình" onChange={(e) => patch(f.id, { caption: e.target.value })} />
-              <span className="truncate text-xs text-slate-600" title={f.docName}>{f.page ? `Trang ${f.page} · ` : ''}{f.docName}</span>
-              <div className="mt-auto flex flex-wrap items-center gap-2">
-                <label className="mr-auto flex items-center gap-1 text-xs font-bold text-slate-900">
-                  <input type="checkbox" checked={f.approved} onChange={(e) => patch(f.id, { approved: e.target.checked })} /> Duyệt
-                </label>
-                {f.page > 0 && <button type="button" className="text-xs font-semibold text-indigo-700 underline cursor-pointer" onClick={() => setEditor({ doc: docs.find((d) => d.id === f.docId)!, page: f.page, figure: f })}>Sửa khung</button>}
-                <button type="button" className="text-xs font-semibold text-rose-700 underline cursor-pointer" onClick={() => onChange((list) => list.filter((x) => x.id !== f.id))}>Bỏ</button>
+            <li key={f.id} className={f.approved ? 'on' : ''}>
+              <img src={f.dataUrl} alt={f.label || `Hình trang ${f.page}`} />
+              <input aria-label="Tên hình" className="box" value={f.label} placeholder="Số hiệu (vd: Hình 3.2)" onChange={(e) => patch(f.id, { label: e.target.value })} />
+              <input aria-label="Chú thích hình" className="box" value={f.caption} placeholder="Chú thích để AI hiểu hình" onChange={(e) => patch(f.id, { caption: e.target.value })} />
+              <div className="row" style={{ marginTop: 'auto', gap: 0 }}>
+                <label className="chk" style={{ marginRight: 'auto' }}><input type="checkbox" checked={f.approved} onChange={(e) => patch(f.id, { approved: e.target.checked })} /> Duyệt</label>
+                {f.page > 0 && <button type="button" className="link" onClick={() => { const d = docs.find((x) => x.id === f.docId); if (d) setEditor({ doc: d, page: f.page, figure: f }); }}>Sửa khung</button>}
+                <button type="button" className="link bad" onClick={() => onChange((list) => list.filter((x) => x.id !== f.id))}>Bỏ</button>
               </div>
+              <span className="hint">{f.page ? `Trang ${f.page}` : 'Trong tệp Word'}{sources.length > 1 ? `, ${f.docName}` : ''}</span>
             </li>
           ))}
         </ul>
@@ -189,20 +191,20 @@ const CropEditor: React.FC<CropEditorProps> = ({ doc, page: startPage, figure, o
   const ready = !!box && box[2] - box[0] >= 15 && box[3] - box[1] >= 15;
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Cắt hình" className="fixed inset-0 z-50 flex flex-col bg-slate-900/80 p-4">
-      <div className="mx-auto flex w-full max-w-4xl flex-wrap items-center gap-2 rounded-t-xl bg-white p-3">
-        <strong className="mr-auto text-sm text-slate-900">Kéo chuột để vẽ khung quanh hình</strong>
+    <div role="dialog" aria-modal="true" aria-label="Cắt hình" className="modal" style={{ display: 'flex', flexDirection: 'column' }}>
+      <div className="row" style={{ background: '#fff', padding: 12, margin: '0 auto', width: 'min(900px, 100%)', borderRadius: '8px 8px 0 0' }}>
+        <strong style={{ marginRight: 'auto' }}>Kéo để vẽ khung quanh hình</strong>
         {pages > 1 && (
-          <span className="flex items-center gap-2 text-xs text-slate-800">
-            <button type="button" className={plain} disabled={page <= 1} onClick={() => go(page - 1)}>Trang trước</button>
+          <span className="row">
+            <button type="button" className="btn" disabled={page <= 1} onClick={() => go(page - 1)}>Trang trước</button>
             {page} / {pages}
-            <button type="button" className={plain} disabled={page >= pages} onClick={() => go(page + 1)}>Trang sau</button>
+            <button type="button" className="btn" disabled={page >= pages} onClick={() => go(page + 1)}>Trang sau</button>
           </span>
         )}
-        <button type="button" className={plain} onClick={onClose}>Huỷ</button>
-        <button type="button" className={primary} disabled={!ready} onClick={() => box && onSave(page, box)}>Cắt và duyệt hình này</button>
+        <button type="button" className="btn" onClick={onClose}>Huỷ</button>
+        <button type="button" className="go" disabled={!ready} onClick={() => box && onSave(page, box)}>Cắt và duyệt hình này</button>
       </div>
-      <div className="mx-auto w-full max-w-4xl flex-1 overflow-auto rounded-b-xl bg-slate-200 p-3">
+      <div style={{ background: '#dde2df', padding: 12, margin: '0 auto', width: 'min(900px, 100%)', flex: 1, overflow: 'auto', borderRadius: '0 0 8px 8px' }}>
         {error ? <p className="p-6 text-sm text-rose-800">{error}</p> : !image ? <p className="p-6 text-sm text-slate-700">Đang mở trang {page}...</p> : (
           <div
             data-testid="crop-page"

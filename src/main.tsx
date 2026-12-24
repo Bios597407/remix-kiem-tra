@@ -5,6 +5,7 @@ import ErrorBoundary from './components/ErrorBoundary.tsx';
 import { loadDraft } from './utils/draftStore.ts';
 import 'katex/dist/katex.min.css';
 import './index.css';
+import './ui.css';
 
 const root = createRoot(document.getElementById('root')!);
 loadDraft().then((draft) => root.render(

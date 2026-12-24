@@ -32,7 +32,7 @@ export interface HoSoInput {
 }
 
 /** Ghi số thứ tự câu của một ô: NLC/TLN "C1,2"; Đúng–Sai "C1: a,b"; Tự luận "C1, C2a". */
-function codes(type: QuestionType, list: CauItem[]): string[] {
+export function codes(type: QuestionType, list: CauItem[]): string[] {
   const nums = Array.from(new Set(list.map((c) => c.cauSo || 1))).sort((a, b) => a - b);
   const letters = (n: number) => list.filter((c) => (c.cauSo || 1) === n && c.y).map((c) => c.y as string).sort();
   if (type === 'DS') return nums.map((n) => `C${n}: ${letters(n).join(',')}`);
@@ -182,6 +182,9 @@ export function buildHoSoDocument(loai: LoaiHoSo, { chuDeList, cauList, config }
 /** Toàn bộ trang ma trận hoặc đặc tả (tiêu đề, bảng, chú thích) dạng HTML, đọc từ XML đã điền. */
 export const hoSoHtml = (loai: LoaiHoSo, input: HoSoInput) => bodyHtml(buildHoSoDocument(loai, input), 900);
 
+export const hoSoBlob = (loai: LoaiHoSo, input: HoSoInput) => docxBlob(TEMPLATES[loai].url, buildHoSoDocument(loai, input));
+export const hoSoFileName = (loai: LoaiHoSo, input: HoSoInput) => `${TEMPLATES[loai].file}_Lop_${input.config?.grade ?? ''}.docx`;
+
 export async function exportHoSoDocx(loai: LoaiHoSo, input: HoSoInput): Promise<void> {
-  saveBlob(await docxBlob(TEMPLATES[loai].url, buildHoSoDocument(loai, input)), `${TEMPLATES[loai].file}_Lop_${input.config?.grade ?? ''}.docx`);
+  saveBlob(await hoSoBlob(loai, input), hoSoFileName(loai, input));
 }

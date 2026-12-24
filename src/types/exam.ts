@@ -314,6 +314,16 @@ export interface GradeTabState {
   periods?: Record<string, number>;   // Số tiết giáo viên đã nhập, theo tên bài
   approvedMatrixRevision?: number;
   approvedSpecRevision?: number;
+  matrixApprovedAt?: string;          // Ngày in trên dấu "Đã duyệt"
+  specApprovedAt?: string;
+  examApprovedAt?: string;            // Có ngày = đề hiện tại đã duyệt
+  keyApprovedAt?: string;
+  step?: number;                      // Bước đang mở (0–4)
+  seen?: Record<string, boolean>;     // Câu giáo viên đã xem, theo planId
+  shuffleOptions?: ShuffleOptions;    // Cách trộn mã đang dùng, để sửa câu xong trộn lại y như cũ
+  lessonsByHand?: boolean;            // Giáo viên đã tự sửa bài/yêu cầu cần đạt: không tự ghi đè
+  schoolName?: string;
+  academicYear?: string;
   examRevision: number;
   examOrigin?: ExamOrigin;
   examNeedsRegeneration?: boolean;

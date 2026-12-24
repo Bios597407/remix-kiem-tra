@@ -349,7 +349,7 @@ export const slug = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '
   .replace(/[^A-Za-z\d]+/g, '_').replace(/^_|_$/g, '');
 
 export function deFileName(config: ExamConfig, examCode: string, phan: PhanDe = 'full'): string {
-  return `De_kiem_tra_${slug(config.customSubject || config.subject)}_Lop_${config.grade}_Ma_${slug(examCode)}${phan === 'examOnly' ? '_cho_hoc_sinh' : ''}.docx`;
+  return `De_kiem_tra_${slug(config.customSubject || config.subject)}_Lop_${config.grade}_Ma_${slug(examCode)}${phan === 'examOnly' ? '_cho_hoc_sinh' : phan === 'answersOnly' ? '_dap_an' : ''}.docx`;
 }
 
 export async function downloadDe(config: ExamConfig, questions: QuestionItem[], examCode: string, phan: PhanDe = 'full'): Promise<void> {
