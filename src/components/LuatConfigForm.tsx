@@ -1,6 +1,7 @@
 import React from 'react';
 import { LuatConfig, NangLucItem } from '../types/exam';
-import { Plus, Trash2 } from 'lucide-react';
+import { PRESETS } from '../utils/cv7991Engine';
+import { Sparkles, Sliders, Info, Plus, Trash2 } from 'lucide-react';
 
 interface LuatConfigFormProps {
   luat: LuatConfig;
@@ -17,6 +18,14 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
   onChangeNangLuc,
   className = '',
 }) => {
+  const handleSelectPreset = (presetKey: string) => {
+    if (PRESETS[presetKey]) {
+      onChangeLuat({
+        ...PRESETS[presetKey].luat,
+      });
+    }
+  };
+
   const handleAddNangLuc = () => {
     onChangeNangLuc([
       ...nangLucList,
@@ -36,8 +45,56 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
 
   return (
     <div className={`space-y-5 bg-slate-50 border border-slate-200 p-4 rounded-xl ${className}`}>
+      {/* Header */}
+      <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+        <div className="flex items-center gap-2">
+          <Sliders className="w-4 h-4 text-indigo-600" />
+          <h3 className="font-extrabold text-xs uppercase tracking-wider text-slate-800">
+            Cấu trúc Đề thi & Tham số "luat" (Chỉnh sửa được)
+          </h3>
+        </div>
+      </div>
+
+      {/* Preset Selector */}
+      <div className="space-y-2">
+        <label className="block text-[11px] font-bold text-slate-700">
+          Chọn Preset cấu trúc đề mẫu (1-Click):
+        </label>
+        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+          {Object.entries(PRESETS).map(([key, p]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => handleSelectPreset(key)}
+              className={`p-2.5 rounded-lg border text-left transition flex flex-col justify-between ${
+                luat.presetName === key
+                  ? 'border-indigo-600 bg-indigo-50 text-indigo-950 font-bold shadow-xs'
+                  : 'border-slate-200 bg-white hover:bg-slate-100 text-slate-800'
+              }`}
+            >
+              <div className="flex items-center justify-between gap-1 w-full">
+                <span className="text-xs">{p.label}</span>
+                {p.tag && (
+                  <span
+                    className={`text-[9.5px] px-1.5 py-0.5 rounded font-medium ${
+                      p.tag.includes('Phụ lục')
+                        ? 'bg-blue-100 text-blue-800 border border-blue-200'
+                        : p.tag.includes('Suy từ')
+                        ? 'bg-indigo-100 text-indigo-800'
+                        : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {p.tag}
+                  </span>
+                )}
+              </div>
+            </button>
+          ))}
+        </div>
+      </div>
+
       {/* Grid of parameters with Source badges */}
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
         {/* 1. Multiple Choice NLC */}
         <div className="p-3 bg-white rounded-lg border border-slate-200 space-y-2">
           <div className="flex items-center justify-between">
@@ -299,7 +356,6 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
                 />
                 <button
                   type="button"
-                  aria-label={`Bỏ ${nl.ten}`}
                   onClick={() => handleRemoveNangLuc(idx)}
                   className="text-rose-500 hover:text-rose-700 p-1"
                 >
