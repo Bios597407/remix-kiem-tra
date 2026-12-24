@@ -114,6 +114,7 @@ export interface SubStatement {
   statement: string;
   isCorrect: boolean;
   explanation?: string;
+  level?: string;            // Mức độ theo ma trận
 }
 
 export interface RubricStep {
@@ -124,6 +125,7 @@ export interface RubricStep {
 
 export interface QuestionItem {
   id: string;
+  planId?: string;           // Vị trí trong ma trận (VD: NLC1, DS2, TL3)
   part: 'part1' | 'part2' | 'part3' | 'part4';
   partTitle?: string;
   type: 'mcq_single' | 'true_false_group' | 'short_answer' | 'essay' | 'matching' | 'fill_blank';

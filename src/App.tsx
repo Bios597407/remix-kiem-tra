@@ -24,6 +24,7 @@ import {
 } from './types/exam';
 
 import { generateExamQuestions } from './services/aiGenerator';
+import { bindToSlot, examPlanError, examSlots } from './utils/examPlan';
 import { essayReleaseError } from './utils/essayAssessment';
 import { generateCauAllocation } from './utils/cv7991Engine';
 import { buildManualAssessmentPlan } from './utils/manualAssessmentPlan';
@@ -33,7 +34,6 @@ import { downloadStandaloneSingleFileHtml } from './utils/singleFileBundle';
 import { releaseCachedFile } from './utils/memoryManager';
 import {
   SAMPLE_CHUDE_LIST,
-  SAMPLE_CAU_LIST,
   SAMPLE_QUESTIONS_CV7991,
 } from './data/sampleExamCv7991';
 import { generateShuffledCodes } from './utils/examShuffler';
@@ -98,9 +98,11 @@ const DEFAULT_CONFIG: ExamConfig = {
 
 const createDefaultTabState = (grade: string): GradeTabState => {
   const isDefaultDemo = grade === '12';
-  const initialQuestions = isDefaultDemo ? SAMPLE_QUESTIONS_CV7991 : [];
+  // Đề mẫu gắn vào đúng ma trận mà app dựng từ cấu trúc mặc định
+  const demoPlan = isDefaultDemo ? generateCauAllocation(SAMPLE_CHUDE_LIST, DEFAULT_LUAT).cauList : [];
+  const initialQuestions = examSlots(demoPlan).map((slot, i) => bindToSlot(SAMPLE_QUESTIONS_CV7991[i], slot, SAMPLE_CHUDE_LIST));
   const initialCodes = isDefaultDemo
-    ? generateShuffledCodes(SAMPLE_QUESTIONS_CV7991, { variantCount: 4, namingPreset: '101' }, '12')
+    ? generateShuffledCodes(initialQuestions, { variantCount: 4, namingPreset: '101' }, '12')
     : [];
 
   return {
@@ -112,7 +114,7 @@ const createDefaultTabState = (grade: string): GradeTabState => {
     chuDeList: isDefaultDemo ? SAMPLE_CHUDE_LIST : [],
     luat: DEFAULT_LUAT,
     nangLucList: [],
-    cauList: isDefaultDemo ? SAMPLE_CAU_LIST : [],
+    cauList: demoPlan,
     uploadedDocs: [],
     examRevision: 0,
     examOrigin: isDefaultDemo ? { grade, subject: 'Toán học' } : undefined,
@@ -571,14 +573,17 @@ export default function App() {
     }
   };
 
-  const essayError = currentTabState.generatedQuestions.length
-    ? essayReleaseError(currentTabState.generatedQuestions, currentTabState.cauList)
-      || currentTabState.shuffledCodes?.map((code) => essayReleaseError(code.questions, currentTabState.cauList)).find(Boolean)
-    : undefined;
-  const releaseBlocked = !!essayError || currentTabState.generatedQuestions.length === 0
+  // Đề gốc và mọi mã đề đều phải khớp ma trận mới được xuất
+  const planMismatch = useMemo(() => {
+    const { generatedQuestions, shuffledCodes, cauList, chuDeList } = currentTabState;
+    if (!generatedQuestions.length) return undefined;
+    return [generatedQuestions, ...(shuffledCodes ?? []).map((code) => code.questions)]
+      .map((list) => examPlanError(list, cauList, chuDeList) ?? essayReleaseError(list, cauList)).find(Boolean);
+  }, [currentTabState]);
+  const releaseBlocked = !!planMismatch || currentTabState.generatedQuestions.length === 0
     || currentTabState.examOrigin?.grade !== config.grade
     || currentTabState.examOrigin?.subject !== config.subject;
-  const releaseMessage = essayError ?? (currentTabState.examNeedsRegeneration
+  const releaseMessage = planMismatch ?? (currentTabState.examNeedsRegeneration
     ? 'Cấu hình đã thay đổi. Hãy tạo lại đề trước khi xuất.'
     : 'Chưa có câu hỏi. Hãy tạo đề trước khi xuất.');
   const openStandardExporter = () => {

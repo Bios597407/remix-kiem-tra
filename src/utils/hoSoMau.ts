@@ -3,34 +3,26 @@
  * Điền dữ liệu của app vào chính XML của file mẫu; màn hình và file Word dùng chung một kết quả.
  * Khi đổi file mẫu: thay file .docx và giải nén lại word/document.xml thành file .xml cùng tên.
  */
-import JSZip from 'jszip';
+import { W, bodyHtml, docxBlob, kids, saveBlob, setText, sum, texts } from './wordMau';
+import { LEVELS, LEVEL_NAMES, yccdItemsAt } from './examPlan';
 import maTranXml from '../assets/ma-tran-mau.xml?raw';
 import maTranUrl from '../assets/ma-tran-mau.docx?url';
 import dacTaXml from '../assets/dac-ta-mau.xml?raw';
 import dacTaUrl from '../assets/dac-ta-mau.docx?url';
 import type { CauItem, ChuDeItem, CognitiveLevel, ExamConfig, LuatConfig, NoiDungItem, QuestionType } from '../types/exam';
 
-const W = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main';
-const LEVELS: CognitiveLevel[] = ['Biet', 'Hieu', 'VanDung'];
-const kids = (el: Element, name: string) => Array.from(el.children).filter((c) => c.localName === name);
-const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
 const fmt = (v: number) => {
   if (!v) return '';
   const s = String(Math.round(v * 100) / 100);
   return (s.includes('.') ? s : s + '.0').replace('.', ',');
 };
 const pct = (points: number) => String(Math.round(points * 100) / 10).replace('.', ',');
-const texts = (el: Element) => Array.from(el.getElementsByTagNameNS(W, 't'));
-function setText(p: Element, value: string) {
-  texts(p).forEach((t, i) => { t.textContent = i ? '' : value; if (!i) t.setAttribute('xml:space', 'preserve'); });
-}
 
 export type LoaiHoSo = 'maTran' | 'dacTa';
 const TEMPLATES = {
   maTran: { xml: maTranXml, url: maTranUrl, file: 'Ma_tran' },
   dacTa: { xml: dacTaXml, url: dacTaUrl, file: 'Dac_ta' },
 };
-const LEVEL_NAMES = { Biet: 'Biết', Hieu: 'Hiểu', VanDung: 'Vận dụng' };
 
 export interface HoSoInput {
   chuDeList: ChuDeItem[];
@@ -48,19 +40,11 @@ function codes(type: QuestionType, list: CauItem[]): string[] {
   return ['C' + nums.join(',')];
 }
 
-/**
- * YCCĐ ghi dưới một mức của bản đặc tả: các YCCĐ giáo viên xếp ở đúng mức đó.
- * Nội dung có câu ở mức này mà không có YCCĐ cùng mức thì ghi YCCĐ (mức gần nhất) mà các câu đó đang đo.
- */
+/** YCCĐ ghi dưới một mức của bản đặc tả. */
 function yccdAt(nd: NoiDungItem, level: CognitiveLevel, questions: CauItem[]): string[] {
   if (!questions.length) return ['Không đánh giá ở nội dung này.'];
-  const own = nd.yccd.filter((y) => y.mucToiDa === level);
-  if (own.length) return own.map((y) => y.noiDung);
-  const used = nd.yccd.filter((y) => questions.some((q) => q.maYCCD?.includes(y.ma)));
-  const nearest = Math.min(...used.map((y) => LEVELS.indexOf(y.mucToiDa)));
-  return used.length
-    ? used.filter((y) => LEVELS.indexOf(y.mucToiDa) === nearest).map((y) => y.noiDung)
-    : ['(Chưa nhập yêu cầu cần đạt cho mức này)'];
+  const items = yccdItemsAt(nd, level, questions);
+  return items.length ? items.map((y) => y.noiDung) : ['(Chưa nhập yêu cầu cần đạt cho mức này)'];
 }
 
 export function buildHoSoDocument(loai: LoaiHoSo, { chuDeList, cauList, config }: HoSoInput): Document {
@@ -195,69 +179,9 @@ export function buildHoSoDocument(loai: LoaiHoSo, { chuDeList, cauList, config }
   return doc;
 }
 
-const esc = (s: string) => s.replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]!));
-const val = (el: Element | undefined) => el?.getAttributeNS(W, 'val') ?? el?.getAttribute('w:val') ?? '';
-const child = (el: Element | undefined, name: string) => (el ? kids(el, name)[0] : undefined);
-
-function paragraphHtml(p: Element): string {
-  const align = val(child(child(p, 'pPr'), 'jc'));
-  const ind = child(child(p, 'pPr'), 'ind');
-  const twips = (name: string) => (Number(ind?.getAttributeNS(W, name)) || 0) / 20;
-  const indent = ind ? `padding-left:${twips('left')}pt;text-indent:${twips('firstLine') - twips('hanging')}pt;` : '';
-  const runs = Array.from(p.getElementsByTagNameNS(W, 'r')).map((r) => {
-    const rPr = child(r, 'rPr');
-    let html = esc(texts(r).map((t) => t.textContent).join(''));
-    if (!html) return '';
-    const size = Number(val(child(rPr, 'sz')));
-    if (val(child(rPr, 'vertAlign')) === 'superscript') html = `<sup>${html}</sup>`;
-    if (child(rPr, 'b') && val(child(rPr, 'b')) !== '0') html = `<b>${html}</b>`;
-    if (child(rPr, 'i') && val(child(rPr, 'i')) !== '0') html = `<i>${html}</i>`;
-    return size ? `<span style="font-size:${size / 2}pt">${html}</span>` : html;
-  }).join('');
-  return `<p style="margin:0;${indent}text-align:${align === 'both' ? 'justify' : align || 'left'}">${runs || '&nbsp;'}</p>`;
-}
-
-function tableHtml(tbl: Element): string {
-  const widths = kids(kids(tbl, 'tblGrid')[0], 'gridCol').map((g) => Number(g.getAttributeNS(W, 'w') ?? g.getAttribute('w:w')));
-  const total = sum(widths);
-  const rows = kids(tbl, 'tr').map((tr) => {
-    let col = 0;
-    return kids(tr, 'tc').map((tc) => {
-      const pr = child(tc, 'tcPr');
-      const span = Number(val(child(pr, 'gridSpan'))) || 1;
-      const merge = child(pr, 'vMerge');
-      const cell = { tc, pr, col, span, merged: !!merge && val(merge) !== 'restart', rowSpan: 1 };
-      col += span;
-      return cell;
-    });
-  });
-  rows.forEach((row, r) => row.forEach((cell) => {
-    if (cell.merged) return;
-    while (rows[r + cell.rowSpan]?.some((c) => c.col === cell.col && c.merged)) cell.rowSpan++;
-  }));
-  const html = rows.map((row) => '<tr>' + row.filter((c) => !c.merged).map((c) => {
-    const borders = child(c.pr, 'tcBorders');
-    const off = (['top', 'bottom'] as const).filter((side) => val(child(borders, side)) === 'none')
-      .map((side) => `border-${side}-style:hidden;`).join('');
-    const fillColor = child(c.pr, 'shd')?.getAttributeNS(W, 'fill');
-    const bg = fillColor && fillColor !== 'auto' ? `background:#${fillColor};` : '';
-    return `<td colspan="${c.span}" rowspan="${c.rowSpan}" style="border:1px solid #000;padding:2px 4px;vertical-align:middle;${off}${bg}">${kids(c.tc, 'p').map(paragraphHtml).join('')}</td>`;
-  }).join('') + '</tr>').join('');
-  return `<table style="width:100%;min-width:900px;table-layout:fixed;border-collapse:collapse"><colgroup>${widths.map((w) => `<col style="width:${(w / total) * 100}%">`).join('')}</colgroup><tbody>${html}</tbody></table>`;
-}
-
 /** Toàn bộ trang ma trận hoặc đặc tả (tiêu đề, bảng, chú thích) dạng HTML, đọc từ XML đã điền. */
-export function hoSoHtml(loai: LoaiHoSo, input: HoSoInput): string {
-  const body = buildHoSoDocument(loai, input).getElementsByTagNameNS(W, 'body')[0];
-  return Array.from(body.children).map((el) =>
-    el.localName === 'tbl' ? tableHtml(el) : el.localName === 'p' ? paragraphHtml(el) : '').join('');
-}
+export const hoSoHtml = (loai: LoaiHoSo, input: HoSoInput) => bodyHtml(buildHoSoDocument(loai, input), 900);
 
 export async function exportHoSoDocx(loai: LoaiHoSo, input: HoSoInput): Promise<void> {
-  const zip = await JSZip.loadAsync(await (await fetch(TEMPLATES[loai].url)).arrayBuffer());
-  zip.file('word/document.xml', new XMLSerializer().serializeToString(buildHoSoDocument(loai, input)));
-  const blob = await zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
-  const url = URL.createObjectURL(blob);
-  Object.assign(document.createElement('a'), { href: url, download: `${TEMPLATES[loai].file}_Lop_${input.config?.grade ?? ''}.docx` }).click();
-  setTimeout(() => URL.revokeObjectURL(url), 1000);
+  saveBlob(await docxBlob(TEMPLATES[loai].url, buildHoSoDocument(loai, input)), `${TEMPLATES[loai].file}_Lop_${input.config?.grade ?? ''}.docx`);
 }

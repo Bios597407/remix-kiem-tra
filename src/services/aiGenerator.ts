@@ -2,8 +2,8 @@ import { QuestionItem, ExamConfig, CauItem, ChuDeItem, LuatConfig } from '../typ
 import { fetchGeminiWithFallback, extractTextFromGeminiResponse, DEFAULT_MODEL, safeJsonParse } from '../utils/geminiModels';
 import { normalizeExamQuestions, safeString } from '../utils/dataNormalizer';
 import { getCachedFileAsBase64 } from '../utils/memoryManager';
-import { getAllNoiDungList } from '../utils/cv7991Engine';
 import { applyEssayPlan, balanceRubric, essayReleaseError, groupedEssayPositions } from '../utils/essayAssessment';
+import { LEVEL_NAMES, LEVELS, TYPE_NAMES, TYPES, bindToSlot, examPlanError, examSlots, planPrompt, slotLabel, type ExamSlot } from '../utils/examPlan';
 
 export interface GenerationProgressCallback {
   (step: number, message: string): void;
@@ -62,6 +62,11 @@ export async function generateExamQuestions(
   }
 
   try {
+    if (cauList?.length) {
+      const planned = await generateByPlan(config, activeApiKey, isEquivalentMode, cauList, chuDeList ?? [], luat, onProgress);
+      onProgress?.(6, 'Đề đã khớp ma trận. Đang hoàn tất hướng dẫn chấm...');
+      return planned;
+    }
     const generated = await callGeminiAPI(config, activeApiKey, isEquivalentMode, cauList, chuDeList, luat);
     const partOf = (q: QuestionItem) =>
       q.part && ['part1', 'part2', 'part3', 'part4'].includes(q.part) ? q.part
@@ -98,6 +103,61 @@ export async function generateExamQuestions(
   }
 }
 
+/**
+ * Soạn đề theo từng vị trí của ma trận. Câu nào AI bỏ sót hoặc viết chưa dùng được thì chỉ yêu cầu viết lại
+ * đúng câu đó (tối đa 2 lượt bổ sung). Vẫn thiếu thì báo lỗi, không tự điền câu giả.
+ */
+async function generateByPlan(
+  config: ExamConfig, apiKey: string, isEquivalent: boolean, cauList: CauItem[], chuDeList: ChuDeItem[],
+  luat?: LuatConfig, onProgress?: GenerationProgressCallback,
+): Promise<QuestionItem[]> {
+  const slots = examSlots(cauList);
+  const done = new Map<string, QuestionItem>();
+  let problems: string[] = [];
+  for (let round = 0; round < 3 && done.size < slots.length; round++) {
+    const missing = slots.filter((slot) => !done.has(slot.key));
+    if (round) onProgress?.(5, `Đang soạn bổ sung ${missing.length} câu để đủ ma trận (lượt ${round})...`);
+    const raw = await callGeminiAPI(config, apiKey, isEquivalent, missing.flatMap((slot) => slot.items), chuDeList, luat, {
+      fullPlan: cauList, written: [...done.values()].map((q) => q.question), problems,
+    });
+    problems = [];
+    for (const [slot, question] of matchToSlots(raw, missing)) {
+      if (!question) { problems.push(`${slotLabel(slot)}: chưa có trong đề`); continue; }
+      try {
+        done.set(slot.key, bindToSlot(question, slot, chuDeList));
+      } catch (error) {
+        problems.push(error instanceof Error ? error.message : String(error));
+      }
+    }
+  }
+  const questions = slots.map((slot) => done.get(slot.key)).filter((q): q is QuestionItem => !!q)
+    .map((q, i) => ({ ...q, id: `${q.planId}_${Date.now()}_${i}` }));
+  const error = problems.length ? `Đề chưa đúng cấu trúc ma trận: ${problems.slice(0, 4).join('; ')}. Hãy bấm tạo lại.`
+    : examPlanError(questions, cauList, chuDeList) ?? essayReleaseError(questions, cauList);
+  if (error) throw new Error(error);
+  return questions;
+}
+
+/** Ghép câu AI trả về với vị trí ma trận theo positionId; AI quên ghi mã thì chỉ ghép theo thứ tự khi đủ đúng số câu của dạng đó. */
+export function matchToSlots(raw: QuestionItem[], slots: ExamSlot[]): Array<[ExamSlot, QuestionItem | undefined]> {
+  const idOf = (q: QuestionItem) => String((q as QuestionItem & { positionId?: string }).positionId ?? '').trim().toUpperCase();
+  const typeOf = (q: QuestionItem) =>
+    q.type === 'essay' || q.part === 'part4' ? 'TL'
+      : q.type === 'true_false_group' || q.subItems?.length ? 'DS'
+        : q.type === 'short_answer' || q.part === 'part3' ? 'TLN' : 'NLC';
+  const result = new Map<string, QuestionItem>();
+  raw.forEach((q) => {
+    const slot = slots.find((s) => s.key === idOf(q));
+    if (slot && !result.has(slot.key) && typeOf(q) === slot.type) result.set(slot.key, q);
+  });
+  TYPES.forEach((type) => {
+    const list = slots.filter((s) => s.type === type);
+    const same = raw.filter((q) => typeOf(q) === type);
+    if (same.length === list.length && same.every((q) => !idOf(q))) list.forEach((s, i) => result.set(s.key, same[i]));
+  });
+  return slots.map((s) => [s, result.get(s.key)]);
+}
+
 export function translateErrorToVietnamese(errorText: string): string {
   const lower = String(errorText).toLowerCase();
 
@@ -132,7 +192,7 @@ export function translateErrorToVietnamese(errorText: string): string {
   ) {
     return 'Lỗi kết nối mạng internet! Vui lòng kiểm tra lại đường truyền wifi hoặc kết nối mạng của bạn.';
   }
-  if (lower.includes('chưa đúng cấu trúc') || lower.startsWith('tự luận')) {
+  if (lower.includes('chưa đúng cấu trúc') || lower.includes('chưa khớp ma trận') || lower.startsWith('tự luận')) {
     return errorText;
   }
 
@@ -145,7 +205,8 @@ async function callGeminiAPI(
   isEquivalent: boolean,
   cauList?: CauItem[],
   chuDeList?: ChuDeItem[],
-  luat?: LuatConfig
+  luat?: LuatConfig,
+  progress?: { fullPlan: CauItem[]; written: string[]; problems: string[] },
 ): Promise<QuestionItem[]> {
   const p1 = cauList && cauList.length > 0 ? cauList.filter(c => c.dang === 'NLC').length : (luat?.nlcCount ?? config.sectionCounts.part1 ?? 12);
   const p2 = cauList && cauList.length > 0 ? new Set(cauList.filter(c => c.dang === 'DS').map(c => c.cauSo || 1)).size : (luat?.dsCount ?? config.sectionCounts.part2 ?? 4);
@@ -214,50 +275,17 @@ async function callGeminiAPI(
 
   // Question Blueprint from cauList if provided
   let questionBlueprint = '';
-  if (cauList && cauList.length > 0) {
-    const allNoiDung = getAllNoiDungList(chuDeList || []);
-    const ndMap = new Map(allNoiDung.map(n => [n.noiDung.id, n.noiDung]));
-
-    const nlcCau = cauList.filter(c => c.dang === 'NLC');
-    const dsCau = cauList.filter(c => c.dang === 'DS');
-    const tlnCau = cauList.filter(c => c.dang === 'TLN');
-    const tlCau = cauList.filter(c => c.dang === 'TL');
-
+  const slots = examSlots(cauList);
+  if (cauList && slots.length) {
     questionBlueprint = `
-=== DANH SÁCH CHI TIẾT CÂU HỎI THEO BẢNG PHÂN BỔ CODE (BẮT BUỘC KHỚP 100%) ===
-1. PHẦN I (Trắc nghiệm nhiều lựa chọn - ${nlcCau.length} câu):
-${nlcCau.map((c, i) => {
-  const nd = ndMap.get(c.noiDungId);
-  const ndName = nd ? nd.ten : c.noiDungId;
-  const yccdStr = c.maYCCD?.join(', ') || '';
-  return `   - Câu ${i + 1}: Mức ${c.muc}, Nội dung "${ndName}", YCCĐ: [${yccdStr}], Điểm: ${c.diem}đ`;
-}).join('\n')}
+=== DANH SÁCH VỊ TRÍ CÂU THEO MA TRẬN VÀ ĐẶC TẢ ĐÃ DUYỆT (BẮT BUỘC KHỚP 100%) ===
+${planPrompt(slots, progress?.fullPlan ?? cauList, chuDeList || [])}
 
-2. PHẦN II (Trắc nghiệm Đúng - Sai - ${new Set(dsCau.map(c => c.cauSo || 1)).size} câu lớn):
-${Array.from(new Set(dsCau.map(c => c.cauSo || 1))).sort((a,b) => a-b).map(qNum => {
-  const subItems = dsCau.filter(c => (c.cauSo || 1) === qNum);
-  const firstSub = subItems[0];
-  const nd = ndMap.get(firstSub?.noiDungId);
-  const ndName = nd ? nd.ten : firstSub?.noiDungId;
-  const subDesc = subItems.map(s => `ý ${s.y || 'a'}: Mức ${s.muc} (YCCĐ [${s.maYCCD?.join(', ')}])`).join(', ');
-  return `   - Câu ${qNum}: Bối cảnh chung cho 4 nhận định thuộc Nội dung "${ndName}". Chi tiết các ý: ${subDesc}`;
-}).join('\n')}
-
-3. PHẦN III (Trả lời ngắn - ${tlnCau.length} câu):
-${tlnCau.map((c, i) => {
-  const nd = ndMap.get(c.noiDungId);
-  const ndName = nd ? nd.ten : c.noiDungId;
-  return `   - Câu ${i + 1}: Mức ${c.muc}, Nội dung "${ndName}", YCCĐ: [${c.maYCCD?.join(', ')}], Điểm: ${c.diem}đ`;
-}).join('\n')}
-
-4. PHẦN IV (Tự luận - ${p4} câu):
-${tlCau.map((c, i) => {
-  const nd = ndMap.get(c.noiDungId);
-  const ndName = nd ? nd.ten : c.noiDungId;
-  const outcomes = c.maYCCD.map((code) => nd?.yccd.find((item) => item.ma === code)?.noiDung || code);
-  return `   - Câu ${c.cauSo ?? i + 1}${c.y ? ` ý ${c.y} (${c.id})` : ''}: Mức ${c.muc}, Nội dung "${ndName}", YCCĐ: [${outcomes.join('; ')}], Điểm: ${c.diem}đ`;
-}).join('\n')}
-`;
+- Mỗi positionId viết đúng MỘT câu, ghi lại positionId đó trong JSON. Không thêm, không bớt, không đổi dạng.
+- Câu hỏi phải đo đúng nội dung, đúng mức độ và đúng yêu cầu cần đạt ghi ở vị trí đó. Với Đúng – Sai, từng ý theo đúng mức của ý.
+- Không lặp lại kiến thức hoặc số liệu giữa các câu; không để câu này lộ đáp án câu khác.
+- Nếu quy chuẩn chung ở trên khác danh sách này thì làm theo danh sách này.
+${progress?.written.length ? `\nCÁC CÂU ĐÃ SOẠN (chỉ viết các vị trí còn thiếu ở trên, không lặp lại các câu này):\n${progress.written.map((q) => `- ${q}`).join('\n')}\n` : ''}${progress?.problems.length ? `\nLỖI CỦA LƯỢT TRƯỚC PHẢI SỬA:\n${progress.problems.map((x) => `- ${x}`).join('\n')}\n` : ''}`;
   }
 
   const noDocumentInstruction = !referenceContext.trim()
@@ -266,6 +294,16 @@ ${tlCau.map((c, i) => {
 
   const isPrimary = config.gradeLevel === 'primary' || Number(config.grade) <= 5;
   const isVan = subject.toLowerCase().includes('văn') || subject.toLowerCase().includes('ngữ văn');
+
+  const plan = progress?.fullPlan ?? cauList ?? [];
+  const pointsOf = (list: CauItem[]) => String(Math.round(list.reduce((sum, c) => sum + c.diem, 0) * 100) / 100).replace('.', ',');
+  const structure = [
+    ...TYPES.map((type) => {
+      const count = examSlots(plan).filter((slot) => slot.type === type).length;
+      return `   - Dạng ${TYPE_NAMES[type]}: ${count ? `${count} câu, ${pointsOf(plan.filter((c) => c.dang === type))} điểm` : 'KHÔNG dùng'}.`;
+    }),
+    ...LEVELS.map((level) => `   - Mức ${LEVEL_NAMES[level]}: ${pointsOf(plan.filter((c) => c.muc === level))} điểm.`),
+  ].join('\n');
 
   let tierPromptRules = `
 QUY CHUẨN ĐỀ THI GDPT 2018 (CV 7991):
@@ -302,18 +340,9 @@ QUY CHUẨN MÔN NGỮ VĂN THCS & THPT (THEO CÔNG VĂN 7991/BGDĐT-GDTrH):
   } else {
     tierPromptRules = `
 QUY CHUẨN THCS & THPT (THEO CÔNG VĂN 7991/BGDĐT-GDTrH & THÔNG TƯ 22/2021/TT-BGDĐT):
-1. CẤU TRÚC ĐIỂM SỐ BẮT BUỘC KHẢO THÍ:
-   - Tổng điểm = 10,0 điểm (Trắc nghiệm = 7,0 điểm + Tự luận = 3,0 điểm).
-   - Phần I (Trắc nghiệm Nhiều lựa chọn): 12 câu × 0,25đ = 3,0 điểm (30%).
-   - Phần II (Trắc nghiệm Đúng – Sai): 4 câu lớn (16 ý nhỏ a,b,c,d) × 0,25đ/ý = 4,0 điểm (40%).
-   - Phần III (Trả lời ngắn): 0 câu (0,0đ - KHÔNG SỬ DỤNG DẠNG NÀY).
-   - Phần IV (Tự luận): 3,0 điểm (30%).
-2. TỶ LỆ MỨC ĐỘ NHẬN THỨC BẮT BUỘC (40% - 30% - 30%):
-   - Mức Biết: 40% = 4,0 điểm (3,0đ Trắc nghiệm + 1,0đ Tự luận).
-   - Mức Hiểu: 30% = 3,0 điểm (3,0đ Trắc nghiệm + 0,0đ Tự luận).
-   - Mức Vận dụng: 30% = 3,0 điểm (1,0đ Trắc nghiệm ở Phần II + 2,0đ Tự luận ở Phần IV).
-   - ĐIỀU KIỆN TIÊN QUYẾT: Mức Vận dụng MUST xuất hiện ở CẢ Trắc nghiệm LẪN Tự luận!
-3. YÊU CẦU NỘI DUNG VÀ YCCĐ (NGUYÊN TẮC KHÔNG TỰ SÁNG TÁC):
+1. CẤU TRÚC ĐỀ (theo ma trận đã duyệt):
+${structure}
+2. YÊU CẦU NỘI DUNG VÀ YCCĐ (NGUYÊN TẮC KHÔNG TỰ SÁNG TÁC):
    - Tên chương, đơn vị kiến thức và YCCĐ CHỈ ĐƯỢC LẤY từ thông tin/tài liệu giáo viên đã cung cấp.
    - Nếu nội dung thiếu YCCĐ, BẮT BUỘC ghi rõ nhãn "THIẾU YCCĐ – cần bổ sung", TUYỆT ĐỐI KHÔNG điền chữ chung chung suy đoán!`;
   }
@@ -353,11 +382,12 @@ CẤU TRÚC SỐ LƯỢNG CÂU BẮT BUỘC (PHẢI KHỚP 100%):
 YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
 [
   {
+    "positionId": "NLC1",
     "question": "Nội dung câu hỏi rõ ràng, sư phạm, chuẩn mực...",
     "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
     "correctAnswer": "A",
     "explanation": "Lời giải chi tiết và căn cứ khoa học...",
-    "level": "${isPrimary ? 'Mức 1' : 'Nhận biết'}" hoặc "${isPrimary ? 'Mức 2' : 'Thông hiểu'}" hoặc "${isPrimary ? 'Mức 3' : 'Vận dụng'}",
+    "level": "${isPrimary ? 'Mức 1' : 'Biết'}" hoặc "${isPrimary ? 'Mức 2' : 'Hiểu'}" hoặc "${isPrimary ? 'Mức 3' : 'Vận dụng'}",
     "part": "part1" hoặc "part2" hoặc "part3" hoặc "part4",
     "type": "mcq_single" hoặc "true_false_group" hoặc "short_answer" hoặc "essay",
     "topic": "Tên chủ đề/bài học trọng tâm",

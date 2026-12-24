@@ -21,9 +21,10 @@ import {
   MasterComparisonMatrix,
 } from '../types/exam';
 import {
-  buildStandardFormDocx,
+  
   formatLatexToUnicode,
 } from './docxExporter';
+import { deBlob, deFileName, slug } from './deMau';
 import { generateMasterComparisonMatrix } from './examShuffler';
 
 const FONT_FAMILY = 'Times New Roman';
@@ -304,18 +305,13 @@ export async function downloadAllExamCodesZip(
   options: { mode: 'full' | 'examOnly' } = { mode: 'full' }
 ): Promise<void> {
   const zip = new JSZip();
-  const rawSubject = (config.customSubject || config.subject || 'MonHoc').trim().replace(/\s+/g, '_');
+  const rawSubject = slug(config.customSubject || config.subject || 'MonHoc');
   const gradeSlug = config.grade || '12';
-  const examTitleSlug = (config.examTitle || 'De_Kiem_Tra').trim().replace(/\s+/g, '_');
 
   // 1. Generate .docx for each exam code
   for (const variant of shuffledCodes) {
-    const doc = buildStandardFormDocx(config, variant.questions, {
-      mode: options.mode,
-      examCode: variant.code,
-    });
-    const blob = await Packer.toBlob(doc);
-    const codeFileName = `De_Kiem_Tra_${rawSubject}_Khoi${gradeSlug}_MaDe_${variant.code}.docx`;
+    const blob = await deBlob(config, variant.questions, variant.code, options.mode);
+    const codeFileName = deFileName(config, variant.code, options.mode);
     zip.file(codeFileName, blob);
   }
 
@@ -339,7 +335,7 @@ Thời gian làm bài: ${config.durationMinutes} phút
 DANH SÁCH MÃ ĐỀ: ${shuffledCodes.map((c) => c.code).join(', ')}
 
 HƯỚNG DẪN THẦY / CÔ:
-1. Mỗi file .docx trong gói này đã được định dạng chuẩn 100% mẫu quy định của Bộ GD&ĐT (Khổ A4, Times New Roman 12pt, 2 khối tiêu đề nằm ngang cân đối, bảng đáp án và hướng dẫn chấm step-by-step).
+1. Mỗi file .docx trong gói này trình bày theo file mẫu đề kiểm tra của giáo viên, gồm đề và đáp án – hướng dẫn chấm.
 2. File "Bang_Ma_Tran_Dap_An_Doi_Chieu..." cung cấp bảng so sánh đối chiếu đáp án song song giữa các mã đề để chấm bài trắc nghiệm thủ công nhanh chóng và chính xác tuyệt đối.
 ========================================================================`;
   zip.file('Thong_Tin_Bo_De.txt', summaryContent);

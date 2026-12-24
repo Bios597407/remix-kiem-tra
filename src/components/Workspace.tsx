@@ -36,7 +36,6 @@ import {
 import MathRenderer from '../utils/mathRenderer';
 import { buildStudyGuide, generateAIStudyGuide } from '../utils/studyGuideBuilder';
 import { useToast } from './Toast';
-import OfficialExamHeader from './OfficialExamHeader';
 import OfficialMatrixTable from './OfficialMatrixTable';
 import OfficialSpecificationTable from './OfficialSpecificationTable';
 import InteractiveMatrixDashboard from './InteractiveMatrixDashboard';
@@ -45,7 +44,9 @@ import {
   exportStandardExamWordDoc,
 } from '../utils/exporter';
 import { exportHoSoDocx } from '../utils/hoSoMau';
-import { downloadStandardExamDocx } from '../utils/docxExporter';
+import { downloadDe } from '../utils/deMau';
+import { TYPES, TYPE_NAMES, examSlots } from '../utils/examPlan';
+import DeTheoMau from './DeTheoMau';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
 import { generateShuffledCodes } from '../utils/examShuffler';
 import { AzotaExportModal } from './AzotaExportModal';
@@ -171,7 +172,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           ? `⏳ Đang xuất file Word (.docx) Đầy đủ cho Mã đề ${codeLabel}...`
           : `⏳ Đang xuất file Word (.docx) Đề học sinh cho Mã đề ${codeLabel}...`
       );
-      await downloadStandardExamDocx(config, activeQuestions, { mode, examCode: codeLabel });
+      await downloadDe(config, activeQuestions, codeLabel, mode);
       toast.success(
         mode === 'full'
           ? `🎉 Đã tải file Word (.docx) Đầy đủ cho Mã ${codeLabel}!`
@@ -565,8 +566,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           ) : (
             /* Render Exam Sheet for Active Variant */
             <div className="rounded-2xl border border-slate-200 bg-white p-6 sm:p-10 shadow-sm">
-              {activeQuestions.length > 0 && <OfficialExamHeader config={config} activeCode={activeCodeDisplay} />}
-
               {activeQuestions.length === 0 ? (
                 <div className="text-center py-12 text-slate-500 space-y-3">
                   <FileText className="w-10 h-10 mx-auto text-slate-300" />
@@ -611,194 +610,13 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                     </div>
                   )}
 
-                  {(() => {
-                    const p1 = activeQuestions.filter((q) => q.part === 'part1' || q.type === 'mcq_single');
-                    const p2 = activeQuestions.filter((q) => q.part === 'part2' || q.type === 'true_false_group');
-                    const p3 = activeQuestions.filter((q) => q.part === 'part3' || q.type === 'short_answer');
-                    const p4 = activeQuestions.filter((q) => q.part === 'part4' || q.type === 'essay');
-                    const others = activeQuestions.filter((q) => !p1.includes(q) && !p2.includes(q) && !p3.includes(q) && !p4.includes(q));
-
-                    const p1Score = p1.reduce((s, q) => s + (q.score || 0.25), 0);
-                    const p2Score = p2.reduce((s, q) => s + (q.score || 1.0), 0);
-                    const p3Score = p3.reduce((s, q) => s + (q.score || 0.5), 0);
-                    const p4Score = p4.reduce((s, q) => s + (q.score || 1.0), 0);
-                    const fmtScore = (num: number) => (num % 1 === 0 ? `${num},0` : num.toFixed(2).replace('.', ','));
-
-                    return (
-                      <div className="space-y-8">
-                        {/* PHẦN I */}
-                        {p1.length > 0 && (
-                          <div className="space-y-4">
-                            <div className="border-b-2 border-slate-800 pb-1.5">
-                              <h4 className="font-black text-sm uppercase tracking-wide text-slate-900">
-                                PHẦN I. CÂU TRẮC NGHIỆM NHIỀU PHƯƠNG ÁN LỰA CHỌN ({fmtScore(p1Score)} điểm)
-                              </h4>
-                              <p className="text-xs italic text-slate-600 mt-0.5">
-                                Thí sinh chọn một phương án trả lời đúng duy nhất trong mỗi câu hỏi từ Câu 1 đến Câu {p1.length}.
-                              </p>
-                            </div>
-
-                            <div className="space-y-4">
-                              {p1.map((q, idx) => (
-                                <div
-                                  key={q.id || idx}
-                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
-                                >
-                                  <div className="font-bold flex items-start justify-between">
-                                    <div>
-                                      Câu {idx + 1} ({q.score || 0.25} điểm): <MathRenderer text={q.question} />
-                                    </div>
-                                  </div>
-
-                                  {q.passage && (
-                                    <div className="p-3 bg-amber-50/50 rounded-lg border-l-4 border-amber-400 text-xs italic text-slate-800">
-                                      <MathRenderer text={q.passage} />
-                                    </div>
-                                  )}
-
-                                  {q.options && q.options.length > 0 && (
-                                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 pl-4 text-xs font-mono">
-                                      {q.options.map((opt, oIdx) => (
-                                        <div
-                                          key={oIdx}
-                                          className="p-1.5 rounded bg-slate-50 border border-slate-200 flex items-center"
-                                        >
-                                          <span className="mr-1">{String.fromCharCode(65 + oIdx)}.</span>
-                                          <MathRenderer text={opt} />
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* PHẦN II */}
-                        {p2.length > 0 && (
-                          <div className="space-y-4 pt-4 border-t-2 border-slate-300">
-                            <div className="border-b-2 border-slate-800 pb-1.5">
-                              <h4 className="font-black text-sm uppercase tracking-wide text-slate-900">
-                                PHẦN II. CÂU TRẮC NGHIỆM ĐÚNG SAI ({fmtScore(p2Score)} điểm)
-                              </h4>
-                              <p className="text-xs italic text-slate-600 mt-0.5">
-                                Thí sinh trả lời từ Câu 1 đến Câu {p2.length}. Trong mỗi ý a), b), c), d) ở mỗi câu, thí sinh chọn đúng hoặc sai.
-                              </p>
-                            </div>
-
-                            <div className="space-y-4">
-                              {p2.map((q, idx) => (
-                                <div
-                                  key={q.id || idx}
-                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
-                                >
-                                  <div className="font-bold flex items-start justify-between">
-                                    <div>
-                                      Câu {idx + 1} ({q.score || 1.0} điểm): <MathRenderer text={q.question} />
-                                    </div>
-                                  </div>
-
-                                  {q.passage && (
-                                    <div className="p-3 bg-amber-50/50 rounded-lg border-l-4 border-amber-400 text-xs italic text-slate-800">
-                                      <MathRenderer text={q.passage} />
-                                    </div>
-                                  )}
-
-                                  {q.subItems && q.subItems.length > 0 && (
-                                    <div className="pl-4 space-y-1.5 text-xs">
-                                      {q.subItems.map((sub, sIdx) => (
-                                        <div key={sIdx} className="flex items-start space-x-2">
-                                          <span className="font-bold text-slate-900">{sub.label})</span>
-                                          <span><MathRenderer text={sub.statement} /></span>
-                                        </div>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* PHẦN III */}
-                        {p3.length > 0 && (
-                          <div className="space-y-4 pt-4 border-t-2 border-slate-300">
-                            <div className="border-b-2 border-slate-800 pb-1.5">
-                              <h4 className="font-black text-sm uppercase tracking-wide text-slate-900">
-                                PHẦN III. CÂU TRẮC NGHIỆM TRẢ LỜI NGẮN ({fmtScore(p3Score)} điểm)
-                              </h4>
-                              <p className="text-xs italic text-slate-600 mt-0.5">
-                                Thí sinh trả lời từ Câu 1 đến Câu {p3.length}. Thí sinh viết câu trả lời ngắn vào phiếu làm bài.
-                              </p>
-                            </div>
-
-                            <div className="space-y-4">
-                              {p3.map((q, idx) => (
-                                <div
-                                  key={q.id || idx}
-                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
-                                >
-                                  <div className="font-bold flex items-start justify-between">
-                                    <div>
-                                      Câu {idx + 1} ({q.score || 0.5} điểm): <MathRenderer text={q.question} />
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* PHẦN IV */}
-                        {p4.length > 0 && (
-                          <div className="space-y-4 pt-4 border-t-2 border-slate-300">
-                            <div className="border-b-2 border-slate-800 pb-1.5">
-                              <h4 className="font-black text-sm uppercase tracking-wide text-slate-900">
-                                PHẦN IV. TỰ LUẬN ({fmtScore(p4Score)} điểm)
-                              </h4>
-                              <p className="text-xs italic text-slate-600 mt-0.5">
-                                Thí sinh trình bày chi tiết lời giải từ Câu 1 đến Câu {p4.length} vào giấy làm bài.
-                              </p>
-                            </div>
-
-                            <div className="space-y-4">
-                              {p4.map((q, idx) => (
-                                <div
-                                  key={q.id || idx}
-                                  className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
-                                >
-                                  <div className="font-bold flex items-start justify-between">
-                                    <div className="whitespace-pre-line">
-                                      Câu {idx + 1} ({q.score || 1.0} điểm): <MathRenderer text={q.question} />
-                                    </div>
-                                  </div>
-                                </div>
-                              ))}
-                            </div>
-                          </div>
-                        )}
-
-                        {/* Other questions if any */}
-                        {others.length > 0 && (
-                          <div className="space-y-4 pt-4 border-t-2 border-slate-300">
-                            {others.map((q, idx) => (
-                              <div
-                                key={q.id || idx}
-                                className="space-y-2 p-3 rounded-lg hover:bg-slate-50 transition border border-transparent hover:border-slate-200"
-                              >
-                                <div className="font-bold flex items-start justify-between">
-                                  <div>
-                                    Câu {idx + 1} ({q.score || 0.25} điểm): <MathRenderer text={q.question} />
-                                  </div>
-                                </div>
-                              </div>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    );
-                  })()}
+                  {!releaseMessage && (
+                    <p role="status" className="no-print rounded-lg border border-emerald-300 bg-emerald-50 px-3 py-2 text-sm text-emerald-900">
+                      Đề khớp ma trận: {TYPES.map((type) => ({ type, count: examSlots(cauList).filter((slot) => slot.type === type).length }))
+                        .filter((x) => x.count).map((x) => `${x.count} câu ${TYPE_NAMES[x.type]}`).join(', ')}; đủ vị trí, nội dung, mức độ và điểm.
+                    </p>
+                  )}
+                  <DeTheoMau config={config} questions={activeQuestions} examCode={activeCodeDisplay} phan="examOnly" />
                 </div>
               )}
             </div>
