@@ -45,6 +45,7 @@ import {
   exportStandardExamWordDoc,
 } from '../utils/exporter';
 import { exportMatrixSpecDocx } from '../utils/matrixSpecDocx';
+import { exportMaTranDocx } from '../utils/maTranMau';
 import { downloadStandardExamDocx } from '../utils/docxExporter';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
 import { generateShuffledCodes } from '../utils/examShuffler';
@@ -375,25 +376,46 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               <span>Word Đề Cho HS</span>
             </button>
 
-            {/* Xuất Word Ma trận & Đặc tả */}
+            {/* Xuất Word Ma trận đúng file mẫu */}
             <button
               onClick={async () => {
                 if (!chuDeList.length || !cauList.length) {
-                  toast.error('Chưa có ma trận và đặc tả để xuất.');
+                  toast.error('Chưa có ma trận để xuất.');
+                  return;
+                }
+                try {
+                  await exportMaTranDocx({ config, chuDeList, cauList, luat });
+                  toast.success('Đã xuất Word ma trận theo file mẫu.');
+                } catch {
+                  toast.error('Chưa xuất được Word ma trận.');
+                }
+              }}
+              className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition shadow-xs bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
+              title="Tải Word ma trận đúng file mẫu"
+            >
+              <Grid className="h-3.5 w-3.5" />
+              <span>Word Ma Trận</span>
+            </button>
+
+            {/* Xuất Word Bản đặc tả */}
+            <button
+              onClick={async () => {
+                if (!chuDeList.length || !cauList.length) {
+                  toast.error('Chưa có bản đặc tả để xuất.');
                   return;
                 }
                 try {
                   await exportMatrixSpecDocx(config, chuDeList, cauList, luat);
-                  toast.success('Đã xuất Word ma trận và bản đặc tả.');
+                  toast.success('Đã xuất Word bản đặc tả.');
                 } catch {
-                  toast.error('Chưa xuất được Word ma trận và bản đặc tả.');
+                  toast.error('Chưa xuất được Word bản đặc tả.');
                 }
               }}
               className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition shadow-xs bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
-              title="Xuất Ma trận & Bản đặc tả sang Word (.docx)"
+              title="Xuất Bản đặc tả sang Word (.docx)"
             >
               <Grid className="h-3.5 w-3.5" />
-              <span>Ma Trận & Đặc Tả</span>
+              <span>Word Đặc Tả</span>
             </button>
 
             {/* Xuất Azota / K12 */}
@@ -443,6 +465,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       {/* Tab Content 1: MA TRẬN ĐỀ KIỂM TRA (VỚI BẢNG CÂU & AUDIT) */}
       {activeTab === 'matrix' && (
         <InteractiveMatrixDashboard
+          config={config}
           chuDeList={chuDeList}
           cauList={cauList}
           luat={luat}

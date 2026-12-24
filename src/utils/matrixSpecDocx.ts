@@ -85,14 +85,13 @@ export async function exportMatrixSpecDocx(
     sections: [{
       properties: { page: { size: { orientation: PageOrientation.LANDSCAPE, width: 11906, height: 16838 }, margin: { top: 750, bottom: 750, left: 750, right: 750 } } },
       children: [
-        title('A. MA TRẬN ĐỀ KIỂM TRA'), paragraph(context), paragraph(totals), paragraph(points), buildTable(false),
-        title('B. BẢN ĐẶC TẢ ĐỀ KIỂM TRA', true), paragraph(context), paragraph(totals), paragraph(points), buildTable(true),
+        title('BẢN ĐẶC TẢ ĐỀ KIỂM TRA'), paragraph(context), paragraph(totals), paragraph(points), buildTable(true),
       ],
     }],
   });
   const blob = await Packer.toBlob(doc);
   const url = URL.createObjectURL(blob);
-  const link = Object.assign(document.createElement('a'), { href: url, download: `Ma_tran_va_dac_ta_Lop_${config.grade}.docx` });
+  const link = Object.assign(document.createElement('a'), { href: url, download: `Dac_ta_Lop_${config.grade}.docx` });
   try {
     link.click();
   } finally {

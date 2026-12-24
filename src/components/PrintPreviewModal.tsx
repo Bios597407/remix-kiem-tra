@@ -418,6 +418,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
             {(activeDocType === 'matrix' || activeDocType === 'full') && (
               <div className={`space-y-4 ${activeDocType === 'full' ? 'pt-8 border-t-2 border-slate-300 page-break-before' : ''}`}>
                 <OfficialMatrixTable
+                  config={config}
                   chuDeList={chuDeList}
                   cauList={cauList}
                   luat={activeLuat}

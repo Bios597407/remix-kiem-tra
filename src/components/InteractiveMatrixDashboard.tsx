@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ChuDeItem, CauItem, LuatConfig, NangLucItem, ExamOrigin } from '../types/exam';
+import { ChuDeItem, CauItem, LuatConfig, NangLucItem, ExamOrigin, ExamConfig } from '../types/exam';
 import OfficialMatrixTable from './OfficialMatrixTable';
 import OfficialSpecificationTable from './OfficialSpecificationTable';
 import MatrixAuditBar from './MatrixAuditBar';
@@ -12,6 +12,7 @@ interface InteractiveMatrixDashboardProps {
   cauList: CauItem[];
   luat: LuatConfig;
   activeCompetencies?: NangLucItem[];
+  config?: ExamConfig;
   grade: string;
   subject: string;
   examOrigin?: ExamOrigin | null;
@@ -26,6 +27,7 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
   cauList,
   luat,
   activeCompetencies,
+  config,
   grade,
   subject,
   examOrigin,
@@ -113,6 +115,7 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
       <div className="bg-white rounded-xl border border-slate-200 p-4 shadow-xs">
         {activeTab === 'matrix' && (
           <OfficialMatrixTable
+            config={config}
             chuDeList={chuDeList}
             cauList={cauList}
             luat={luat}
