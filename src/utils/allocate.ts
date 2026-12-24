@@ -9,7 +9,7 @@ const TYPES: QuestionType[] = ['NLC', 'DS', 'TLN', 'TL'];
 type Dist = Record<CognitiveLevel, number>;
 export interface TypeLevelPlan { nlcDist: Dist; dsDist: Dist; tlnDist: Dist; tlDist: Dist }
 
-interface Block { type: QuestionType; parts: Array<{ muc: CognitiveLevel; diem: number }>; split: boolean; score: number }
+interface Block { type: QuestionType; parts: Array<{ muc: CognitiveLevel; diem: number }>; split: boolean; score: number; from: number; pair?: Block }
 
 /** Cấu trúc 12 – 4 – 0 – 3 (4 – 3 – 3 điểm): đúng quy luật của file mẫu ma trận RÚT GỌN. */
 export const isTemplateStructure = (l: LuatConfig) =>
@@ -34,16 +34,24 @@ function mixTrueFalse(dist: Dist, count: number, size: number): CognitiveLevel[]
   });
 }
 
-function blocksOf(luat: LuatConfig, plan: TypeLevelPlan): Block[] {
+function blocksOf(luat: LuatConfig, plan: TypeLevelPlan, unitCount: number): Block[] {
   const template = isTemplateStructure(luat);
   const make = (type: QuestionType, parts: Block['parts'], split = false): Block =>
-    ({ type, parts, split, score: parts.reduce((s, p) => s + p.diem, 0) });
+    ({ type, parts, split, score: parts.reduce((s, p) => s + p.diem, 0), from: 0 });
   const single = (type: QuestionType, dist: Dist, diem: number) =>
     LEVELS.flatMap((muc) => Array.from({ length: dist[muc] }, () => make(type, [{ muc, diem }])));
   const ds = template ? TEMPLATE.ds : mixTrueFalse(plan.dsDist, luat.dsCount, luat.dsSubItems || 4);
+  const dsBlocks = ds.map((levels) => make('DS', levels.map((muc) => ({ muc, diem: luat.dsPricePerSub })), true));
+  // File mẫu: mỗi bài có câu Đúng – Sai riêng, câu cuối còn dư thì ghép hai bài (ý a ở bài trước, các ý sau ở bài sau)
+  if (template && unitCount > 1 && unitCount < dsBlocks.length) {
+    const { parts } = dsBlocks.pop()!;
+    const head = make('DS', parts.slice(0, 1), true), rest = { ...make('DS', parts.slice(1), true), from: 1 };
+    head.pair = rest; rest.pair = head;
+    dsBlocks.push(head, rest);
+  }
   return [
     ...single('NLC', template ? TEMPLATE.nlc : plan.nlcDist, luat.nlcPrice),
-    ...ds.map((levels) => make('DS', levels.map((muc) => ({ muc, diem: luat.dsPricePerSub })), true)),
+    ...dsBlocks,
     ...single('TLN', plan.tlnDist, luat.tlnPrice),
     ...(template ? TEMPLATE.tl.map((parts) => make('TL', parts, parts.length > 1)) : single('TL', plan.tlDist, luat.tlPrice)),
   ];
@@ -54,11 +62,13 @@ const ceiling = (nd: NoiDungItem) => Math.max(-1, ...nd.yccd.filter((y) => !y.no
 
 export function allocate(chuDeList: ChuDeItem[], luat: LuatConfig, plan: TypeLevelPlan): CauItem[] {
   const units = chuDeList.flatMap((cd) => (cd.noiDung ?? []).map((nd) => ({ chuDeId: cd.id, nd, top: ceiling(nd) })));
-  const blocks = blocksOf(luat, plan);
+  const blocks = blocksOf(luat, plan, units.length);
+  // Hai nửa của câu ghép tính chung là một câu
+  const share1 = (b: Block) => (b.pair ? b.parts.length / (b.parts.length + b.pair.parts.length) : 1);
   const weights = units.map((u) => (u.nd.trongSo > 0 ? u.nd.trongSo : 1));
   const share = weights.map((w) => w / weights.reduce((a, b) => a + b, 0));
   const total = blocks.reduce((s, b) => s + b.score, 0);
-  const amount = TYPES.map((type) => blocks.filter((b) => b.type === type).length);
+  const amount = TYPES.map((type) => blocks.filter((b) => b.type === type).reduce((n, b) => n + share1(b), 0));
   const load = units.map(() => ({ score: 0, over: 0, types: [0, 0, 0, 0], levels: [0, 0, 0], cells: [0, 0, 0] }));
   const levelPoints = LEVELS.map((_, l) => blocks.reduce((s, b) => s + b.parts.reduce((x, p) => x + (LEVELS.indexOf(p.muc) === l ? p.diem : 0), 0), 0));
 
@@ -72,10 +82,15 @@ export function allocate(chuDeList: ChuDeItem[], luat: LuatConfig, plan: TypeLev
       + u.levels.reduce((s, n, l) => s + (n - levelPoints[l] * share[i]) ** 2, 0) * 4
       + u.cells.reduce((s, n, l) => s + (n - choices[l] * share[i]) ** 2, 0) * 4;
   };
+  const head = blocks.find((b) => b.pair && !b.from);
+  const where = new Map<Block, number>();
+  /** Câu ghép phải nằm ở hai bài khác nhau, ý a ở bài đứng trước. */
+  const linkCost = () => (head && where.has(head) && where.has(head.pair!) && where.get(head)! >= where.get(head.pair!)! ? 5000 : 0);
   const put = (b: Block, i: number, sign: 1 | -1) => {
+    if (sign > 0) where.set(b, i); else where.delete(b);
     const u = load[i];
     u.score += sign * b.score;
-    u.types[TYPES.indexOf(b.type)] += sign;
+    u.types[TYPES.indexOf(b.type)] += sign * share1(b);
     if (b.type === 'NLC') u.cells[LEVELS.indexOf(b.parts[0].muc)] += sign;
     b.parts.forEach((p) => {
       const l = LEVELS.indexOf(p.muc);
@@ -84,7 +99,7 @@ export function allocate(chuDeList: ChuDeItem[], luat: LuatConfig, plan: TypeLev
     });
   };
   let at = new Map<Block, number>();
-  const pairCost = (i: number, j: number) => cost(i) + (i === j ? 0 : cost(j));
+  const pairCost = (i: number, j: number) => cost(i) + (i === j ? 0 : cost(j)) + linkCost();
 
   // Thử nhiều thứ tự xếp (cố định, nên cùng dữ liệu luôn ra cùng ma trận) và giữ cách tốt nhất
   let bestCost = Infinity, bestAt = at;
@@ -97,7 +112,7 @@ export function allocate(chuDeList: ChuDeItem[], luat: LuatConfig, plan: TypeLev
       units.forEach((_, i) => {
         const before = cost(i);
         put(b, i, 1);
-        const gain = cost(i) - before;
+        const gain = cost(i) - before + linkCost();
         put(b, i, -1);
         if (gain < bestGain - 1e-9) { best = i; bestGain = gain; }
       });
@@ -126,7 +141,7 @@ export function allocate(chuDeList: ChuDeItem[], luat: LuatConfig, plan: TypeLev
         });
       });
     }
-    const result = units.reduce((s, _, i) => s + cost(i), 0);
+    const result = units.reduce((s, _, i) => s + cost(i), linkCost());
     if (result < bestCost - 1e-9) { bestCost = result; bestAt = new Map(at); }
     blocks.forEach((b) => put(b, at.get(b)!, -1));
   }
@@ -147,11 +162,12 @@ export function allocate(chuDeList: ChuDeItem[], luat: LuatConfig, plan: TypeLev
   };
   const hardness = (b: Block) => b.parts.reduce((s, p) => s + LEVELS.indexOf(p.muc) * p.diem, 0);
   return TYPES.flatMap((type) => blocks.filter((b) => b.type === type)
-    .sort((a, b) => at.get(a)! - at.get(b)! || hardness(a) - hardness(b))
-    .flatMap((b, n) => {
+    .sort((a, b) => Number(!!a.pair) - Number(!!b.pair) || a.from - b.from || at.get(a)! - at.get(b)! || hardness(a) - hardness(b))
+    .flatMap((b, order) => {
+      const n = order - (b.from ? 1 : 0);          // nửa sau của câu ghép mang cùng số câu với nửa đầu
       const { chuDeId, nd } = units[at.get(b)!];
       return b.parts.map((p, k): CauItem => {
-        const y = b.split ? ('abcd'[k] as CauItem['y']) : undefined;
+        const y = b.split ? ('abcd'[k + b.from] as CauItem['y']) : undefined;
         return {
           id: `${type}${n + 1}${y ? `_${y}` : ''}`, noiDungId: nd.id, chuDeId, dang: type, muc: p.muc, cauSo: n + 1,
           ...(y ? { y } : {}), diem: p.diem, maYCCD: pick(nd, p.muc), nguon: `Nguồn tài liệu ${nd.ten}`,

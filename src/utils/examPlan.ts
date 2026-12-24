@@ -47,6 +47,10 @@ export function yccdItemsAt(nd: NoiDungItem | undefined, level: CognitiveLevel, 
 
 const findNoiDung = (chuDeList: ChuDeItem[], id: string) => chuDeList.flatMap((c) => c.noiDung).find((n) => n.id === id);
 
+/** Các bài mà một câu hỏi tới; câu Đúng – Sai cuối của file mẫu ghép hai bài. */
+const slotTopics = (chuDeList: ChuDeItem[], slot: ExamSlot) =>
+  [...new Set(slot.items.map((c) => c.noiDungId))].map((id) => findNoiDung(chuDeList, id)?.ten).filter((x): x is string => !!x);
+
 /** Bảng vị trí câu gửi cho AI: ghi rõ nội dung, mức, điểm và nguyên văn YCCĐ của từng câu/ý. */
 export function planPrompt(slots: ExamSlot[], cauList: CauItem[], chuDeList: ChuDeItem[]): string {
   const describe = (c: CauItem) => {
@@ -59,7 +63,7 @@ export function planPrompt(slots: ExamSlot[], cauList: CauItem[], chuDeList: Chu
     const list = slots.filter((s) => s.type === type);
     return `* Dạng ${TYPE_NAMES[type]} ("part": "${PART[type]}", "type": "${QTYPE[type]}") – ${list.length} câu:\n` + list.map((s) =>
       s.items.length > 1 || type === 'DS'
-        ? `  - positionId "${s.key}" (${s.score} điểm), một bối cảnh chung:\n` + s.items.map((c, i) => `      ý ${c.y ?? 'abcd'[i]}: ${describe(c)}`).join('\n')
+        ? `  - positionId "${s.key}" (${s.score} điểm), một bối cảnh chung${slotTopics(chuDeList, s).length > 1 ? ' (câu ghép hai bài: một tình huống nối được cả hai, ý nào đo đúng bài ghi ở ý đó)' : ''}:\n` + s.items.map((c, i) => `      ý ${c.y ?? 'abcd'[i]}: ${describe(c)}`).join('\n')
         : `  - positionId "${s.key}" (${s.score} điểm): ${describe(s.items[0])}`).join('\n');
   }).join('\n');
 }
@@ -68,14 +72,13 @@ export function planPrompt(slots: ExamSlot[], cauList: CauItem[], chuDeList: Chu
 export function bindToSlot(question: QuestionItem, slot: ExamSlot, chuDeList: ChuDeItem[]): QuestionItem {
   const fail = (why: string): never => { throw new Error(`${slotLabel(slot)}: ${why}`); };
   const main = [...slot.items].sort((a, b) => LEVELS.indexOf(b.muc) - LEVELS.indexOf(a.muc))[0];
-  const nd = findNoiDung(chuDeList, slot.items[0].noiDungId);
   const q: QuestionItem = {
     ...question,
     planId: slot.key,
     part: PART[slot.type],
     type: QTYPE[slot.type],
     level: LEVEL_NAMES[main.muc],
-    topic: nd?.ten ?? question.topic,
+    topic: slotTopics(chuDeList, slot).join('; ') || question.topic,
     score: slot.score,
   };
   if (!q.question?.trim() && !(slot.type === 'TL' && q.essayParts?.length)) fail('chưa có nội dung câu hỏi');
@@ -119,7 +122,8 @@ export function examPlanError(questions: QuestionItem[], cauList: CauItem[], chu
       if (found.length !== 1) { problems.push(`${slotLabel(slot)} ${found.length ? 'bị trùng' : 'chưa có trong đề'}`); continue; }
       const q = found[0];
       if (q.part !== PART[slot.type]) problems.push(`${slotLabel(slot)} sai dạng`);
-      if (q.topic !== findNoiDung(chuDeList, slot.items[0].noiDungId)?.ten) problems.push(`${slotLabel(slot)} sai nội dung`);
+      const topics = slotTopics(chuDeList, slot);
+      if (q.topic !== topics.join('; ') && q.topic !== topics[0]) problems.push(`${slotLabel(slot)} sai nội dung`);
       if (cents(q.score) !== cents(slot.score)) problems.push(`${slotLabel(slot)} sai điểm`);
       const levels = (slot.type === 'DS' ? (q.subItems ?? []).map((s) => s.level) : [q.level]).sort().join();
       const planned = slot.type === 'DS'

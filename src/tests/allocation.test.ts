@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict';
 import { PRESETS, generateCauAllocation } from '../utils/cv7991Engine';
 import { runCv7991Audit } from '../utils/cv7991Audit';
-import { bindToSlot, examPlanError, examSlots } from '../utils/examPlan';
+import { bindToSlot, examPlanError, examSlots, planPrompt } from '../utils/examPlan';
 import { essayReleaseError } from '../utils/essayAssessment';
 import { SAMPLE_CHUDE_LIST, SAMPLE_QUESTIONS_CV7991 } from '../data/sampleExamCv7991';
 import type { CauItem, ChuDeItem, CognitiveLevel, QuestionItem } from '../types/exam';
@@ -51,12 +51,46 @@ const tests: Record<string, () => void> = {
         const order = s.items.map((c) => L.indexOf(c.muc));
         assert.ok(new Set(order).size > 1, `${name} ${s.key} chỉ một mức`);
         assert.deepEqual(order, [...order].sort(), `${name} ${s.key}`);
-        assert.equal(new Set(s.items.map((c) => c.noiDungId)).size, 1);
       });
       assert.deepEqual(L.map((m) => pts(l.filter((c) => c.muc === m))), [luat.bietTarget, luat.hieuTarget, luat.vanDungTarget], name);
       const errors = runCv7991Audit(topics([1, 2, 1, 1]), l, luat, { grade: '11', subject: 'Công nghệ' }).checks.filter((c) => !c.passed && c.type === 'ERROR');
       assert.deepEqual(errors.map((c) => c.id), [], name);
     }
+  },
+  'như file mẫu: ba bài thì Đúng – Sai Câu 1–3 mỗi câu một bài, Câu 4 ghép ý a của bài trước với ý b, c, d của bài sau'() {
+    for (const t of [topics([1, 1, 1]), topics([2, 1, 1]), topics([1, 1, 2]), topics([1, 2, 3]), topics([1, 1]), topics([1, 1, 1], (i) => (i === 2 ? ['Biet', 'Hieu'] : L))]) {
+      const l = plan(t), n = t[0].noiDung.length;
+      const ds = examSlots(l).filter((s) => s.type === 'DS');
+      const unit = (c: CauItem) => Number(c.noiDungId.slice(2));
+      assert.deepEqual(ds.map((s) => new Set(s.items.map(unit)).size), [1, 1, 1, 2]);
+      const [a, ...rest] = ds[3].items;
+      assert.equal(new Set(rest.map(unit)).size, 1);
+      assert.ok(unit(a) < unit(rest[0]), 'ý a ở bài đứng trước');
+      assert.deepEqual(ds[3].items.map((c) => c.muc), ['Biet', 'Hieu', 'VanDung', 'VanDung']);
+      assert.equal(count(l, 'DS'), '6/6/4');
+      assert.deepEqual(L.map((m) => pts(l.filter((c) => c.muc === m))), [4, 3, 3]);
+      const w = t[0].noiDung.map((x) => x.trongSo), sum = w.reduce((x, y) => x + y, 0);
+      perUnit(l, n).forEach((x, i) => assert.ok(Math.abs(x - (10 * w[i]) / sum) <= 0.5, perUnit(l, n).join(' / ')));
+      assert.deepEqual(new Set(ds.flatMap((s) => s.items.map(unit))).size, n, 'bài nào cũng có ý Đúng – Sai');
+    }
+  },
+  'từ bốn bài trở lên, một bài, hoặc cấu trúc khác mẫu: mỗi câu Đúng – Sai vẫn một bài'() {
+    for (const l of [plan(topics([1])), plan(topics([1, 1, 1, 1])), plan(topics([1, 1, 1, 1, 1, 1])), plan(topics([1, 1, 1]), '3-2-2-3')])
+      examSlots(l).filter((s) => s.type === 'DS').forEach((s) => assert.equal(new Set(s.items.map((c) => c.noiDungId)).size, 1));
+  },
+  'câu ghép hai bài: đề ghi đủ hai bài, khớp ma trận, và đề lưu từ trước vẫn mở được'() {
+    const t = topics([1, 1, 1]); const l = plan(t);
+    const slot = examSlots(l).find((s) => s.key === 'DS4')!;
+    const q = { id: 'x', part: 'part2', type: 'true_false_group', level: '', topic: '', question: 'X', score: 1, correctAnswer: '', explanation: '',
+      subItems: 'abcd'.split('').map((y) => ({ id: y, label: y, statement: y, isCorrect: true })) } as any as QuestionItem;
+    const names = [...new Set(slot.items.map((c) => c.noiDungId.replace('ND', 'Bài ')))];
+    const bound = bindToSlot(q, slot, t);
+    assert.equal(bound.topic, names.join('; '));
+    const only = l.filter((c) => c.dang === 'DS' && c.cauSo === 4);
+    assert.equal(examPlanError([bound], only, t), undefined);
+    assert.equal(examPlanError([{ ...bound, topic: names[0] }], only, t), undefined);
+    assert.match(examPlanError([{ ...bound, topic: 'Bài 99' }], only, t)!, /sai nội dung/);
+    assert.match(planPrompt([slot], l, t), /hai bài/);
   },
   'số câu đi liên tục theo thứ tự bài, trong bài từ Biết đến Vận dụng (như mẫu)'() {
     const l = plan(topics([1, 1, 1])).filter((c) => c.dang === 'NLC');
