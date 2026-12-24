@@ -133,10 +133,10 @@ export function addText(p: Element, sampleRun: Element, value: string) {
 
 /* ---------- Hình ---------- */
 const DRAWING = 'http://schemas.openxmlformats.org/drawingml/2006';
-const imagesOf = new WeakMap<Document, Map<string, string>>();     // rId → dataUrl (JPEG)
+const imagesOf = new WeakMap<Document, Map<string, string>>();     // rId → dataUrl
 
 /** Thêm hình vào đoạn: giữ tỉ lệ, in ở 150 điểm/inch, không quá 9,5 × 6,5 cm (sơ đồ nằm ngang rộng tới 15 cm, sơ đồ đứng cao tới 12 cm để đọc được chữ). */
-export function addImage(p: Element, image: { dataUrl: string; width: number; height: number; label?: string }) {
+export function addImage(p: Element, image: { dataUrl: string; width: number; height: number; widthCm?: number; label?: string }) {
   const doc = p.ownerDocument;
   const images = imagesOf.get(doc) ?? new Map<string, string>();
   imagesOf.set(doc, images);
@@ -144,10 +144,10 @@ export function addImage(p: Element, image: { dataUrl: string; width: number; he
   images.set(`rIdHinh${n}`, image.dataUrl);
   const maxWidth = image.width > image.height * 3.5 ? 15 : 9.5;
   const maxHeight = image.height > image.width * 1.4 ? 12 : 6.5;
-  const cm = Math.min(2.54 / 150, maxWidth / image.width, maxHeight / image.height);
+  const cm = image.widthCm ? image.widthCm / image.width : Math.min(2.54 / 150, maxWidth / image.width, maxHeight / image.height);
   const [cx, cy] = [image.width, image.height].map((v) => Math.round(v * cm * 360000));
   const name = esc(image.label || `Hình ${n}`);
-  const xml = `<w:r xmlns:w="${W}"><w:drawing><wp:inline xmlns:wp="${DRAWING}/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${1000 + n}" name="Hinh ${n}" descr="${name}"/><a:graphic xmlns:a="${DRAWING}/main"><a:graphicData uri="${DRAWING}/picture"><pic:pic xmlns:pic="${DRAWING}/picture"><pic:nvPicPr><pic:cNvPr id="${n}" name="hinh${n}.jpg"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rIdHinh${n}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+  const xml = `<w:r xmlns:w="${W}"><w:drawing><wp:inline xmlns:wp="${DRAWING}/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${1000 + n}" name="Hinh ${n}" descr="${name}"/><a:graphic xmlns:a="${DRAWING}/main"><a:graphicData uri="${DRAWING}/picture"><pic:pic xmlns:pic="${DRAWING}/picture"><pic:nvPicPr><pic:cNvPr id="${n}" name="hinh${n}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rIdHinh${n}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
   p.appendChild(doc.importNode(new DOMParser().parseFromString(xml, 'application/xml').documentElement, true));
 }
 
@@ -248,13 +248,14 @@ export async function docxBlob(templateUrl: string, doc: Document): Promise<Blob
     };
     let rels = '';
     images.forEach((dataUrl, id) => {
-      const file = `media/${id}.jpg`;
+      const file = `media/${id}.${/^data:image\/png/.test(dataUrl) ? 'png' : 'jpg'}`;
       zip.file(`word/${file}`, dataUrl.split(',')[1], { base64: true, createFolders: false });
       rels += `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${file}"/>`;
     });
     await edit('word/_rels/document.xml.rels', '</Relationships>', rels);
     const types = await zip.file('[Content_Types].xml')!.async('string');
-    if (!/Extension="jpg"/i.test(types)) zip.file('[Content_Types].xml', types.replace(/(<Types[^>]*>)/, '$1<Default Extension="jpg" ContentType="image/jpeg"/>'));
+    const missing = [['jpg', 'image/jpeg'], ['png', 'image/png']].filter(([ext]) => !new RegExp(`Extension="${ext}"`, 'i').test(types) && rels.includes(`.${ext}"`));
+    zip.file('[Content_Types].xml', types.replace(/(<Types[^>]*>)/, `$1${missing.map(([ext, mime]) => `<Default Extension="${ext}" ContentType="${mime}"/>`).join('')}`));
   }
   return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
 }

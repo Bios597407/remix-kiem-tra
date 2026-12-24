@@ -133,7 +133,8 @@ export interface SgkFigure {
   label: string;             // Số hiệu trong sách (VD: Hình 3.2)
   caption: string;
   approved: boolean;         // Chỉ hình giáo viên đã duyệt mới được đưa vào đề
-  dataUrl: string;           // Ảnh JPEG
+  dataUrl: string;           // Ảnh JPEG (cắt từ SGK) hoặc PNG (bản vẽ do app vẽ)
+  widthCm?: number;          // Bề rộng khi in; bản vẽ cần in đúng cỡ để nét đậm, nét mảnh đúng chuẩn
   width: number;
   height: number;
 }
@@ -141,6 +142,7 @@ export interface SgkFigure {
 export interface QuestionItem {
   id: string;
   figure?: SgkFigure;        // Hình in dưới câu dẫn
+  drawing?: import('../utils/drawings').DrawingSpec;   // Câu có bản vẽ theo thông số: mỗi mã đề một bộ số
   planId?: string;           // Vị trí trong ma trận (VD: NLC1, DS2, TL3)
   part: 'part1' | 'part2' | 'part3' | 'part4';
   partTitle?: string;

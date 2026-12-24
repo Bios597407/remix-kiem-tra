@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { AlertTriangle, BookOpen, CheckCircle, HelpCircle, Pencil, RotateCw, ShieldCheck, Undo2 } from 'lucide-react';
+import { AlertTriangle, BookOpen, DraftingCompass, CheckCircle, HelpCircle, Pencil, RotateCw, ShieldCheck, Undo2 } from 'lucide-react';
 import type { CauItem, QuestionItem, UploadedDocItem } from '../types/exam';
 import { openReview, type QuestionReview } from '../services/examReview';
 import { examSlots, slotLabel } from '../utils/examPlan';
@@ -23,6 +23,7 @@ export interface ReviewActions {
   onEdit: (key: string) => void;
   onKeep: (key: string) => void;
   onUndo: (key: string) => void;
+  onDraw?: () => void;                 // mở xưởng bản vẽ (chỉ môn Công nghệ)
 }
 interface Props extends ReviewActions {
   questions: QuestionItem[];
@@ -41,7 +42,7 @@ const LOOK: Record<Verdict, { name: string; chip: string; icon: typeof CheckCirc
 const HOW = { 'chữ': 'đã dò thấy trong tệp', 'ảnh': 'AI đã xem lại trang', 'không thấy': 'không thấy trong tệp', 'chưa dò': 'chưa dò lại' };
 
 /** Kết quả thẩm định từng câu, căn cứ SGK, và các nút sửa, đổi câu. */
-export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, docs, busy, undoable, onReview, onRewrite, onEdit, onKeep, onUndo }) => {
+export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, docs, busy, undoable, onReview, onRewrite, onEdit, onKeep, onUndo, onDraw }) => {
   const [onlyBad, setOnlyBad] = useState(false);
   const [showing, setShowing] = useState('');
   const rows = examSlots(cauList).flatMap((slot) => {
@@ -71,6 +72,11 @@ export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, 
           <label className="flex cursor-pointer items-center gap-1 text-[11px] font-semibold text-slate-700">
             <input type="checkbox" checked={onlyBad} onChange={(e) => setOnlyBad(e.target.checked)} /> Chỉ hiện câu cần xem
           </label>
+          {onDraw && (
+            <button type="button" disabled={!!busy} onClick={onDraw} className={`${small} border-indigo-600 bg-indigo-600 text-white hover:bg-indigo-700`}>
+              <DraftingCompass className="h-3 w-3" /> Thêm câu có bản vẽ
+            </button>
+          )}
           {bad.length > 0 && (
             <button type="button" disabled={!!busy} onClick={() => onRewrite(bad)} className={`${small} border-rose-600 bg-rose-600 text-white hover:bg-rose-700`}>
               <RotateCw className="h-3 w-3" /> Viết lại {bad.length} câu lỗi
@@ -98,6 +104,7 @@ export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, 
                   <span className="font-bold text-slate-900">{slotLabel(slot)}</span>
                   <span className="text-slate-600">{q.level}{slot.type !== 'TL' ? `. Đáp án ${formatAnswerToString(q)}` : ''}</span>
                 </div>
+                {q.drawing && <p className="mt-1 font-semibold text-indigo-700">Bản vẽ do app vẽ, đáp án tính bằng công thức; mỗi mã đề một bộ số.</p>}
                 <div className="mt-1 line-clamp-2 text-slate-700"><MathRenderer text={q.question} /></div>
                 {review?.issues.map((issue, i) => (
                   <p key={i} className={`mt-1 ${issue.severity === 'error' ? 'text-rose-800' : 'text-amber-900'}`}>• {issue.text}</p>

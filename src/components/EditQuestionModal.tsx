@@ -85,15 +85,18 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
               Hình kèm câu
               <select
                 value={formData.figure?.id ?? ''}
-                onChange={(e) => setFormData({ ...formData, figure: figures.find((f) => f.id === e.target.value) })}
+                onChange={(e) => setFormData({ ...formData, figure: [question.figure, ...figures].find((f) => f?.id === e.target.value) })}
                 className="mt-1 w-full rounded-lg border border-slate-300 p-2 text-xs font-medium"
               >
                 <option value="">Không dùng hình</option>
+                {question.figure && !figures.some((f) => f.id === question.figure!.id) && <option value={question.figure.id}>{question.figure.label} (hình đang dùng)</option>}
                 {figures.map((f) => <option key={f.id} value={f.id}>{f.label || 'Hình'} {f.caption} (trang {f.page})</option>)}
               </select>
               {formData.figure && <img src={formData.figure.dataUrl} alt="Hình đang chọn" className="mt-2 max-h-40 rounded border border-slate-200" />}
             </label>
           )}
+
+          {question.drawing && <p className="rounded-lg border border-amber-300 bg-amber-50 p-2.5 text-xs text-amber-900">Câu này đang có bộ số riêng cho từng mã đề. Nếu sửa tay, mọi mã đề sẽ dùng chung hình và số của mã gốc. Muốn giữ bộ số riêng thì dùng nút “Thêm câu có bản vẽ”.</p>}
 
           <div>
             <div className="flex items-center justify-between mb-1">

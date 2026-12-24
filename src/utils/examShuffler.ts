@@ -6,6 +6,7 @@ import {
   MasterComparisonRow,
   ExamCodeMappingItem,
 } from '../types/exam';
+import { drawnVariant } from './drawingCanvas';
 
 export const DEFAULT_SHUFFLE_OPTIONS: ShuffleOptions = {
   variantCount: 4,
@@ -123,7 +124,7 @@ export function generateShuffledCodes(
 
   return codes.map((code, codeIdx) => {
     const isBase = codeIdx === 0;
-    const shuffled = isBase ? base : shuffleQuestionsSafely(base, (codeIdx + 1) * 7919, opts);
+    const shuffled = isBase ? base : shuffleQuestionsSafely(base.map((q) => drawnVariant(q, codeIdx)), (codeIdx + 1) * 7919, opts);
     const questions = !isBase && opts.balancePart1Answers
       ? balanceMcqAnswerKeys(shuffled, opts.preserveAnchoredOptions)
       : shuffled;

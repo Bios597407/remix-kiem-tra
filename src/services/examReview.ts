@@ -224,7 +224,7 @@ async function ask(parts: Part[], key: string): Promise<{ json: Record<string, u
 }
 const rows = (v: unknown) => new Map((Array.isArray(v) ? v : []).filter((x) => x?.id).map((x) => [text(x.id).replace(/[[\]]/g, '').toUpperCase(), x as Record<string, unknown>]));
 const figureParts = (questions: QuestionItem[]): Part[] => questions.filter((q) => q.figure).flatMap((q) => [
-  { text: `HÌNH "${q.planId}"` }, { inlineData: { mimeType: 'image/jpeg', data: q.figure!.dataUrl.split(',')[1] } }]);
+  { text: `HÌNH "${q.planId}"` }, { inlineData: { mimeType: q.figure!.dataUrl.slice(5, q.figure!.dataUrl.indexOf(';')), data: q.figure!.dataUrl.split(',')[1] } }]);
 
 /** Dò căn cứ: tệp có chữ thì mã tự tìm; tệp quét ảnh thì cho AI xem riêng đúng trang đã dẫn và hỏi có đoạn đó không. */
 async function checkEvidence(docs: UploadedDocItem[], solved: Map<string, Solved>, key: string): Promise<Map<string, Evidence>> {

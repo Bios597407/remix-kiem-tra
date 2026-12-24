@@ -10,6 +10,9 @@ import ExamHistoryModal from './components/ExamHistoryModal';
 import PrintPreviewModal from './components/PrintPreviewModal';
 import StandardExamExporterModal from './components/StandardExamExporterModal';
 import EditQuestionModal from './components/EditQuestionModal';
+import DrawingWorkshop from './components/DrawingWorkshop';
+import { drawnContent, type DrawnType } from './utils/drawingCanvas';
+import type { DrawingSpec } from './utils/drawings';
 import { useToast } from './components/Toast';
 import ErrorBoundary from './components/ErrorBoundary';
 
@@ -26,7 +29,7 @@ import {
 } from './types/exam';
 
 import { draftFlaw, generateExamQuestions, rewriteQuestion } from './services/aiGenerator';
-import { openReview, reviewExam, type QuestionReview } from './services/examReview';
+import { fingerprint, openReview, reviewExam, type QuestionReview } from './services/examReview';
 import { bindToSlot, examPlanError, examSlots, slotLabel } from './utils/examPlan';
 import { essayReleaseError } from './utils/essayAssessment';
 import { generateCauAllocation } from './utils/cv7991Engine';
@@ -574,6 +577,7 @@ export default function App({ draft }: { draft?: Draft }) {
   // Thẩm định đề, sửa và đổi từng câu. Mọi việc gắn với đúng khối và đúng lần dựng ma trận lúc bắt đầu.
   const [reviewBusy, setReviewBusy] = useState<{ key?: string; message: string }>();
   const [editing, setEditing] = useState('');
+  const [drawing, setDrawing] = useState(false);
   const [undo, setUndo] = useState<Record<string, { question: QuestionItem; review?: QuestionReview }>>({});
   const undoId = (key: string) => `${activeGrade}/${key}`;
   const patchExam = (grade: string, revision: number, change: (tab: GradeTabState) => Partial<GradeTabState>) => setTabStates((prev) => {
@@ -655,9 +659,28 @@ export default function App({ draft }: { draft?: Draft }) {
       const next = bindToSlot(draft, editingSlot, currentTabState.chuDeList);
       const flaw = draftFlaw(next, others);
       if (flaw) return `Câu này ${flaw}.`;
+      if (next.drawing && fingerprint(next) !== fingerprint(editingQuestion)) delete next.drawing;      // chữ đã sửa tay thì không tự sinh bộ số khác được nữa
       remember(editingQuestion);
       replaceQuestion(activeGrade, currentTabState.examRevision, editing, next);
       toast.success(`Đã sửa ${slotLabel(editingSlot)} trong mọi mã đề. Kết quả kiểm cũ của câu này không còn hiệu lực.`);
+      return undefined;
+    } catch (error) { return error instanceof Error ? error.message : String(error); }
+  };
+  /** Đưa câu có bản vẽ vào một vị trí của ma trận; các mã đề khác tự có bộ số riêng khi dựng lại. */
+  const handleInsertDrawing = (key: string, spec: DrawingSpec): string | undefined => {
+    const { generatedQuestions, cauList, chuDeList, examRevision } = currentTabState;
+    const slot = examSlots(cauList).find((s) => s.key === key), old = generatedQuestions.find((q) => q.planId === key);
+    if (!slot || !old) return 'Vị trí này không còn trong đề.';
+    try {
+      const next = bindToSlot({
+        id: `${key}_${Date.now()}`, part: old.part, type: old.type, level: old.level, topic: old.topic, score: old.score,
+        ...drawnContent(spec, slot.type as DrawnType),
+      }, slot, chuDeList);
+      const flaw = draftFlaw(next, generatedQuestions.filter((q) => q.planId !== key));
+      if (flaw) return `Câu này ${flaw}.`;
+      remember(old);
+      replaceQuestion(activeGrade, examRevision, key, next);
+      toast.success(`Đã đưa bản vẽ vào ${slotLabel(slot)}; mỗi mã đề có bộ số và đáp án riêng.`);
       return undefined;
     } catch (error) { return error instanceof Error ? error.message : String(error); }
   };
@@ -930,6 +953,7 @@ export default function App({ draft }: { draft?: Draft }) {
                 onKeep: (key) => patchExam(activeGrade, currentTabState.examRevision, (tab) =>
                   tab.reviews?.[key] ? { reviews: { ...tab.reviews, [key]: { ...tab.reviews[key], accepted: true } } } : {}),
                 onUndo: handleUndo,
+                onDraw: /công nghệ/i.test(config.subject) ? () => setDrawing(true) : undefined,
               }}
               onUpdateShuffledCodes={(codes, options) => {
                 updateCurrentTabState((prev) => ({
@@ -963,6 +987,16 @@ export default function App({ draft }: { draft?: Draft }) {
           }}
         />
 
+        {drawing && (
+          <DrawingWorkshop
+            questions={currentTabState.generatedQuestions}
+            cauList={currentTabState.cauList}
+            chuDeList={currentTabState.chuDeList}
+            codes={(currentTabState.shuffledCodes ?? []).map((c) => c.code)}
+            onInsert={handleInsertDrawing}
+            onClose={() => setDrawing(false)}
+          />
+        )}
         {editingQuestion && editingSlot && (
           <EditQuestionModal
             key={editing}
