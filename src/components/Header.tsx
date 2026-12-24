@@ -44,8 +44,8 @@ export const Header: React.FC<HeaderProps> = ({
     };
   }, [showDisplayDropdown]);
   return (
-    <header className="no-print sticky top-0 z-40 border-b border-slate-200 bg-white/95 backdrop-blur-md shadow-2xs">
-      <div className="mx-auto flex max-w-[1720px] items-center justify-between px-4 py-2.5 sm:px-6 lg:px-8">
+    <header className="no-print relative z-40 min-[1340px]:sticky min-[1340px]:top-0 border-b border-slate-200 bg-white/95 backdrop-blur-md shadow-2xs">
+      <div className="mx-auto flex max-w-[1720px] flex-wrap items-center justify-between gap-y-1 px-4 min-[1340px]:flex-nowrap py-2.5 sm:px-6 lg:px-8">
         {/* Brand Header Logo & Title */}
         <div className="flex items-center space-x-2.5 sm:space-x-3 group cursor-default shrink-0 mr-2">
           <div className="flex h-10 w-10 items-center justify-center rounded-xl bg-gradient-to-br from-blue-700 via-blue-600 to-indigo-700 text-white shadow-md group-hover:shadow-blue-200 transition-all duration-300 shrink-0">
@@ -67,7 +67,7 @@ export const Header: React.FC<HeaderProps> = ({
         </div>
 
         {/* All action buttons balanced and aligned strictly in 1 single row */}
-        <div className="flex items-center gap-1.5 sm:gap-2 py-1 justify-end shrink-0 flex-nowrap">
+        <div className="flex items-center gap-1.5 sm:gap-2 py-1 flex-wrap min-[1340px]:justify-end min-[1340px]:shrink-0 min-[1340px]:flex-nowrap">
           {/* Export Standard Form Button (Primary Action) */}
           {onOpenStandardExporter && (
             <button
@@ -143,7 +143,7 @@ export const Header: React.FC<HeaderProps> = ({
 
             {/* Menu Sổ Xuống */}
             {showDisplayDropdown && (
-              <div className="absolute right-0 mt-2 w-80 rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl z-50 animate-in fade-in slide-in-from-top-2 duration-150">
+              <div className="absolute left-0 sm:left-auto sm:right-0 mt-2 w-80 rounded-2xl border border-slate-200 bg-white p-2 shadow-2xl z-50 animate-in fade-in slide-in-from-top-2 duration-150">
                 <div className="px-3 py-2 border-b border-slate-100 mb-1">
                   <p className="text-xs font-black text-slate-800 uppercase tracking-wider">Cài đặt hiển thị</p>
                   <p className="text-[11px] text-slate-500 font-medium">Chọn chế độ cỡ chữ cho toàn bộ ứng dụng</p>
@@ -232,7 +232,7 @@ export const Header: React.FC<HeaderProps> = ({
             )}
           </div>
 
-          <div className="h-6 w-px bg-slate-200 mx-0.5 hidden sm:block"></div>
+          <div className="h-6 w-px bg-slate-200 mx-0.5 hidden min-[1340px]:block"></div>
 
           {/* Reset Defaults */}
           <button
