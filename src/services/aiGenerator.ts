@@ -124,7 +124,10 @@ async function generateByPlan(
     for (const [slot, question] of matchToSlots(raw, missing)) {
       if (!question) { problems.push(`${slotLabel(slot)}: chưa có trong đề`); continue; }
       try {
-        done.set(slot.key, bindToSlot(question, slot, chuDeList));
+        const bound = bindToSlot(question, slot, chuDeList);
+        const flaw = draftFlaw(bound, [...done.values()]);
+        if (flaw) throw new Error(`${slotLabel(slot)}: ${flaw}`);
+        done.set(slot.key, bound);
       } catch (error) {
         problems.push(error instanceof Error ? error.message : String(error));
       }
@@ -136,6 +139,16 @@ async function generateByPlan(
     : examPlanError(questions, cauList, chuDeList) ?? essayReleaseError(questions, cauList);
   if (error) throw new Error(error);
   return questions;
+}
+
+/** Lỗi máy nhận ra được theo nguyên tắc 3 và 6: nhắc tới hình không có trong đề, hoặc trùng câu đã soạn. */
+export function draftFlaw(q: QuestionItem, others: QuestionItem[]): string | undefined {
+  const text = [q.passage, q.question, ...(q.subItems ?? []).map((s) => s.statement)].filter(Boolean).join('\n');
+  if (/(?:quan sát|dựa vào|xem|nhìn|theo|trong|ở|như|cho)\s+(?:các\s+)?(?:hình(?:\s+(?:vẽ|ảnh))?|sơ đồ|đồ thị|biểu đồ|bản vẽ)\s+(?:bên|dưới|sau|trên(?=\s*[,.:;?]|\s+(?:đây|và))|kèm|\d)/iu.test(text)) {
+    return 'nhắc tới hình nhưng đề không có hình, phải ghi dữ kiện thành lời';
+  }
+  const key = (x: QuestionItem) => [x.question, ...(x.options ?? []), ...(x.subItems ?? []).map((s) => s.statement)].join('|').toLowerCase().replace(/\s+/g, ' ');
+  return others.some((o) => key(o) === key(q)) ? 'trùng với câu khác trong đề' : undefined;
 }
 
 /** Ghép câu AI trả về với vị trí ma trận theo positionId; AI quên ghi mã thì chỉ ghép theo thứ tự khi đủ đúng số câu của dạng đó. */
@@ -197,6 +210,23 @@ export function translateErrorToVietnamese(errorText: string): string {
   }
 
   return `Lỗi kết nối AI: ${errorText}`;
+}
+
+/** 6 nguyên tắc ra đề của giáo viên. Bắt buộc với mọi lượt soạn, kể cả lượt viết bổ sung. */
+export function examPrinciples(subject: string, grade: string): string {
+  const technology = /công nghệ/i.test(subject);
+  const context = technology && grade === '11' ? 'sản xuất cơ khí thực tế (xưởng, máy, phôi, chi tiết, bản vẽ, an toàn lao động)'
+    : technology ? 'sản xuất, kĩ thuật thực tế đúng với nội dung bài' : 'thực tế đúng với nội dung bài';
+  return `
+=== 6 NGUYÊN TẮC RA ĐỀ CỦA GIÁO VIÊN (LUẬT CỨNG, KHÔNG ĐƯỢC BỎ SÓT) ===
+1. BÁM SÁCH VÀ CÓ MỞ RỘNG: bám sát kiến thức, hình ảnh, hoạt động trong SGK và tài liệu giáo viên cung cấp. Đồng thời BẮT BUỘC có nội dung mở rộng ngoài SGK: dùng tình huống, sản phẩm, số liệu mới nhưng vẫn đo đúng YCCĐ của vị trí câu và giải được bằng kiến thức đã học.
+2. ƯU TIÊN TÌNH HUỐNG hơn học thuộc: đặt câu hỏi trong tình huống ${context}. Hạn chế câu chỉ hỏi lại định nghĩa. Tình huống phải hợp lí về kĩ thuật, không hư cấu.
+3. KHAI THÁC DỮ LIỆU CÓ CĂN CỨ: dùng thông tin từ hình, sơ đồ, bảng dữ liệu, đồ thị của tài liệu; học sinh phải đọc và xử lí dữ liệu mới trả lời được. Đề xuất ra KHÔNG kèm hình, nên phải ghi đủ dữ kiện thành lời hoặc từng dòng số liệu ngay trong câu; CẤM viết "quan sát hình bên", "theo đồ thị sau" khi không có hình. Không bịa số trang, số hiệu hình hay nguồn.
+4. PHÂN TẦNG HỌC SINH: câu mức Biết để học sinh trung bình làm được; câu mức Hiểu để học sinh khá thể hiện hiểu bản chất; câu mức Vận dụng để học sinh giỏi thể hiện tư duy.
+5. PHÂN HOÁ BẰNG TƯ DUY, KHÔNG ĐÁNH ĐỐ CÂU CHỮ: câu Vận dụng khó vì phải phân tích, so sánh, lập luận nhiều bước hoặc xử lí tình huống mới. Không gài bẫy từ ngữ, không phủ định kép, không phương án nhiễu vô lí; mỗi phương án nhiễu ứng với một sai lầm thật của học sinh.
+6. KIỂM TRÙNG LẶP VÀ MỨC NHẬN THỨC trước khi trả kết quả: không có hai câu hỏi cùng một ý; không câu nào lộ đáp án câu khác. Tự giải lại từng câu, chỉ một đáp án đúng. Đối chiếu mức nhận thức THỰC TẾ của câu với mức ghi trong ma trận: câu chỉ cần nhớ lại thì không phải Vận dụng. Câu nào chưa đạt thì viết lại rồi mới trả JSON.
+Các nguyên tắc này quyết định CÁCH VIẾT câu; số câu, dạng, nội dung, mức và điểm vẫn theo đúng ma trận.
+`;
 }
 
 async function callGeminiAPI(
@@ -370,6 +400,7 @@ ${noDocumentInstruction}
 
 ${tierPromptRules}
 
+${examPrinciples(subject, String(config.grade))}
 ${questionBlueprint}
 ${essayJsonInstruction}
 
