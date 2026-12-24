@@ -28,13 +28,11 @@ import {
   ChuDeItem,
   CauItem,
   LuatConfig,
-  NangLucItem,
   ShuffledExamCode,
-  StudyGuideData,
   ShuffleOptions,
 } from '../types/exam';
 import MathRenderer from '../utils/mathRenderer';
-import { buildStudyGuide, generateAIStudyGuide } from '../utils/studyGuideBuilder';
+import { bareCode, codeName, partNames } from '../utils/codeName';
 import { useToast } from './Toast';
 import OfficialMatrixTable from './OfficialMatrixTable';
 import PeriodsBar from './PeriodsBar';
@@ -48,6 +46,7 @@ import { exportHoSoDocx } from '../utils/hoSoMau';
 import { downloadDe } from '../utils/deMau';
 import { TYPES, TYPE_NAMES, examSlots } from '../utils/examPlan';
 import DeTheoMau from './DeTheoMau';
+import StudyGuideView from './StudyGuideView';
 import ExamReviewPanel, { verdictOf, type ReviewActions } from './ExamReviewPanel';
 import { openReview, type QuestionReview } from '../services/examReview';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
@@ -63,13 +62,12 @@ interface WorkspaceProps {
   chuDeList: ChuDeItem[];
   cauList: CauItem[];
   luat: LuatConfig;
-  nangLucList: NangLucItem[];
   questions: QuestionItem[];
   activeTab: 'exam' | 'answers' | 'rubric' | 'matrix' | 'spec' | 'study_guide' | 'comparison';
   onTabChange: (tab: 'exam' | 'answers' | 'rubric' | 'matrix' | 'spec' | 'study_guide' | 'comparison') => void;
   onUpdateCauList?: (updated: CauItem[]) => void;
   onApplyPeriods?: (periods: Record<string, number>) => void;
-  onPrint: (type: 'exam' | 'answers' | 'matrix' | 'spec' | 'study_guide' | 'full', examCode?: string) => void;
+  onPrint: (type: 'exam' | 'answers' | 'matrix' | 'spec', examCode?: string) => void;
   onOpenStandardExporter?: () => void;
   onConfigChange?: (updated: ExamConfig) => void;
   planReview: {
@@ -89,6 +87,8 @@ interface WorkspaceProps {
   onLoadSampleExam?: () => void;
 }
 
+const diem = (v: number) => String(Math.round(v * 100) / 100).replace('.', ',');
+
 export const Workspace: React.FC<WorkspaceProps> = ({
   config,
   examOrigin,
@@ -96,7 +96,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   chuDeList,
   cauList,
   luat,
-  nangLucList,
   questions,
   activeTab,
   onTabChange,
@@ -117,8 +116,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const toast = useToast();
   const [showAzotaModal, setShowAzotaModal] = useState(false);
   const [showShuffleModal, setShowShuffleModal] = useState(false);
-  const [aiStudyGuide, setAiStudyGuide] = useState<StudyGuideData | null>(null);
-  const [isGeneratingGuide, setIsGeneratingGuide] = useState(false);
   const [isExportingDocx, setIsExportingDocx] = useState(false);
   const [isExportingZip, setIsExportingZip] = useState(false);
 
@@ -145,6 +142,9 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   const unmeasured = cauList.filter((c) => !c.maYCCD?.length);
   const activeQuestions = activeVariant ? activeVariant.questions : questions;
   const activeCodeDisplay = activeVariant ? activeVariant.code : '101';
+  const names = partNames(activeQuestions.map((q) => q.part));
+  const baseCode = displayCodes[0]?.code ?? '101';
+  const essays = activeQuestions.filter((q) => q.part === 'part4' || q.type === 'essay');
 
   // Handle Shuffling Execution
   const handleExecuteShuffle = (options: ShuffleOptions) => {
@@ -170,6 +170,16 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
   };
 
+  // In đúng thứ đang xem: bảng đối chiếu, đề cương in thẳng; hướng dẫn chấm nằm trong phần đáp án của file mẫu
+  const handlePrint = () => {
+    const comparing = activeTab === 'comparison' || (selectedSubTab === 'matrix_comparison' && (activeTab === 'exam' || activeTab === 'answers'));
+    if (comparing) {
+      if (displayCodes.length < 2) toast.info('Chưa có nhiều mã đề để in bảng đối chiếu. Bấm Trộn Mã Đề trước.');
+      else window.print();
+    } else if (activeTab === 'study_guide') window.print();
+    else onPrint(activeTab === 'matrix' || activeTab === 'spec' || activeTab === 'exam' ? activeTab : 'answers', activeCodeDisplay);
+  };
+
   // Còn câu máy báo lỗi mà chưa sửa hay giữ nguyên thì nhắc khi xuất, không chặn
   const warnOpenErrors = () => {
     const open = questions.filter((q) => verdictOf(openReview(reviews, q)) === 'error').length;
@@ -187,14 +197,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       const codeLabel = activeCodeDisplay;
       toast.info(
         mode === 'full'
-          ? `⏳ Đang xuất file Word (.docx) Đầy đủ cho Mã đề ${codeLabel}...`
-          : `⏳ Đang xuất file Word (.docx) Đề học sinh cho Mã đề ${codeLabel}...`
+          ? `⏳ Đang xuất file Word (.docx) Đầy đủ cho ${codeName(codeLabel)}...`
+          : `⏳ Đang xuất file Word (.docx) Đề học sinh cho ${codeName(codeLabel)}...`
       );
       await downloadDe(config, activeQuestions, codeLabel, mode);
       toast.success(
         mode === 'full'
-          ? `🎉 Đã tải file Word (.docx) Đầy đủ cho Mã ${codeLabel}!`
-          : `🎉 Đã tải file Word (.docx) Đề thi học sinh cho Mã ${codeLabel}!`
+          ? `🎉 Đã tải file Word (.docx) Đầy đủ cho ${codeName(codeLabel)}!`
+          : `🎉 Đã tải file Word (.docx) Đề thi học sinh cho ${codeName(codeLabel)}!`
       );
     } catch (err: unknown) {
       console.error('Docx export failed:', err);
@@ -226,23 +236,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       toast.error('Lỗi khi tải file ZIP trọn bộ mã đề');
     } finally {
       setIsExportingZip(false);
-    }
-  };
-
-  const defaultStudyGuide = useMemo(() => buildStudyGuide(config, questions), [config, questions]);
-  const studyGuide = aiStudyGuide || defaultStudyGuide;
-
-  const handleSynthesizeAIStudyGuide = async () => {
-    setIsGeneratingGuide(true);
-    try {
-      const guide = await generateAIStudyGuide(config, questions);
-      setAiStudyGuide(guide);
-      toast.success('🎉 Gemini AI đã tổng hợp thành công Cẩm Nang Ôn Tập!');
-    } catch (err: unknown) {
-      console.error('AI Study guide error', err);
-      toast.error(`Không thể tổng hợp Cẩm nang: ${err instanceof Error ? err.message : String(err)}`);
-    } finally {
-      setIsGeneratingGuide(false);
     }
   };
 
@@ -374,10 +367,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   ? 'bg-blue-600 hover:bg-blue-700 text-white cursor-pointer'
                   : 'bg-slate-200 text-slate-400 cursor-not-allowed'
               }`}
-              title={`Xuất file Word (.docx) Mã ${activeCodeDisplay} Đầy đủ`}
+              title={`Xuất file Word (.docx) ${codeName(activeCodeDisplay)} Đầy đủ`}
             >
               <FileDown className="h-3.5 w-3.5" />
-              <span>{isExportingDocx ? 'Đang tạo...' : `Word Mã ${activeCodeDisplay} Đầy Đủ`}</span>
+              <span>{isExportingDocx ? 'Đang tạo...' : `Word ${codeName(activeCodeDisplay)} Đầy Đủ`}</span>
             </button>
 
             {/* Xuất Word (.docx) Đề Cho Học Sinh */}
@@ -389,7 +382,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   ? 'bg-sky-600 hover:bg-sky-700 text-white cursor-pointer'
                   : 'bg-slate-200 text-slate-400 cursor-not-allowed'
               }`}
-              title={`Xuất file Word (.docx) Mã ${activeCodeDisplay} chỉ phần Đề cho HS`}
+              title={`Xuất file Word (.docx) ${codeName(activeCodeDisplay)} chỉ phần Đề cho HS`}
             >
               <FileText className="h-3.5 w-3.5" />
               <span>Word Đề Cho HS</span>
@@ -449,7 +442,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
             {/* In & Export PDF */}
             <button
-              onClick={() => onPrint(activeTab as any, activeCodeDisplay)}
+              onClick={handlePrint}
               className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition shadow-xs bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer"
               title="In ấn hoặc xuất PDF"
             >
@@ -497,7 +490,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           chuDeList={chuDeList}
           cauList={cauList}
           luat={luat}
-          activeCompetencies={nangLucList}
           grade={config.grade}
           subject={config.subject}
           examOrigin={examOrigin ?? null}
@@ -514,7 +506,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             chuDeList={chuDeList}
             cauList={cauList}
             luat={luat}
-            activeCompetencies={nangLucList}
             config={config}
           />
         </div>
@@ -549,10 +540,10 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                       {idx === 0 ? (
                         <>
                           <span className="text-amber-300">⭐</span>
-                          <span>Mã {item.code} (Gốc)</span>
+                          <span>{codeName(item.code)} (Gốc)</span>
                         </>
                       ) : (
-                        <span>Mã {item.code}</span>
+                        <span>{codeName(item.code)}</span>
                       )}
                     </button>
                   );
@@ -623,11 +614,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                     <div className="no-print p-2.5 rounded-xl bg-blue-50 border border-blue-200 flex items-center justify-between text-xs text-blue-900">
                       <div className="flex items-center space-x-2 font-bold">
                         <span className="px-2 py-0.5 rounded bg-blue-600 text-white font-mono">
-                          MÃ ĐỀ: {activeCodeDisplay}
+                          MÃ ĐỀ: {bareCode(activeCodeDisplay)}
                         </span>
                         <span>
                           {activeVariant?.isBase
-                            ? 'Đây là Mã đề gốc 101'
+                            ? 'Đây là mã đề gốc'
                             : `Đã hoán vị an toàn theo chuẩn CV 7991 (khóa ngữ liệu & cập nhật key)`}
                         </span>
                       </div>
@@ -685,7 +676,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                           : 'bg-white text-slate-700 hover:bg-slate-200'
                       }`}
                     >
-                      Mã {item.code}
+                      {codeName(item.code)}
                     </button>
                   ))}
                   <button
@@ -713,11 +704,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-6 text-xs">
               <div className="flex items-center justify-between border-b pb-3">
                 <h3 className="font-bold text-slate-800 text-sm uppercase">
-                  Bảng Đáp Án Chi Tiết - MÃ ĐỀ {activeCodeDisplay}
+                  Bảng Đáp Án Chi Tiết - MÃ ĐỀ {bareCode(activeCodeDisplay)}
                 </h3>
                 {activeVariant?.isBase ? (
                   <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-blue-100 text-blue-800">
-                    Đề Gốc (101)
+                    Đề gốc
                   </span>
                 ) : (
                   <span className="px-2 py-0.5 rounded text-[11px] font-bold bg-emerald-100 text-emerald-800">
@@ -743,8 +734,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                     {p1.length > 0 && (
                       <div className="space-y-2">
                         <div className="font-bold text-xs uppercase text-slate-800 bg-slate-100 p-2 rounded-lg border border-slate-200 flex items-center justify-between">
-                          <span>Phần I: Câu trắc nghiệm nhiều phương án (Từ Câu 1 đến Câu {p1.length})</span>
-                          <span className="text-blue-700">Mỗi câu đúng 0,25 điểm</span>
+                          <span>{names.part1}: Câu trắc nghiệm nhiều phương án (Từ Câu 1 đến Câu {p1.length})</span>
+                          <span className="text-blue-700">Mỗi câu đúng {diem(p1[0].score || 0.25)} điểm</span>
                         </div>
                         <div className="overflow-x-auto">
                           <table className="w-full text-left border-collapse border border-slate-300">
@@ -752,7 +743,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               <tr className="bg-slate-50 font-bold border-b border-slate-300">
                                 <th className="p-2 border border-slate-300 text-center w-14">STT</th>
                                 {displayCodes.length > 1 && !activeVariant?.isBase && (
-                                  <th className="p-2 border border-slate-300 text-center w-28">Vị trí gốc (101)</th>
+                                  <th className="p-2 border border-slate-300 text-center w-28">Vị trí ở {codeName(baseCode)}</th>
                                 )}
                                 <th className="p-2 border border-slate-300">Nội dung câu hỏi tóm tắt</th>
                                 <th className="p-2 border border-slate-300 w-24 text-center">Đáp án</th>
@@ -772,7 +763,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     <td className="p-2 text-center font-bold text-slate-800">Câu {idx + 1}</td>
                                     {displayCodes.length > 1 && !activeVariant?.isBase && (
                                       <td className="p-2 text-center text-slate-500 font-mono text-[11px]">
-                                        Phần I - Câu {baseStt}
+                                        {names.part1} - Câu {baseStt}
                                       </td>
                                     )}
                                     <td className="p-2 font-mono">
@@ -781,7 +772,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     <td className="p-2 text-center font-black text-emerald-700 bg-emerald-50/30">
                                       {String(q.correctAnswer || 'A').toUpperCase()}
                                     </td>
-                                    <td className="p-2 text-center font-bold text-blue-700">{q.score || 0.25}đ</td>
+                                    <td className="p-2 text-center font-bold text-blue-700">{diem(q.score || 0.25)}đ</td>
                                   </tr>
                                 );
                               })}
@@ -795,7 +786,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                     {p2.length > 0 && (
                       <div className="space-y-2 pt-2">
                         <div className="font-bold text-xs uppercase text-slate-800 bg-slate-100 p-2 rounded-lg border border-slate-200 flex items-center justify-between">
-                          <span>Phần II: Câu trắc nghiệm Đúng / Sai (Từ Câu 1 đến Câu {p2.length})</span>
+                          <span>{names.part2}: Câu trắc nghiệm Đúng / Sai (Từ Câu 1 đến Câu {p2.length})</span>
                           <span className="text-amber-800 text-[11px]">Đúng 1 ý: 0,1đ | 2 ý: 0,25đ | 3 ý: 0,5đ | 4 ý: 1,0đ</span>
                         </div>
                         <div className="overflow-x-auto">
@@ -804,7 +795,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               <tr className="bg-slate-50 font-bold border-b border-slate-300">
                                 <th className="p-2 border border-slate-300 text-center w-14">STT</th>
                                 {displayCodes.length > 1 && !activeVariant?.isBase && (
-                                  <th className="p-2 border border-slate-300 text-center w-28">Vị trí gốc (101)</th>
+                                  <th className="p-2 border border-slate-300 text-center w-28">Vị trí ở {codeName(baseCode)}</th>
                                 )}
                                 <th className="p-2 border border-slate-300">Nội dung câu hỏi</th>
                                 <th className="p-2 border border-slate-300 w-44 text-center">Đáp án các lệnh (a, b, c, d)</th>
@@ -827,7 +818,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     <td className="p-2 text-center font-bold text-slate-800">Câu {idx + 1}</td>
                                     {displayCodes.length > 1 && !activeVariant?.isBase && (
                                       <td className="p-2 text-center text-slate-500 font-mono text-[11px]">
-                                        Phần II - Câu {baseStt}
+                                        {names.part2} - Câu {baseStt}
                                       </td>
                                     )}
                                     <td className="p-2 font-mono">
@@ -836,7 +827,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     <td className="p-2 text-center font-black text-blue-700 bg-blue-50/30">
                                       {displayAns}
                                     </td>
-                                    <td className="p-2 text-center font-bold text-blue-700">{q.score || 1.0}đ</td>
+                                    <td className="p-2 text-center font-bold text-blue-700">{diem(q.score || 1)}đ</td>
                                   </tr>
                                 );
                               })}
@@ -850,8 +841,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                     {p3.length > 0 && (
                       <div className="space-y-2 pt-2">
                         <div className="font-bold text-xs uppercase text-slate-800 bg-slate-100 p-2 rounded-lg border border-slate-200 flex items-center justify-between">
-                          <span>Phần III: Câu trắc nghiệm trả lời ngắn (Từ Câu 1 đến Câu {p3.length})</span>
-                          <span className="text-purple-700">Mỗi câu đúng {p3[0]?.score || 0.5} điểm</span>
+                          <span>{names.part3}: Câu trắc nghiệm trả lời ngắn (Từ Câu 1 đến Câu {p3.length})</span>
+                          <span className="text-purple-700">Mỗi câu đúng {diem(p3[0].score || 0.5)} điểm</span>
                         </div>
                         <div className="overflow-x-auto">
                           <table className="w-full text-left border-collapse border border-slate-300">
@@ -859,7 +850,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               <tr className="bg-slate-50 font-bold border-b border-slate-300">
                                 <th className="p-2 border border-slate-300 text-center w-14">STT</th>
                                 {displayCodes.length > 1 && !activeVariant?.isBase && (
-                                  <th className="p-2 border border-slate-300 text-center w-28">Vị trí gốc (101)</th>
+                                  <th className="p-2 border border-slate-300 text-center w-28">Vị trí ở {codeName(baseCode)}</th>
                                 )}
                                 <th className="p-2 border border-slate-300">Nội dung câu hỏi</th>
                                 <th className="p-2 border border-slate-300 w-32 text-center">Đáp án chính xác</th>
@@ -879,7 +870,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     <td className="p-2 text-center font-bold text-slate-800">Câu {idx + 1}</td>
                                     {displayCodes.length > 1 && !activeVariant?.isBase && (
                                       <td className="p-2 text-center text-slate-500 font-mono text-[11px]">
-                                        Phần III - Câu {baseStt}
+                                        {names.part3} - Câu {baseStt}
                                       </td>
                                     )}
                                     <td className="p-2 font-mono">
@@ -888,7 +879,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     <td className="p-2 text-center font-black text-purple-700 bg-purple-50/30">
                                       {String(q.correctAnswer || '')}
                                     </td>
-                                    <td className="p-2 text-center font-bold text-blue-700">{q.score || 0.5}đ</td>
+                                    <td className="p-2 text-center font-bold text-blue-700">{diem(q.score || 0.5)}đ</td>
                                   </tr>
                                 );
                               })}
@@ -902,7 +893,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                     {p4.length > 0 && (
                       <div className="space-y-2 pt-2">
                         <div className="font-bold text-xs uppercase text-slate-800 bg-slate-100 p-2 rounded-lg border border-slate-200 flex items-center justify-between">
-                          <span>Phần IV: Tự luận (Từ Câu 1 đến Câu {p4.length})</span>
+                          <span>{names.part4}: Tự luận (Từ Câu 1 đến Câu {p4.length})</span>
                           <span className="text-slate-600">Xem hướng dẫn chấm chi tiết ở tab HƯỚNG DẪN CHẤM</span>
                         </div>
                         <div className="overflow-x-auto">
@@ -911,7 +902,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                               <tr className="bg-slate-50 font-bold border-b border-slate-300">
                                 <th className="p-2 border border-slate-300 text-center w-14">STT</th>
                                 {displayCodes.length > 1 && !activeVariant?.isBase && (
-                                  <th className="p-2 border border-slate-300 text-center w-28">Vị trí gốc (101)</th>
+                                  <th className="p-2 border border-slate-300 text-center w-28">Vị trí ở {codeName(baseCode)}</th>
                                 )}
                                 <th className="p-2 border border-slate-300">Nội dung câu hỏi & Hướng dẫn tóm tắt</th>
                                 <th className="p-2 border border-slate-300 w-20 text-center">Điểm</th>
@@ -930,7 +921,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                     <td className="p-2 text-center font-bold text-slate-800">Câu {idx + 1}</td>
                                     {displayCodes.length > 1 && !activeVariant?.isBase && (
                                       <td className="p-2 text-center text-slate-500 font-mono text-[11px]">
-                                        Phần IV - Câu {baseStt}
+                                        {names.part4} - Câu {baseStt}
                                       </td>
                                     )}
                                     <td className="p-2 font-mono">
@@ -941,7 +932,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                                         </div>
                                       )}
                                     </td>
-                                    <td className="p-2 text-center font-bold text-blue-700">{q.score || 1.0}đ</td>
+                                    <td className="p-2 text-center font-bold text-blue-700">{diem(q.score || 1)}đ</td>
                                   </tr>
                                 );
                               })}
@@ -961,62 +952,37 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       {/* Tab 4: HƯỚNG DẪN CHẤM */}
       {activeTab === 'rubric' && (
         <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 text-xs">
-          <h3 className="font-bold text-slate-800 text-sm uppercase">Hướng Dẫn Chấm Tự Luận Step-by-Step</h3>
+          <h3 className="font-bold text-slate-800 text-sm uppercase">Hướng dẫn chấm tự luận, {codeName(activeCodeDisplay)}</h3>
+          {!essays.length && <p className="text-slate-600">{questions.length ? 'Đề này không có câu tự luận.' : 'Chưa có đề.'} Đáp án các phần khác ở tab BẢNG ĐÁP ÁN.</p>}
           <div className="space-y-3">
-            {activeQuestions
-              .filter((q) => q.part === 'part4' || q.type === 'essay')
-              .map((q, idx) => (
+            {essays.map((q, idx) => {
+              const steps = q.rubric?.length ? q.rubric : [{ step: '', point: q.score, detail: q.explanation || String(q.correctAnswer ?? '') }];
+              const total = Math.round(steps.reduce((n, r) => n + r.point, 0) * 100) / 100;
+              return (
                 <div key={q.id || idx} className="p-4 border rounded-xl bg-slate-50 space-y-2">
-                  <p className="font-bold">
-                    Câu Tự Luận {idx + 1} ({q.score} điểm): <MathRenderer text={q.question} />
-                  </p>
-                  <div className="text-slate-700 bg-white p-3 rounded border space-y-1">
-                    <p className="font-semibold text-slate-800">Hướng dẫn chấm & Thang điểm:</p>
-                    <MathRenderer text={q.explanation} />
-                  </div>
+                  <p className="font-bold whitespace-pre-line">Câu {idx + 1} ({diem(q.score)} điểm): <MathRenderer text={q.question} /></p>
+                  <table className="w-full border-collapse bg-white text-left text-slate-800">
+                    <thead><tr className="bg-slate-100 font-bold"><th className="border border-slate-300 p-2">Nội dung cần đạt</th><th className="w-28 border border-slate-300 p-2 text-center">Điểm</th></tr></thead>
+                    <tbody>
+                      {steps.map((r, k) => (
+                        <tr key={k} data-rubric><td className="border border-slate-300 p-2 whitespace-pre-line"><MathRenderer text={r.detail} /></td><td className="border border-slate-300 p-2 text-center font-bold text-blue-700">{diem(r.point)} điểm</td></tr>
+                      ))}
+                      <tr data-rubric-total className="font-bold"><td className="border border-slate-300 p-2 text-right">Tổng</td><td className={`border border-slate-300 p-2 text-center ${total === q.score ? '' : 'text-rose-700'}`}>{diem(total)} điểm{total === q.score ? '' : `, lệch với ${diem(q.score)} điểm của câu`}</td></tr>
+                    </tbody>
+                  </table>
                 </div>
-              ))}
+              );
+            })}
           </div>
         </div>
       )}
 
       {/* Tab 5: ĐỀ CƯƠNG ÔN TẬP */}
-      {activeTab === 'study_guide' && (
-        <div className="rounded-2xl border border-slate-200 bg-white p-6 shadow-sm space-y-4 text-xs">
-          <div className="flex items-center justify-between border-b pb-3">
-            <div>
-              <h3 className="font-bold text-slate-800 text-sm uppercase">Đề Cương Ôn Tập & Cẩm Nang Tự Học</h3>
-              <p className="text-slate-500">Tự động tổng hợp khái niệm cốt lõi và các bẫy sai kinh điển</p>
-            </div>
-            <button
-              onClick={handleSynthesizeAIStudyGuide}
-              disabled={isGeneratingGuide}
-              className="px-3 py-1.5 bg-purple-600 hover:bg-purple-700 text-white rounded-lg font-bold flex items-center gap-1 cursor-pointer"
-            >
-              <Sparkles className="w-3.5 h-3.5" />
-              {isGeneratingGuide ? 'Đang tổng hợp...' : 'AI Tổng Hợp Cẩm Nang'}
-            </button>
-          </div>
-
-          <div className="space-y-4">
-            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2">
-              <h4 className="font-bold text-indigo-900">Khái niệm & Công thức trọng tâm:</h4>
-              <ul className="list-disc pl-5 space-y-1">
-                {studyGuide.coreConcepts.map((c, i) => (
-                  <li key={i}>
-                    <strong>{c.term}:</strong> {c.definition}
-                  </li>
-                ))}
-              </ul>
-            </div>
-          </div>
-        </div>
-      )}
+      {activeTab === 'study_guide' && <StudyGuideView config={config} chuDeList={chuDeList} />}
 
       {/* Modal Cấu hình Trộn Nhiều Mã Đề (Lựa chọn A) */}
       {showShuffleModal && (
         <ShuffleModal
-          isOpen={showShuffleModal}
           onClose={() => setShowShuffleModal(false)}
           onConfirm={handleExecuteShuffle}
           grade={config.grade}
@@ -1027,7 +993,6 @@ export const Workspace: React.FC<WorkspaceProps> = ({
       {/* Modal Xuất Azota & K12Online */}
       {showAzotaModal && !releaseMessage && (
         <AzotaExportModal
-          isOpen={showAzotaModal}
           onClose={() => setShowAzotaModal(false)}
           questions={activeQuestions}
           config={config}

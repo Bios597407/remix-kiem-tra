@@ -6,6 +6,7 @@
 import templateXml from '../assets/de-kiem-tra-mau.xml?raw';
 import templateUrl from '../assets/de-kiem-tra-mau.docx?url';
 import type { ExamConfig, QuestionItem } from '../types/exam';
+import { bareCode } from './codeName';
 import { W, addImage, addText, attr, bodyHtml, child, docxBlob, imageHeight, kids, saveBlob, sum, textOf } from './wordMau';
 
 export type PhanDe = 'full' | 'examOnly' | 'answersOnly';
@@ -274,7 +275,7 @@ export function buildDeDocument(config: ExamConfig, questions: QuestionItem[], e
   right.replaceChild(centre(para(pTitle, [bold, `${config.examTitle.toUpperCase()}\nNĂM HỌC ${config.academicYear}\nMôn ${subject} ${config.grade}`])), pTitle);
   right.replaceChild(centre(para(pTime, [runsOf(pTime)[0], `Thời gian làm bài: ${config.durationMinutes} phút (Không kể phát đề)`])), pTime);
 
-  const studentText = textOf(student).replace(/Mã đề:.*$/u, `Mã đề: ${examCode}`);
+  const studentText = textOf(student).replace(/Mã đề:.*$/u, `Mã đề: ${bareCode(examCode)}`);
   const newStudent = para(student, [runsOf(student)[0], studentText]);
 
   if (phan !== 'answersOnly') examPart();
@@ -349,7 +350,7 @@ export const slug = (text: string) => text.normalize('NFD').replace(/\p{M}/gu, '
   .replace(/[^A-Za-z\d]+/g, '_').replace(/^_|_$/g, '');
 
 export function deFileName(config: ExamConfig, examCode: string, phan: PhanDe = 'full'): string {
-  return `De_kiem_tra_${slug(config.customSubject || config.subject)}_Lop_${config.grade}_Ma_${slug(examCode)}${phan === 'examOnly' ? '_cho_hoc_sinh' : ''}.docx`;
+  return `De_kiem_tra_${slug(config.customSubject || config.subject)}_Lop_${config.grade}_Ma_${slug(bareCode(examCode))}${phan === 'examOnly' ? '_cho_hoc_sinh' : ''}.docx`;
 }
 
 export async function downloadDe(config: ExamConfig, questions: QuestionItem[], examCode: string, phan: PhanDe = 'full'): Promise<void> {

@@ -1,4 +1,6 @@
 import React, { useMemo, useState } from 'react';
+import { codeName } from '../utils/codeName';
+import { useDialog } from '../utils/useDialog';
 import { DraftingCompass, FileDown, RotateCw, X } from 'lucide-react';
 import type { CauItem, ChuDeItem, QuestionItem } from '../types/exam';
 import { LEVELS, LEVEL_NAMES, TYPE_NAMES, examSlots, slotLabel, yccdItemsAt, type ExamSlot } from '../utils/examPlan';
@@ -61,6 +63,7 @@ export const DrawingWorkshop: React.FC<Props> = ({ questions, cauList, chuDeList
     return names.map((code, i) => ({ code, ...drawnContent(spec, slot.type as DrawnType, i) }));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [spec, slot, invalid, names.join()]);
+  const dialog = useDialog('Xưởng bản vẽ', onClose);
   if (!slot) return null;
 
   const inExam = examList.includes(slot);
@@ -74,7 +77,7 @@ export const DrawingWorkshop: React.FC<Props> = ({ questions, cauList, chuDeList
   const setParam = (name: string, value: string) => { setError(''); setState({ ...state, spec: { ...spec!, params: { ...spec!.params, [name]: Number(value.replace(',', '.')) } as Params } }); };
 
   return (
-    <div role="dialog" aria-modal="true" aria-label="Xưởng bản vẽ" onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }}
+    <div {...dialog}
       className="no-print fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-3 backdrop-blur-xs">
       <div className="flex max-h-[94vh] w-full max-w-5xl flex-col rounded-2xl border border-slate-200 bg-white shadow-2xl">
         <div className="flex items-center justify-between gap-3 border-b border-slate-200 px-5 py-3">
@@ -157,7 +160,7 @@ export const DrawingWorkshop: React.FC<Props> = ({ questions, cauList, chuDeList
                       {shown.slice(1).map((v) => (
                         <li key={v.code} className="rounded-lg border border-slate-200 p-2 text-[11px] text-slate-700">
                           <img src={v.figure!.dataUrl} alt={`${kind.name}, mã ${v.code}`} className="mx-auto h-24 object-contain" />
-                          <b>Mã {v.code}:</b> {slot.type === 'NLC' ? v.options?.['ABCD'.indexOf(String(v.correctAnswer))]?.replace(/\.$/, '') : answer(v)}
+                          <b>{codeName(v.code)}:</b> {slot.type === 'NLC' ? v.options?.['ABCD'.indexOf(String(v.correctAnswer))]?.replace(/\.$/, '') : answer(v)}
                         </li>
                       ))}
                     </ul>

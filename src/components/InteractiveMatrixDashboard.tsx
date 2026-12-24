@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { ChuDeItem, CauItem, LuatConfig, NangLucItem, ExamOrigin, ExamConfig } from '../types/exam';
+import { ChuDeItem, CauItem, LuatConfig, ExamOrigin, ExamConfig } from '../types/exam';
 import OfficialMatrixTable from './OfficialMatrixTable';
 import OfficialSpecificationTable from './OfficialSpecificationTable';
+import NumberField from './NumberField';
 import MatrixAuditBar from './MatrixAuditBar';
 import TestDashboardModal from './TestDashboardModal';
 import { runCv7991Audit } from '../utils/cv7991Audit';
@@ -11,7 +12,6 @@ interface InteractiveMatrixDashboardProps {
   chuDeList: ChuDeItem[];
   cauList: CauItem[];
   luat: LuatConfig;
-  activeCompetencies?: NangLucItem[];
   config?: ExamConfig;
   grade: string;
   subject: string;
@@ -26,7 +26,6 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
   chuDeList,
   cauList,
   luat,
-  activeCompetencies,
   config,
   grade,
   subject,
@@ -119,7 +118,6 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
             chuDeList={chuDeList}
             cauList={cauList}
             luat={luat}
-            activeCompetencies={activeCompetencies}
           />
         )}
 
@@ -129,7 +127,6 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
             chuDeList={chuDeList}
             cauList={cauList}
             luat={luat}
-            activeCompetencies={activeCompetencies}
           />
         )}
 
@@ -188,13 +185,9 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
                         </select>
                       </td>
                       <td className="p-2 border-r text-center">
-                        <input
-                          type="number"
-                          step="0.05"
-                          value={c.diem}
-                          onChange={(e) => handleUpdateCauItem(idx, 'diem', Number(e.target.value) || 0)}
-                          className="w-full border border-slate-300 rounded p-1 text-center font-bold"
-                        />
+                        <NumberField value={c.diem} min={0} max={10} step={0.05} ariaLabel={`Điểm ${c.id}`}
+                          onCommit={(v) => handleUpdateCauItem(idx, 'diem', v)}
+                          className="w-full border border-slate-300 rounded p-1 text-center font-bold" />
                       </td>
                       <td className="p-2 font-mono text-[10px] border-r">
                         {c.maYCCD?.join(', ') || '—'}

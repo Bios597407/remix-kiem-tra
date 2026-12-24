@@ -25,9 +25,6 @@ export interface LuatConfig {
   vanDungTarget: number;    // Mục tiêu điểm Mức Vận dụng (VD: 3.0)
   tolerance: number;        // Dung sai cho phép (Mặc định 0.0)
   presetName?: string;      // Tên preset ("3-4-3", "3-2-2-3", "4-3-3", "5-2-3", "custom")
-  showTlnColumnsIfZero?: boolean; // Tùy chọn hiện cột TLN trống khi tlnCount = 0
-  groupYccdMode?: 'by_level' | 'split_lines'; // Trình bày YCCĐ đặc tả ("gom một ô theo mức" hay "tách dòng")
-  showQuestionColInSpec?: boolean; // Hiện cột "Câu" trong bản đặc tả (mặc định false)
 }
 
 export interface NangLucItem {
@@ -324,7 +321,7 @@ export interface ExamConfig {
   layoutFontSize?: 'small' | 'medium' | 'large';
   appUiScale?: 'compact' | 'standard' | 'relaxed';
   pageSize?: 'A4' | 'Letter';
-  manualPageCount?: number | string;
+  manualPageCount?: number;
 }
 
 export interface ExamOrigin {
@@ -332,7 +329,17 @@ export interface ExamOrigin {
   subject: string;
 }
 
+/** Thông tin đơn vị, dùng chung cho mọi khối lớp. */
+export interface DonVi {
+  departmentName?: string;
+  schoolName?: string;
+  academicYear?: string;
+  showOfficialBadge?: boolean;
+  pageSize?: 'A4' | 'Letter';
+}
+
 export interface GradeTabState {
+  manualPageCount?: number;           // Số trang Thầy tự ghi trên đề; bỏ trống thì app tự đếm
   historyId?: string | null;          // Mã của đề này trong Lịch sử; null: Thầy đã xóa khỏi Lịch sử, không cất lại
   manualPlan?: boolean;
   periods?: Record<string, number>;   // Số tiết giáo viên đã nhập, theo tên bài

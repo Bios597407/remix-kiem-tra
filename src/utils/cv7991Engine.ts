@@ -14,6 +14,14 @@ import { allocate } from './allocate';
 /**
  * Default preset values for CV 7991 reference templates
  */
+/** Điểm từng dạng và tổng theo cấu trúc đang nhập. */
+export function luatScores(luat: LuatConfig) {
+  const round = (v: number) => Math.round(v * 100) / 100;
+  const nlc = round(luat.nlcCount * luat.nlcPrice), ds = round(luat.dsCount * (luat.dsSubItems || 4) * luat.dsPricePerSub);
+  const tln = round(luat.tlnCount * luat.tlnPrice), tl = round(luat.tlCount * luat.tlPrice);
+  return { nlc, ds, tln, tl, total: round(nlc + ds + tln + tl), levels: round(luat.bietTarget + luat.hieuTarget + luat.vanDungTarget) };
+}
+
 export const PRESETS: Record<string, { label: string; tag?: string; luat: LuatConfig }> = {
   '3-4-3': {
     label: 'Preset 3-4-3 (Mẫu tham khảo phổ biến GDPT 2018)',
@@ -34,9 +42,6 @@ export const PRESETS: Record<string, { label: string; tag?: string; luat: LuatCo
       vanDungTarget: 3.0,
       tolerance: 0,
       presetName: '3-4-3',
-      showTlnColumnsIfZero: false,
-      groupYccdMode: 'by_level',
-      showQuestionColInSpec: false,
     },
   },
   '3-2-2-3': {
@@ -58,9 +63,6 @@ export const PRESETS: Record<string, { label: string; tag?: string; luat: LuatCo
       vanDungTarget: 3.0,
       tolerance: 0,
       presetName: '3-2-2-3',
-      showTlnColumnsIfZero: true,
-      groupYccdMode: 'by_level',
-      showQuestionColInSpec: false,
     },
   },
   '4-3-3': {
@@ -82,9 +84,6 @@ export const PRESETS: Record<string, { label: string; tag?: string; luat: LuatCo
       vanDungTarget: 3.0,
       tolerance: 0,
       presetName: '4-3-3',
-      showTlnColumnsIfZero: false,
-      groupYccdMode: 'by_level',
-      showQuestionColInSpec: false,
     },
   },
   '5-2-3': {
@@ -106,9 +105,6 @@ export const PRESETS: Record<string, { label: string; tag?: string; luat: LuatCo
       vanDungTarget: 3.0,
       tolerance: 0,
       presetName: '5-2-3',
-      showTlnColumnsIfZero: false,
-      groupYccdMode: 'by_level',
-      showQuestionColInSpec: false,
     },
   },
 };
@@ -463,7 +459,7 @@ export function getUnifiedMatrixSpecData(
   const chuDeList = Array.isArray(chuDeListInput) ? chuDeListInput : [];
   const cauList = Array.isArray(cauListInput) ? cauListInput : [];
   const luat = luatInput || PRESETS['3-4-3'].luat;
-  const showTln = options.showTln !== undefined ? options.showTln : ((luat.tlnCount || 0) > 0 || !!luat.showTlnColumnsIfZero);
+  const showTln = options.showTln !== undefined ? options.showTln : ((luat.tlnCount || 0) > 0);
 
   const allNoiDung = getAllNoiDungList(chuDeList);
 

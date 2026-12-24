@@ -12,6 +12,12 @@ export const sum = (a: number[]) => a.reduce((x, y) => x + y, 0);
 export const texts = (el: Element) => Array.from(el.getElementsByTagNameNS(W, 't'));
 export const textOf = (el: Element) => texts(el).map((t) => t.textContent).join('');
 export function setText(p: Element, value: string) {
+  const sample = kids(p, 'r')[0];
+  if (sample && value.search(MATH) >= 0) {       // có công thức: viết lại các run theo định dạng của run đầu
+    kids(p, 'r').forEach((r) => p.removeChild(r));
+    addText(p, sample, value);
+    return;
+  }
   texts(p).forEach((t, i) => { t.textContent = i ? '' : value; if (!i) t.setAttribute('xml:space', 'preserve'); });
 }
 
@@ -89,19 +95,27 @@ function omml(node: Element): string {
   }
 }
 
-function mathNode(doc: Document, latex: string): Element | undefined {
+/** Công thức LaTeX thành công thức của Word; công thức hỏng thì trả về undefined để giữ nguyên chữ cho giáo viên thấy mà sửa. */
+export function mathXml(latex: string): string | undefined {
   try {
     const html = katex.renderToString(decimalComma(latex), { output: 'mathml', throwOnError: true });
     const math = new DOMParser().parseFromString(html, 'text/html').querySelector('math');
-    if (!math) return undefined;
-    const xml = `<m:oMath xmlns:m="${M}" xmlns:w="${W}">${omml(math).replace(DECIMAL, '$1,$2')}</m:oMath>`;
-    const node = doc.importNode(new DOMParser().parseFromString(xml, 'application/xml').documentElement, true);
-    latexOf.set(node, latex);
-    return node;
+    return math ? `<m:oMath xmlns:m="${M}" xmlns:w="${W}">${omml(math).replace(DECIMAL, '$1,$2')}</m:oMath>` : undefined;
   } catch {
-    return undefined;       // công thức hỏng: giữ nguyên chữ để giáo viên thấy mà sửa
+    return undefined;
   }
 }
+
+function mathNode(doc: Document, latex: string): Element | undefined {
+  const xml = mathXml(latex);
+  if (!xml) return undefined;
+  const node = doc.importNode(new DOMParser().parseFromString(xml, 'application/xml').documentElement, true);
+  latexOf.set(node, latex);
+  return node;
+}
+
+/** $$...$$, $...$, \\(...\\), \\[...\\] */
+export const MATH = /\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$|\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g;
 
 /** Thêm chữ vào đoạn theo định dạng của run mẫu; "\n" là xuống dòng, "\t" là tab, $...$ là công thức. */
 export function addText(p: Element, sampleRun: Element, value: string) {
@@ -122,7 +136,7 @@ export function addText(p: Element, sampleRun: Element, value: string) {
   });
   const source = value.replace(/<br\s*\/?>/gi, '\n').replace(/<\/?(?:b|i|u|em|strong)>/gi, '').replace(/\*\*([^*\n]+)\*\*/g, '$1');
   let at = 0;
-  for (const m of source.matchAll(/\$\$([\s\S]+?)\$\$|\$([^$\n]+?)\$|\\\(([\s\S]+?)\\\)|\\\[([\s\S]+?)\\\]/g)) {
+  for (const m of source.matchAll(MATH)) {
     plain(source.slice(at, m.index));
     const node = mathNode(doc, (m[1] ?? m[2] ?? m[3] ?? m[4]).trim());
     if (node) p.appendChild(node); else plain(m[0]);

@@ -1,21 +1,18 @@
 import React from 'react';
-import { LuatConfig, NangLucItem } from '../types/exam';
+import { LuatConfig } from '../types/exam';
 import { PRESETS } from '../utils/cv7991Engine';
-import { Sparkles, Sliders, Info, Plus, Trash2 } from 'lucide-react';
+import { Sliders } from 'lucide-react';
+import NumberField from './NumberField';
 
 interface LuatConfigFormProps {
   luat: LuatConfig;
-  nangLucList: NangLucItem[];
   onChangeLuat: (updated: LuatConfig) => void;
-  onChangeNangLuc: (updated: NangLucItem[]) => void;
   className?: string;
 }
 
 export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
   luat,
-  nangLucList,
   onChangeLuat,
-  onChangeNangLuc,
   className = '',
 }) => {
   const handleSelectPreset = (presetKey: string) => {
@@ -26,23 +23,6 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
     }
   };
 
-  const handleAddNangLuc = () => {
-    onChangeNangLuc([
-      ...nangLucList,
-      { ten: 'Năng lực tư duy', viettat: `NL${nangLucList.length + 1}` },
-    ]);
-  };
-
-  const handleUpdateNangLuc = (index: number, field: keyof NangLucItem, value: string) => {
-    const updated = [...nangLucList];
-    updated[index] = { ...updated[index], [field]: value };
-    onChangeNangLuc(updated);
-  };
-
-  const handleRemoveNangLuc = (index: number) => {
-    onChangeNangLuc(nangLucList.filter((_, i) => i !== index));
-  };
-
   return (
     <div className={`space-y-5 bg-slate-50 border border-slate-200 p-4 rounded-xl ${className}`}>
       {/* Header */}
@@ -50,7 +30,7 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
         <div className="flex items-center gap-2">
           <Sliders className="w-4 h-4 text-indigo-600" />
           <h3 className="font-extrabold text-xs uppercase tracking-wider text-slate-800">
-            Cấu trúc Đề thi & Tham số "luat" (Chỉnh sửa được)
+            Cấu trúc đề thi (chỉnh sửa được)
           </h3>
         </div>
       </div>
@@ -106,26 +86,15 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="text-[10px] text-slate-500 font-semibold">Số câu:</label>
-              <input
-                type="number"
-                min="0"
-                max="50"
-                value={luat.nlcCount}
-                onChange={(e) => onChangeLuat({ ...luat, nlcCount: Number(e.target.value) || 0, presetName: 'custom' })}
-                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center"
-              />
+              <NumberField value={luat.nlcCount} min={0} max={50} step={1}
+                onCommit={(nlcCount) => onChangeLuat({ ...luat, nlcCount, presetName: 'custom' })}
+                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center" />
             </div>
             <div>
               <label className="text-[10px] text-slate-500 font-semibold">Đơn giá (đ):</label>
-              <input
-                type="number"
-                step="0.05"
-                min="0.05"
-                max="2.0"
-                value={luat.nlcPrice}
-                onChange={(e) => onChangeLuat({ ...luat, nlcPrice: Number(e.target.value) || 0.25, presetName: 'custom' })}
-                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center"
-              />
+              <NumberField value={luat.nlcPrice} min={0.05} max={10} step={0.05}
+                onCommit={(nlcPrice) => onChangeLuat({ ...luat, nlcPrice, presetName: 'custom' })}
+                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center" />
             </div>
           </div>
           <p className="text-[10px] font-semibold text-blue-700">
@@ -144,35 +113,21 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
           <div className="grid grid-cols-3 gap-1">
             <div>
               <label className="text-[10px] text-slate-500 font-semibold">Số câu lớn:</label>
-              <input
-                type="number"
-                min="0"
-                max="20"
-                value={luat.dsCount}
-                onChange={(e) => onChangeLuat({ ...luat, dsCount: Number(e.target.value) || 0, presetName: 'custom' })}
-                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center"
-              />
+              <NumberField value={luat.dsCount} min={0} max={20} step={1}
+                onCommit={(dsCount) => onChangeLuat({ ...luat, dsCount, presetName: 'custom' })}
+                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center" />
             </div>
             <div>
               <label className="text-[10px] text-slate-500 font-semibold">Số ý/câu:</label>
-              <input
-                type="number"
-                min="1"
-                max="8"
-                value={luat.dsSubItems || 4}
-                onChange={(e) => onChangeLuat({ ...luat, dsSubItems: Number(e.target.value) || 4, presetName: 'custom' })}
-                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center"
-              />
+              <NumberField value={luat.dsSubItems || 4} min={1} max={8} step={1}
+                onCommit={(dsSubItems) => onChangeLuat({ ...luat, dsSubItems, presetName: 'custom' })}
+                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center" />
             </div>
             <div>
               <label className="text-[10px] text-slate-500 font-semibold">Đơn giá/ý:</label>
-              <input
-                type="number"
-                step="0.05"
-                value={luat.dsPricePerSub}
-                onChange={(e) => onChangeLuat({ ...luat, dsPricePerSub: Number(e.target.value) || 0.25, presetName: 'custom' })}
-                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center"
-              />
+              <NumberField value={luat.dsPricePerSub} min={0.05} max={10} step={0.05}
+                onCommit={(dsPricePerSub) => onChangeLuat({ ...luat, dsPricePerSub, presetName: 'custom' })}
+                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center" />
             </div>
           </div>
           <p className="text-[10px] font-semibold text-blue-700">
@@ -191,24 +146,15 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <div>
               <label className="text-[10px] text-slate-500 font-semibold">Số câu:</label>
-              <input
-                type="number"
-                min="0"
-                max="20"
-                value={luat.tlnCount}
-                onChange={(e) => onChangeLuat({ ...luat, tlnCount: Number(e.target.value) || 0, presetName: 'custom' })}
-                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center"
-              />
+              <NumberField value={luat.tlnCount} min={0} max={20} step={1}
+                onCommit={(tlnCount) => onChangeLuat({ ...luat, tlnCount, presetName: 'custom' })}
+                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center" />
             </div>
             <div>
               <label className="text-[10px] text-slate-500 font-semibold">Đơn giá (đ):</label>
-              <input
-                type="number"
-                step="0.05"
-                value={luat.tlnPrice}
-                onChange={(e) => onChangeLuat({ ...luat, tlnPrice: Number(e.target.value) || 0.5, presetName: 'custom' })}
-                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center"
-              />
+              <NumberField value={luat.tlnPrice} min={0.05} max={10} step={0.05}
+                onCommit={(tlnPrice) => onChangeLuat({ ...luat, tlnPrice, presetName: 'custom' })}
+                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center" />
             </div>
           </div>
           <p className="text-[10px] font-semibold text-blue-700">
@@ -227,14 +173,9 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
           <div className="grid grid-cols-3 gap-1">
             <div>
               <label className="text-[10px] text-slate-500 font-semibold">Số lượng:</label>
-              <input
-                type="number"
-                min="0"
-                max="20"
-                value={luat.tlCount}
-                onChange={(e) => onChangeLuat({ ...luat, tlCount: Number(e.target.value) || 0, presetName: 'custom' })}
-                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center"
-              />
+              <NumberField value={luat.tlCount} min={0} max={20} step={1}
+                onCommit={(tlCount) => onChangeLuat({ ...luat, tlCount, presetName: 'custom' })}
+                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center" />
             </div>
             <div>
               <label className="text-[10px] text-slate-500 font-semibold">Đơn vị:</label>
@@ -249,13 +190,9 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
             </div>
             <div>
               <label className="text-[10px] text-slate-500 font-semibold">Đơn giá:</label>
-              <input
-                type="number"
-                step="0.25"
-                value={luat.tlPrice}
-                onChange={(e) => onChangeLuat({ ...luat, tlPrice: Number(e.target.value) || 1.0, presetName: 'custom' })}
-                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center"
-              />
+              <NumberField value={luat.tlPrice} min={0.05} max={10} step={0.25}
+                onCommit={(tlPrice) => onChangeLuat({ ...luat, tlPrice, presetName: 'custom' })}
+                className="w-full border border-slate-300 rounded p-1 font-bold text-slate-900 text-center" />
             </div>
           </div>
           <p className="text-[10px] font-semibold text-blue-700">
@@ -277,119 +214,28 @@ export const LuatConfigForm: React.FC<LuatConfigFormProps> = ({
         <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
           <div>
             <label className="text-[10px] text-slate-500 font-semibold">Biết (đ):</label>
-            <input
-              type="number"
-              step="0.5"
-              value={luat.bietTarget}
-              onChange={(e) => onChangeLuat({ ...luat, bietTarget: Number(e.target.value) || 4.0, presetName: 'custom' })}
-              className="w-full border border-slate-300 rounded p-1 text-center font-bold text-blue-900"
-            />
+            <NumberField value={luat.bietTarget} min={0} max={10} step={0.5}
+              onCommit={(bietTarget) => onChangeLuat({ ...luat, bietTarget, presetName: 'custom' })}
+              className="w-full border border-slate-300 rounded p-1 text-center font-bold text-blue-900" />
           </div>
           <div>
             <label className="text-[10px] text-slate-500 font-semibold">Hiểu (đ):</label>
-            <input
-              type="number"
-              step="0.5"
-              value={luat.hieuTarget}
-              onChange={(e) => onChangeLuat({ ...luat, hieuTarget: Number(e.target.value) || 3.0, presetName: 'custom' })}
-              className="w-full border border-slate-300 rounded p-1 text-center font-bold text-blue-900"
-            />
+            <NumberField value={luat.hieuTarget} min={0} max={10} step={0.5}
+              onCommit={(hieuTarget) => onChangeLuat({ ...luat, hieuTarget, presetName: 'custom' })}
+              className="w-full border border-slate-300 rounded p-1 text-center font-bold text-blue-900" />
           </div>
           <div>
             <label className="text-[10px] text-slate-500 font-semibold">Vận dụng (đ):</label>
-            <input
-              type="number"
-              step="0.5"
-              value={luat.vanDungTarget}
-              onChange={(e) => onChangeLuat({ ...luat, vanDungTarget: Number(e.target.value) || 3.0, presetName: 'custom' })}
-              className="w-full border border-slate-300 rounded p-1 text-center font-bold text-blue-900"
-            />
+            <NumberField value={luat.vanDungTarget} min={0} max={10} step={0.5}
+              onCommit={(vanDungTarget) => onChangeLuat({ ...luat, vanDungTarget, presetName: 'custom' })}
+              className="w-full border border-slate-300 rounded p-1 text-center font-bold text-blue-900" />
           </div>
           <div>
             <label className="text-[10px] text-slate-500 font-semibold">Dung sai (±đ):</label>
-            <input
-              type="number"
-              step="0.1"
-              value={luat.tolerance}
-              onChange={(e) => onChangeLuat({ ...luat, tolerance: Number(e.target.value) || 0, presetName: 'custom' })}
-              className="w-full border border-slate-300 rounded p-1 text-center font-bold text-slate-700"
-            />
+            <NumberField value={luat.tolerance} min={0} max={1} step={0.05}
+              onCommit={(tolerance) => onChangeLuat({ ...luat, tolerance, presetName: 'custom' })}
+              className="w-full border border-slate-300 rounded p-1 text-center font-bold text-slate-700" />
           </div>
-        </div>
-      </div>
-
-      {/* Competency Table Section */}
-      <div className="p-3 bg-white rounded-lg border border-slate-200 space-y-2.5 text-xs">
-        <div className="flex items-center justify-between">
-          <div>
-            <span className="font-bold text-slate-900">Bảng Năng lực môn học (Tùy chọn ký hiệu NL?):</span>
-            <p className="text-[10px] text-slate-500">Người dùng tự nhập danh sách tên năng lực và chữ viết tắt ký hiệu.</p>
-          </div>
-          <button
-            type="button"
-            onClick={handleAddNangLuc}
-            className="flex items-center gap-1 px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-bold rounded text-[11px] border border-indigo-200 transition"
-          >
-            <Plus className="w-3.5 h-3.5" /> Thêm Năng Lực
-          </button>
-        </div>
-
-        {nangLucList.length === 0 ? (
-          <p className="text-[11px] text-slate-400 italic">Chưa nhập bảng năng lực (ô đặc tả sẽ hiển thị YCCĐ nguyên văn).</p>
-        ) : (
-          <div className="space-y-1.5">
-            {nangLucList.map((nl, idx) => (
-              <div key={idx} className="flex items-center gap-2">
-                <input
-                  type="text"
-                  value={nl.ten}
-                  onChange={(e) => handleUpdateNangLuc(idx, 'ten', e.target.value)}
-                  placeholder="Tên năng lực..."
-                  className="flex-1 border border-slate-300 rounded p-1 text-[11px]"
-                />
-                <input
-                  type="text"
-                  value={nl.viettat}
-                  onChange={(e) => handleUpdateNangLuc(idx, 'viettat', e.target.value)}
-                  placeholder="Viết tắt (VD: TD1)..."
-                  className="w-24 border border-slate-300 rounded p-1 text-[11px] font-mono font-bold text-center"
-                />
-                <button
-                  type="button"
-                  onClick={() => handleRemoveNangLuc(idx)}
-                  className="text-rose-500 hover:text-rose-700 p-1"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Presentation Options */}
-      <div className="p-3 bg-white rounded-lg border border-slate-200 space-y-2 text-xs">
-        <span className="font-bold text-slate-900">Tùy chọn trình bày bảng:</span>
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-[11px]">
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={!!luat.showQuestionColInSpec}
-              onChange={(e) => onChangeLuat({ ...luat, showQuestionColInSpec: e.target.checked })}
-              className="rounded text-indigo-600"
-            />
-            <span>Hiện cột "Câu" trong Bản đặc tả (Mặc định: Tắt)</span>
-          </label>
-
-          <label className="flex items-center gap-2 cursor-pointer">
-            <input
-              type="checkbox"
-              checked={!!luat.showTlnColumnsIfZero}
-              onChange={(e) => onChangeLuat({ ...luat, showTlnColumnsIfZero: e.target.checked })}
-              className="rounded text-indigo-600"
-            />
-            <span>Hiện nhóm cột "Trả lời ngắn" trống khi số câu = 0</span>
-          </label>
         </div>
       </div>
     </div>

@@ -1,27 +1,26 @@
 import React, { useState } from 'react';
 import { BookOpen, Check, X, Search, Sparkles, Layers, Award } from 'lucide-react';
-import { CURRICULUM_STANDARDS, CurriculumTopic, SubjectCurriculum } from '../data/curriculumStandards';
+import { CURRICULUM_STANDARDS, CurriculumTopic } from '../data/curriculumStandards';
+import MathRenderer from '../utils/mathRenderer';
+import { useDialog } from '../utils/useDialog';
 import { ExamConfig } from '../types/exam';
 
 interface CurriculumStandardModalProps {
-  isOpen: boolean;
   onClose: () => void;
   config: ExamConfig;
-  onApply: (selectedTopics: CurriculumTopic[]) => void;
+  onApply: (selectedTopics: CurriculumTopic[], subject: string, grade: string) => void;
 }
 
-export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = ({
-  isOpen,
-  onClose,
-  config,
-  onApply,
-}) => {
-  if (!isOpen) return null;
+const SUBJECTS = Array.from(new Set(CURRICULUM_STANDARDS.map((c) => c.subject)));
+const gradesOf = (subject: string) => CURRICULUM_STANDARDS.filter((c) => c.subject === subject && c.topics.length).map((c) => c.grade).sort((a, b) => Number(a) - Number(b));
 
-  const [selectedSubject, setSelectedSubject] = useState<string>(config.subject || 'Toán học');
-  const [selectedGrade, setSelectedGrade] = useState<string>(config.grade || '12');
+export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = ({ onClose, config, onApply }) => {
+  const dialog = useDialog('Thư viện bài học và yêu cầu cần đạt', onClose);
+  const [selectedSubject, setSelectedSubject] = useState<string>(config.subject);
+  const [selectedGrade, setSelectedGrade] = useState<string>(config.grade);
   const [searchKeyword, setSearchKeyword] = useState<string>('');
   const [selectedTopicIds, setSelectedTopicIds] = useState<string[]>([]);
+  const elsewhere = selectedSubject !== config.subject || selectedGrade !== config.grade;
 
   // Find matching curriculum
   const availableCurricula = CURRICULUM_STANDARDS.filter(
@@ -64,16 +63,16 @@ export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = (
     if (chosen.length === 0) {
       return;
     }
-    onApply(chosen);
+    onApply(chosen, selectedSubject, selectedGrade);
     onClose();
   };
 
   // Unique subjects and grades in standard library
-  const subjectList = Array.from(new Set(CURRICULUM_STANDARDS.map((c) => c.subject)));
-  const gradeList = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '10', '11', '12'];
+  const subjectList = SUBJECTS.includes(config.subject) ? SUBJECTS : [config.subject, ...SUBJECTS];
+  const gradeList = Array.from(new Set([...CURRICULUM_STANDARDS.map((c) => c.grade), config.grade])).sort((a, b) => Number(a) - Number(b));
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-5 backdrop-blur-xs">
+    <div {...dialog} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-5 backdrop-blur-xs">
       <div className="flex flex-col w-full max-w-4xl max-h-[92vh] bg-white rounded-2xl shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="flex items-center justify-between px-6 py-4 bg-gradient-to-r from-indigo-700 via-indigo-800 to-blue-800 text-white">
@@ -83,13 +82,13 @@ export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = (
             </div>
             <div>
               <h2 className="text-base sm:text-lg font-bold flex items-center gap-2">
-                Thư Viện Chuẩn GDPT 2018 (Bộ GD&ĐT)
+                Thư viện GDPT 2018
                 <span className="text-[11px] font-semibold bg-amber-400 text-slate-900 px-2 py-0.5 rounded-full">
-                  Chính thức
+                  Soạn sẵn, cần đối chiếu
                 </span>
               </h2>
               <p className="text-xs text-indigo-100">
-                Nạp sẵn Chủ đề, Đơn vị kiến thức & Yêu cầu cần đạt theo 3 mức: Biết – Hiểu – Vận dụng
+                Bài học và yêu cầu cần đạt soạn sẵn trong app, không phải văn bản của Bộ. Đối chiếu với chương trình trước khi dùng.
               </p>
             </div>
           </div>
@@ -104,7 +103,7 @@ export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = (
         {/* Filters Bar */}
         <div className="p-4 bg-slate-50 border-b border-slate-200 grid grid-cols-1 sm:grid-cols-12 gap-3 items-center">
           <div className="sm:col-span-4">
-            <label className="block text-[11px] font-bold text-slate-600 mb-1">Môn học chuẩn:</label>
+            <label className="block text-[11px] font-bold text-slate-600 mb-1">Môn học:</label>
             <select
               value={selectedSubject}
               onChange={(e) => {
@@ -175,10 +174,13 @@ export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = (
             <div className="text-center py-12 text-slate-400">
               <Layers className="h-12 w-12 mx-auto mb-3 opacity-40 text-slate-500" />
               <p className="text-sm font-semibold text-slate-600">
-                Chưa có dữ liệu bài mẫu cho môn {selectedSubject} Lớp {selectedGrade}.
+                {searchKeyword.trim() && allTopics.length ? 'Không có bài nào khớp từ khóa.' : `Thư viện chưa có môn ${selectedSubject} Lớp ${selectedGrade}.`}
               </p>
               <p className="text-xs text-slate-500 mt-1">
-                Thầy/Cô có thể tải lên tệp giáo trình SGK hoặc nhập trực tiếp ở khung thiết lập.
+                Hãy tải SGK của bài ở mục Nguồn học liệu để AI lấy đúng yêu cầu cần đạt, hoặc gõ vào ô Yêu cầu cần đạt.
+              </p>
+              <p className="text-xs text-slate-600">
+                Đang có: {SUBJECTS.map((s) => `${s} ${gradesOf(s).join(', ')}`).join('; ')}.
               </p>
             </div>
           ) : (
@@ -208,9 +210,9 @@ export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = (
                         <span className="text-[11px] font-bold text-indigo-700 uppercase tracking-wider">
                           {topic.chapter}
                         </span>
-                        <h4 className="text-sm font-bold text-slate-900 mt-0.5">{topic.topicTitle}</h4>
+                        <h4 className="text-sm font-bold text-slate-900 mt-0.5"><MathRenderer text={topic.topicTitle} /></h4>
                         <p className="text-xs text-slate-600 mt-1 italic">
-                          <strong>Trọng tâm:</strong> {topic.knowledgeScope}
+                          <strong>Trọng tâm:</strong> <MathRenderer text={topic.knowledgeScope} />
                         </p>
                       </div>
 
@@ -224,7 +226,7 @@ export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = (
                           </div>
                           <ul className="list-disc list-inside space-y-1 text-slate-700 text-[11px]">
                             {topic.outcomes.know.map((k, i) => (
-                              <li key={i}>{k}</li>
+                              <li key={i}><MathRenderer text={k} /></li>
                             ))}
                           </ul>
                         </div>
@@ -237,7 +239,7 @@ export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = (
                           </div>
                           <ul className="list-disc list-inside space-y-1 text-slate-700 text-[11px]">
                             {topic.outcomes.understand.map((u, i) => (
-                              <li key={i}>{u}</li>
+                              <li key={i}><MathRenderer text={u} /></li>
                             ))}
                           </ul>
                         </div>
@@ -250,7 +252,7 @@ export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = (
                           </div>
                           <ul className="list-disc list-inside space-y-1 text-slate-700 text-[11px]">
                             {topic.outcomes.apply.map((a, i) => (
-                              <li key={i}>{a}</li>
+                              <li key={i}><MathRenderer text={a} /></li>
                             ))}
                           </ul>
                         </div>
@@ -262,6 +264,13 @@ export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = (
             })
           )}
         </div>
+
+        {elsewhere && selectedTopicIds.length > 0 && (
+          <p role="status" className="border-t border-amber-300 bg-amber-50 px-4 py-2 text-xs text-amber-950">
+            Thầy đang soạn {config.subject} Lớp {config.grade}. Nạp bài này thì app chuyển sang <strong>{selectedSubject} Lớp {selectedGrade}</strong>; {config.subject} Lớp {config.grade}{' '}
+            {selectedGrade === config.grade ? 'được thay ra, bấm Hoàn tác thì lấy lại' : 'giữ nguyên. Nếu Lớp ' + selectedGrade + ' đang có bài môn khác thì bài đó được thay ra, bấm Hoàn tác thì lấy lại'}.
+          </p>
+        )}
 
         {/* Footer */}
         <div className="p-4 bg-slate-50 border-t border-slate-200 flex items-center justify-between">
@@ -283,7 +292,7 @@ export const CurriculumStandardModal: React.FC<CurriculumStandardModalProps> = (
               className="px-5 py-2 text-xs font-bold text-white bg-indigo-700 hover:bg-indigo-800 rounded-lg shadow-sm disabled:opacity-50 disabled:pointer-events-none flex items-center space-x-1.5 transition"
             >
               <Check className="h-4 w-4" />
-              <span>Nạp vào Thiết Lập Ma Trận & Bản Đặc Tả</span>
+              <span>{elsewhere ? `Nạp vào ${selectedSubject} Lớp ${selectedGrade}` : 'Nạp vào ma trận và đặc tả'}</span>
             </button>
           </div>
         </div>

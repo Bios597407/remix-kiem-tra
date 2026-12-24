@@ -1,3 +1,4 @@
+import { codeName } from './codeName';
 import {
   QuestionItem,
   ShuffledExamCode,
@@ -57,7 +58,7 @@ export function generateVariantCodeList(
   if (preset === 'custom' && customList && customList.length > 0) {
     const list = customList.map((s) => s.trim()).filter(Boolean);
     while (list.length < count) {
-      list.push(`Mã ${list.length + 1}`);
+      list.push(String(list.length + 1));
     }
     return list.slice(0, count);
   }
@@ -68,7 +69,7 @@ export function generateVariantCodeList(
   }
 
   if (preset === 'alpha') {
-    const alphas = ['Mã A', 'Mã B', 'Mã C', 'Mã D', 'Mã E', 'Mã F', 'Mã G', 'Mã H'];
+    const alphas = ['A', 'B', 'C', 'D', 'E', 'F', 'G', 'H'];
     return alphas.slice(0, count);
   }
 
@@ -131,7 +132,7 @@ export function generateShuffledCodes(
 
     return {
       code,
-      title: isBase ? `Mã ${code} (Gốc)` : `Mã ${code}`,
+      title: isBase ? `${codeName(code)} (Gốc)` : codeName(code),
       isBase,
       questions,
       quickAnswers: generateQuickAnswers(questions, base),
@@ -354,6 +355,22 @@ function buildMappingFromBase(
   });
 }
 
+/** Rút gọn câu dẫn mà không cắt giữa công thức $...$ (công thức tính theo độ dài chữ ước chừng). */
+export function shortText(text: string, limit: number): string {
+  let out = '', used = 0;
+  for (const part of text.replace(/\s+/g, ' ').trim().split(/(\$\$[^$]+\$\$|\$[^$]+\$)/)) {
+    if (part.startsWith('$')) {
+      const size = part.replace(/\\[a-zA-Z]+|[${}^_\s]/g, '').length;
+      if (used + size > limit) return `${out.trimEnd()}...`;
+      out += part; used += size;
+    } else if (used + part.length > limit) {
+      const cut = part.slice(0, limit - used);
+      return `${(out + (cut.includes(' ') ? cut.slice(0, cut.lastIndexOf(' ')) : cut)).trimEnd()}...`;
+    } else { out += part; used += part.length; }
+  }
+  return out;
+}
+
 /**
  * Generate Master Comparison Matrix across all generated codes
  * Enables teachers to see side-by-side:
@@ -413,7 +430,7 @@ export function generateMasterComparisonMatrix(
 
     // Clean preview
     const cleanPreview = baseQ.question
-      ? baseQ.question.replace(/\$+/g, '').replace(/\s+/g, ' ').slice(0, 75) + (baseQ.question.length > 75 ? '...' : '')
+      ? shortText(baseQ.question, 75)
       : `Câu ${baseSttInPart}`;
 
     return {

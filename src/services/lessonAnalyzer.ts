@@ -111,7 +111,7 @@ export async function extractStructuredContentFromDocs(
 
   if (!activeApiKey) {
     throw new Error(
-      'Chưa tìm thấy Gemini API Key! Vui lòng nhập API Key để phân tích tài liệu.'
+      'Chưa có mã Gemini API Key. Bấm “Cấu hình AI” ở đầu trang để dán mã.'
     );
   }
 
@@ -160,7 +160,7 @@ NHIỆM VỤ ĐẶC BIỆT: Phân tích toàn diện tài liệu được nạp 
    - TUYỆT ĐỐI KHÔNG tự viết thêm yêu cầu cho đủ ba mức. Bài nào thiếu mức nào thì cứ để thiếu; bài nào tài liệu không ghi yêu cầu cần đạt thì để "yccd": []. Giáo viên sẽ tự bổ sung.
 
 THÔNG TIN TÀI LIỆU NẠP VÀO:
-- Gợi ý phân tích ban đầu từ heuristic: Môn ${heuristic.subject}, Bộ sách ${heuristic.textbook}${heuristic.grade ? `, Lớp ${heuristic.grade}` : ''}
+- App đoán sơ bộ bằng chữ trong tệp (có thể sai, tài liệu là căn cứ cuối cùng): ${[heuristic.subject && `Môn ${heuristic.subject}`, heuristic.textbook && `Bộ sách ${heuristic.textbook}`, heuristic.grade && `Lớp ${heuristic.grade}`].filter(Boolean).join(', ') || 'chưa đoán được'}
 - Tài liệu: gửi kèm bên dưới (${docs.length} tệp).
 
 RÀNG BUỘC NGHIÊM NGẶT SCHEMA JSON:
@@ -210,10 +210,10 @@ TRẢ VỀ DUY NHẤT MỘT JSON OBJECT CÓ CẤU TRÚC:
   const units = chuDeList.flatMap((cd) => cd.noiDung);
 
   return {
-    cap: (rootObj?.cap as GradeLevel) || heuristic.gradeLevel || (config.gradeLevel as GradeLevel) || 'THPT',
+    cap: (rootObj?.cap as GradeLevel) || (config.gradeLevel as GradeLevel) || 'THPT',
     khoi: String(rootObj?.khoi || heuristic.grade || config.grade || '12'),
-    mon: normalizeSubject(rootObj?.mon || heuristic.subject),
-    textbook: normalizeTextbook(rootObj?.textbook || heuristic.textbook),
+    mon: normalizeSubject(rootObj?.mon || heuristic.subject || config.subject),
+    textbook: normalizeTextbook(rootObj?.textbook || heuristic.textbook || config.textbook),
     chuDeList,
     rawTopicsStr: units.map((nd) => nd.ten).join('\n'),
     rawOutcomesStr: units.flatMap((nd) => nd.yccd.map((y) => `[${nd.ten}] ${y.ma}: ${y.noiDung}`)).join('\n'),

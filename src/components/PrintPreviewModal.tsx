@@ -21,12 +21,12 @@ import {
 } from '../types/exam';
 import { downloadDe } from '../utils/deMau';
 import DeTheoMau from './DeTheoMau';
-import { useToast } from './Toast';
+import { useDialog } from '../utils/useDialog';
 import { usePrintSheet } from '../utils/usePrintSheet';
 import OfficialMatrixTable from './OfficialMatrixTable';
 import OfficialSpecificationTable from './OfficialSpecificationTable';
 
-export type PrintDocType = 'exam' | 'answers' | 'matrix' | 'spec' | 'study_guide' | 'full';
+export type PrintDocType = 'exam' | 'answers' | 'matrix' | 'spec' | 'full';
 
 const DEFAULT_LUAT: LuatConfig = {
   nlcCount: 12,
@@ -46,7 +46,6 @@ const DEFAULT_LUAT: LuatConfig = {
 };
 
 interface PrintPreviewModalProps {
-  isOpen: boolean;
   onClose: () => void;
   docType?: PrintDocType;
   config: ExamConfig;
@@ -59,7 +58,6 @@ interface PrintPreviewModalProps {
 }
 
 export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
-  isOpen,
   onClose,
   docType = 'exam',
   config,
@@ -70,12 +68,10 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   examCode = '101',
   releaseMessage,
 }) => {
-  const toast = useToast();
   const [activeDocType, setActiveDocType] = useState<PrintDocType>(docType);
   const sheet = usePrintSheet<HTMLDivElement>();
 
-  if (!isOpen) return null;
-
+  const dialog = useDialog('Xem trước và in', onClose);
   const activeLuat = luat || config.luat || DEFAULT_LUAT;
 
   const handlePrint = () => {
@@ -95,7 +91,7 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
+    <div {...dialog} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 backdrop-blur-xs p-4 overflow-y-auto">
       <div className="bg-white rounded-2xl shadow-2xl w-full max-w-5xl max-h-[92vh] flex flex-col overflow-hidden border border-slate-200">
         {/* Header */}
         <div className="px-6 py-4 bg-slate-900 text-white flex items-center justify-between no-print border-b border-slate-800">
@@ -187,7 +183,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   chuDeList={chuDeList}
                   cauList={cauList}
                   luat={activeLuat}
-                  activeCompetencies={config.nangLuc}
                 />
               </div>
             )}
@@ -200,7 +195,6 @@ export const PrintPreviewModal: React.FC<PrintPreviewModalProps> = ({
                   chuDeList={chuDeList}
                   cauList={cauList}
                   luat={activeLuat}
-                  activeCompetencies={config.nangLuc}
                 />
               </div>
             )}

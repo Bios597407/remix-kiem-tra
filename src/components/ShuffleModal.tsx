@@ -10,11 +10,12 @@ import {
   HelpCircle,
   Hash,
 } from 'lucide-react';
+import { codeName } from '../utils/codeName';
+import { useDialog } from '../utils/useDialog';
 import { ShuffleOptions } from '../types/exam';
 import { DEFAULT_SHUFFLE_OPTIONS, generateVariantCodeList } from '../utils/examShuffler';
 
 interface ShuffleModalProps {
-  isOpen: boolean;
   onClose: () => void;
   onConfirm: (options: ShuffleOptions) => void;
   grade?: string;
@@ -22,14 +23,12 @@ interface ShuffleModalProps {
 }
 
 export const ShuffleModal: React.FC<ShuffleModalProps> = ({
-  isOpen,
   onClose,
   onConfirm,
   grade = '12',
   questionCount,
 }) => {
-  if (!isOpen) return null;
-
+  const dialog = useDialog('Trộn nhiều mã đề', onClose);
   const [variantCount, setVariantCount] = useState<number>(4);
   const [namingPreset, setNamingPreset] = useState<ShuffleOptions['namingPreset']>('101');
   const [customCodesInput, setCustomCodesInput] = useState<string>('');
@@ -78,7 +77,7 @@ export const ShuffleModal: React.FC<ShuffleModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
+    <div {...dialog} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/60 p-3 sm:p-4 backdrop-blur-xs overflow-y-auto">
       <div className="w-full max-w-2xl rounded-2xl bg-white shadow-2xl border border-slate-200 overflow-hidden animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-slate-200 bg-gradient-to-r from-blue-700 via-indigo-700 to-indigo-800 px-6 py-4 text-white">
@@ -172,7 +171,7 @@ export const ShuffleModal: React.FC<ShuffleModalProps> = ({
                 {
                   id: 'alpha',
                   title: 'Chữ cái (Mã A, B, C...)',
-                  sub: 'Mã A, Mã B, Mã C...',
+                  sub: 'Mã A, Mã B, Mã C',
                 },
                 {
                   id: 'custom',
@@ -229,7 +228,7 @@ export const ShuffleModal: React.FC<ShuffleModalProps> = ({
                         : 'bg-indigo-100 text-indigo-800 border border-indigo-200'
                     }`}
                   >
-                    {idx === 0 ? `⭐ Mã ${code} (Gốc)` : `Mã ${code}`}
+                    {idx === 0 ? `⭐ ${codeName(code)} (Gốc)` : codeName(code)}
                   </span>
                 ))}
               </div>

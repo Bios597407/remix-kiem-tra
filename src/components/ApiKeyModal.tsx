@@ -1,117 +1,72 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState } from 'react';
 import { Key, CheckCircle2, AlertCircle, X, Sparkles } from 'lucide-react';
+import { useDialog } from '../utils/useDialog';
 import { useToast } from './Toast';
 import { translateErrorToVietnamese } from '../services/aiGenerator';
 import { FALLBACK_MODELS, DEFAULT_MODEL } from '../utils/geminiModels';
 
 interface ApiKeyModalProps {
-  isOpen: boolean;
   onClose: () => void;
   apiKey: string;
   onSaveApiKey: (key: string) => void;
 }
 
-export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
-  isOpen,
-  onClose,
-  apiKey,
-  onSaveApiKey,
-}) => {
+type Result = { kind: 'ok' | 'invalid' | 'unsure'; msg: string };
+
+/** Thử gọi thật một câu ngắn. invalid: Google từ chối mã; unsure: chưa kiểm được (mất mạng, hết lượt, máy chủ bận). */
+async function testKey(key: string): Promise<Result> {
+  let last = '';
+  for (const model of new Set([DEFAULT_MODEL, ...FALLBACK_MODELS])) {
+    try {
+      const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent?key=${encodeURIComponent(key)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ contents: [{ parts: [{ text: 'Trả về: OK' }] }] }),
+      });
+      if (res.ok) return { kind: 'ok', msg: `Kết nối được với Gemini (mô hình ${model}).` };
+      last = (await res.json().catch(() => ({}))).error?.message || `HTTP ${res.status}`;
+      if (res.status === 401 || res.status === 403 || (res.status === 400 && /api key/i.test(last))) return { kind: 'invalid', msg: translateErrorToVietnamese(last.includes('API key') ? last : `403 ${last}`) };
+    } catch (error) {
+      return { kind: 'unsure', msg: translateErrorToVietnamese(error instanceof Error ? error.message : String(error)) };
+    }
+  }
+  return { kind: 'unsure', msg: translateErrorToVietnamese(last) };
+}
+
+const HAS_DEFAULT = !!(import.meta.env.VITE_GEMINI_API_KEY as string | undefined)?.trim();     // bản app có cài sẵn mã dùng chung hay không
+
+export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({ onClose, apiKey, onSaveApiKey }) => {
   const toast = useToast();
+  const dialog = useDialog('Cấu hình AI', onClose);
   const [inputKey, setInputKey] = useState(apiKey);
   const [testing, setTesting] = useState(false);
-  const [testResult, setTestResult] = useState<{ success: boolean; msg: string } | null>(null);
+  const [testResult, setTestResult] = useState<Result>();
+  const key = inputKey.trim();
 
-  useEffect(() => {
-    setInputKey(apiKey);
-  }, [apiKey, isOpen]);
-
-  if (!isOpen) return null;
-
-  const handleTestConnection = async () => {
-    const keyToTest =
-      inputKey.trim() ||
-      (import.meta.env.VITE_GEMINI_API_KEY as string)?.trim() ||
-      (typeof process !== 'undefined' ? (process.env?.GEMINI_API_KEY || process.env?.VITE_GEMINI_API_KEY) : '') ||
-      '';
-
-    if (!keyToTest) {
-      setTestResult({
-        success: false,
-        msg: 'Chưa có API Key để kiểm tra. Vui lòng dán Gemini API Key lấy từ Google AI Studio (aistudio.google.com) vào ô bên trên.',
-      });
-      return;
-    }
-
+  const check = async (): Promise<Result> => {
+    if (!key) return { kind: 'invalid', msg: 'Chưa có mã. Dán mã Gemini API Key lấy ở aistudio.google.com vào ô bên trên.' };
     setTesting(true);
-    setTestResult(null);
-
-    const MODEL_CANDIDATES = Array.from(new Set([DEFAULT_MODEL, ...FALLBACK_MODELS]));
-
-
-    let lastErrorMsg = '';
-    let successModel = '';
-
-    for (const modelName of MODEL_CANDIDATES) {
-      try {
-        const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${keyToTest}`;
-        const res = await fetch(url, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            contents: [{ parts: [{ text: 'Trả về: OK' }] }],
-          }),
-        });
-
-        if (res.ok) {
-          successModel = modelName;
-          break;
-        } else {
-          const errData = await res.json().catch(() => ({}));
-          const errText = errData.error?.message || `Lỗi HTTP ${res.status}`;
-          lastErrorMsg = errText;
-
-          // Chỉ dừng hẳn nếu sai API Key (400/403), còn lỗi 404/429/503 thì tự thử tiếp model dự phòng
-          if (res.status === 400 && errText.toLowerCase().includes('api key not valid')) {
-            break;
-          }
-          continue;
-        }
-      } catch (err: unknown) {
-        lastErrorMsg = err instanceof Error ? err.message : String(err);
-      }
-    }
-
-    if (successModel) {
-      setTestResult({
-        success: true,
-        msg: `Kết nối thành công tới Gemini AI (Mô hình ${successModel})! Hệ thống đã sẵn sàng tạo đề thi thật 100%.`,
-      });
-    } else {
-      setTestResult({
-        success: false,
-        msg: `Kiểm tra thất bại: ${translateErrorToVietnamese(lastErrorMsg)}`,
-      });
-    }
-
-    setTesting(false);
+    setTestResult(undefined);
+    try { return await testKey(key); } finally { setTesting(false); }
   };
 
-  const handleSave = () => {
-    onSaveApiKey(inputKey.trim());
-    toast.success('Đã lưu cấu hình Gemini API Key!');
+  const handleSave = async () => {
+    const result = await check();
+    if (result.kind === 'invalid') { setTestResult({ ...result, msg: `CHƯA lưu. ${result.msg}` }); return; }
+    onSaveApiKey(key);
+    if (result.kind === 'ok') toast.success('Mã dùng được, đã lưu trên trình duyệt này.');
+    else toast.info(`Đã lưu mã nhưng chưa kiểm tra được: ${result.msg}`);
     onClose();
   };
 
   const handleClear = () => {
     setInputKey('');
     onSaveApiKey('');
-    setTestResult(null);
-    toast.info('Đã xóa API Key. Hệ thống tự động sử dụng kết nối Gemini AI mặc định của Google AI Studio.');
+    setTestResult(undefined);
+    toast.info(HAS_DEFAULT ? 'Đã xóa mã riêng. App dùng mã cài sẵn.' : 'Đã xóa mã khỏi trình duyệt này. Các nút dùng AI sẽ không chạy cho tới khi dán mã mới.');
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+    <div {...dialog} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
       <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
         <div className="flex items-center justify-between border-b pb-3">
           <div className="flex items-center space-x-2">
@@ -124,6 +79,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
             </div>
           </div>
           <button
+            aria-label="Đóng cửa sổ"
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
           >
@@ -134,17 +90,18 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
         <div className="mt-4 space-y-4">
           <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">
-              Google Gemini API Key (Không bắt buộc)
+              {HAS_DEFAULT ? 'Mã Gemini API Key (để trống thì dùng mã cài sẵn)' : 'Mã Gemini API Key (bắt buộc để dùng AI)'}
             </label>
             <input
               type="password"
               value={inputKey}
               onChange={(e) => setInputKey(e.target.value)}
-              placeholder="Để trống nếu muốn dùng kết nối mặc định AI Studio..."
+              aria-label="Mã Gemini API Key"
+              placeholder="Dán mã bắt đầu bằng AIza..."
               className="w-full rounded-lg border border-slate-300 p-2.5 text-sm font-mono focus:border-blue-500 focus:outline-hidden focus:ring-2 focus:ring-blue-100"
             />
             <p className="mt-1 text-[11px] text-slate-500">
-              Bạn có thể nhập Key cá nhân hoặc để trống để sử dụng kết nối mặc định của hệ thống.
+              Lấy mã ở aistudio.google.com, mục Get API key.
             </p>
           </div>
 
@@ -153,23 +110,20 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
               <Sparkles className="h-4 w-4"/>
               <span>Kết nối Gemini AI ({DEFAULT_MODEL}):</span>
             </div>
-            <p>
-              • Khi bạn nhập Key cá nhân: Hệ thống sử dụng Key của bạn để tạo đề thi.
-            </p>
-            <p>
-              • Khi bấm "Xóa Key" hoặc để trống: Hệ thống tự động sử dụng kết nối mặc định từ Google AI Studio để tạo đề thật 100%.
-            </p>
+            <p>• Mã chỉ lưu trên trình duyệt này và chỉ gửi tới Google.</p>
+            <p>• Chưa có mã thì vẫn dựng ma trận, đặc tả, sửa đề, xuất Word được. Các việc cần mã: phân tích tài liệu, tạo đề, kiểm đề, tự cắt hình, đề cương AI.</p>
+            <p>• Bấm Lưu thì app thử mã trước; mã sai sẽ không lưu.</p>
           </div>
 
           {testResult && (
             <div
               className={`rounded-lg p-3 text-xs flex items-start space-x-2 border ${
-                testResult.success
+                testResult.kind === 'ok'
                   ? 'bg-emerald-50 text-emerald-800 border-emerald-200'
                   : 'bg-rose-50 text-rose-800 border-rose-200'
               }`}
             >
-              {testResult.success ? (
+              {testResult.kind === 'ok' ? (
                 <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-600 mt-0.5"/>
               ) : (
                 <AlertCircle className="h-4 w-4 shrink-0 text-rose-600 mt-0.5"/>
@@ -181,7 +135,7 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
           <div className="flex items-center justify-between pt-2">
             <button
               type="button"
-              onClick={handleTestConnection}
+              onClick={() => void check().then(setTestResult)}
               disabled={testing}
               className="rounded-lg border border-slate-300 px-3 py-2 text-xs font-semibold text-slate-700 hover:bg-slate-50 disabled:opacity-50 transition"
             >
@@ -189,7 +143,8 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
             </button>
 
             <div className="flex items-center space-x-2">
-              {inputKey && (
+              <button type="button" onClick={onClose} className="rounded-lg px-2.5 py-2 text-xs font-medium text-slate-600 hover:bg-slate-100">Đóng</button>
+              {apiKey && (
                 <button
                   type="button"
                   onClick={handleClear}
@@ -200,7 +155,8 @@ export const ApiKeyModal: React.FC<ApiKeyModalProps> = ({
               )}
               <button
                 type="button"
-                onClick={handleSave}
+                onClick={() => void handleSave()}
+                disabled={testing}
                 className="rounded-lg bg-blue-600 px-4 py-2 text-xs font-bold text-white hover:bg-blue-700 shadow-sm"
               >
                 Lưu cấu hình

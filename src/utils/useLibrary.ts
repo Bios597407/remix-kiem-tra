@@ -102,6 +102,18 @@ export function useLibrary(tabs: Tabs, setTabs: Dispatch<SetStateAction<Tabs>>, 
       await guard(bankStore.put(item), 'Chưa lưu được câu vào Ngân hàng');
       setBank((list) => upsert(list, item));
     },
+    /** Trả về số câu nạp được từ tệp sao lưu; câu trùng mã thì thay bằng câu trong tệp, không nhân đôi. */
+    importBank: async (raw: unknown): Promise<number> => {
+      const list = Array.isArray(raw) ? raw : Array.isArray((raw as { bank?: unknown })?.bank) ? (raw as { bank: unknown[] }).bank : [];
+      const items = (list as Partial<BankItem>[]).filter((x): x is BankItem => typeof x?.id === 'string' && !!x.question && typeof x.question.question === 'string'
+        && ['mcq_single', 'true_false_group', 'short_answer', 'essay'].includes(x.question.type) && Number.isFinite(x.question.score)
+        && (x.question.type !== 'mcq_single' || Array.isArray(x.question.options)) && (x.question.type !== 'true_false_group' || Array.isArray(x.question.subItems)))
+        .map((x) => ({ id: x.id, savedAt: Number(x.savedAt) || Date.now(), subject: String(x.subject ?? ''), grade: String(x.grade ?? ''), question: x.question }));
+      if (!items.length) return 0;
+      await guard(bankStore.put(...items), 'Chưa nạp được sao lưu');
+      setBank((now) => upsert(now, ...items));
+      return items.length;
+    },
     removeFromBank: (id: string) => {
       guard(bankStore.remove(id), 'Chưa xóa được').then(() => setBank((list) => list.filter((x) => x.id !== id)), () => undefined);
     },

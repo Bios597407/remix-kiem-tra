@@ -62,7 +62,7 @@ export async function generateExamQuestions(
 
   if (!activeApiKey) {
     throw new Error(
-      'Chưa thể kết nối tới Google AI Studio! Vui lòng nhấn nút "🔑 Cấu hình API Key" trên thanh Header để nhập Gemini API Key cá nhân.'
+      'Chưa có mã Gemini API Key. Bấm “Cấu hình AI” ở đầu trang để dán mã.'
     );
   }
 
@@ -233,7 +233,7 @@ export function translateErrorToVietnamese(errorText: string): string {
     lower.includes('permission_denied') ||
     lower.includes('invalid api key')
   ) {
-    return 'Mã Gemini API Key không hợp lệ hoặc đã bị khóa. Bạn có thể bấm nút "🔑 Cấu hình API Key" và nhấn "Xóa Key" để sử dụng kết nối mặc định của hệ thống.';
+    return 'Mã Gemini API Key không hợp lệ hoặc đã bị khóa. Bấm “Cấu hình AI” ở đầu trang để dán mã khác.';
   }
   if (
     lower.includes('resource_exhausted') ||

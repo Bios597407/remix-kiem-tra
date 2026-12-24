@@ -24,7 +24,6 @@ import {
   GradeLevel,
   ChuDeItem,
   LuatConfig,
-  NangLucItem,
   UploadedDocItem,
   LessonAnalysis,
 } from '../types/exam';
@@ -38,6 +37,9 @@ import { CurriculumTopic } from '../data/curriculumStandards';
 import LuatConfigForm from './LuatConfigForm';
 import GradeTabBar from './GradeTabBar';
 import { PRESETS } from '../utils/cv7991Engine';
+import { luatScores } from '../utils/cv7991Engine';
+import NumberField from './NumberField';
+import TextField from './TextField';
 import { inferSubjectAndTextbook, type InferredExamMeta } from '../utils/subjectInference';
 
 interface ConfigPanelProps {
@@ -49,8 +51,7 @@ interface ConfigPanelProps {
   onChangeChuDeList: (updated: ChuDeItem[]) => void;
   luat: LuatConfig;
   onChangeLuat: (updated: LuatConfig) => void;
-  nangLucList: NangLucItem[];
-  onChangeNangLuc: (updated: NangLucItem[]) => void;
+  onLoadLibrary: (topics: CurriculumTopic[], subject: string, grade: string) => void;
   activeGrade: string;
   availableGrades: string[];
   activeTabs: string[];
@@ -73,6 +74,9 @@ interface ConfigPanelProps {
   onClearOldContent?: () => void;
 }
 
+/** 10 → "10,0"; 2,75 → "2,75" */
+const points = (v: number) => (Number.isInteger(v) ? v.toFixed(1) : String(v)).replace('.', ',');
+
 export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   renderFigures,
   config,
@@ -81,8 +85,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   onChangeChuDeList,
   luat,
   onChangeLuat,
-  nangLucList,
-  onChangeNangLuc,
+  onLoadLibrary,
   activeGrade,
   availableGrades,
   activeTabs,
@@ -112,11 +115,13 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   const [showLessonDetails, setShowLessonDetails] = useState(true);
   const [isCollapsed, setIsCollapsed] = useState(false);
   const [aiDetectedInfo, setAiDetectedInfo] = useState<{
-    subject: string;
-    textbook: string;
+    subject?: string;
+    textbook?: string;
     grade?: string;
     isAi: boolean;
   } | null>(null);
+
+  const guessText = (g: InferredExamMeta) => [g.subject && `môn ${g.subject}`, g.textbook && `bộ ${g.textbook}`].filter(Boolean).join(', ');
 
   const handleReInferSubjectAndTextbook = () => {
     if (!config.uploadedDocs || config.uploadedDocs.length === 0) {
@@ -137,10 +142,11 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
     if (inferred.grade && inferred.grade !== config.grade) {
       onAddDocs(config.uploadedDocs, inferred);
     } else {
-      onChangeConfig({ ...config, subject: inferred.subject, textbook: inferred.textbook });
+      onChangeConfig({ ...config, subject: inferred.subject ?? config.subject, textbook: inferred.textbook ?? config.textbook });
     }
 
-    toast.success(`🎯 AI đã nhận diện lại từ tài liệu: Môn "${inferred.subject}" • Bộ sách "${inferred.textbook}"!`);
+    if (inferred.subject || inferred.textbook) toast.success(`Đoán theo chữ trong tài liệu: ${guessText(inferred)}. Sai thì chọn lại ở ô Môn học, Bộ sách.`);
+    else toast.info('Chữ trong tài liệu chưa đủ để đoán môn, bộ sách. Giữ nguyên lựa chọn hiện tại.');
   };
 
   const subjectOptions = [
@@ -166,66 +172,6 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
     'Chân trời sáng tạo',
     'Tự do / Chung các bộ sách',
   ];
-
-  const handleApplyCurriculumTopics = (selectedTopics: CurriculumTopic[]) => {
-    if (selectedTopics.length === 0) return;
-
-    const newChuDeList: ChuDeItem[] = selectedTopics.map((t, idx) => ({
-      id: `CD_${Date.now()}_${idx}`,
-      ten: t.chapter || `Chủ đề ${idx + 1}`,
-      noiDung: [
-        {
-          id: `ND_${Date.now()}_${idx}_1`,
-          ten: t.topicTitle,
-          trongSo: 1,
-          yccd: [
-            ...t.outcomes.know.map((k, i) => ({
-              ma: `ND_${idx + 1}.${i + 1}`,
-              noiDung: k,
-              mucToiDa: 'Biet' as const,
-            })),
-            ...t.outcomes.understand.map((u, i) => ({
-              ma: `ND_${idx + 1}.${t.outcomes.know.length + i + 1}`,
-              noiDung: u,
-              mucToiDa: 'Hieu' as const,
-            })),
-            ...t.outcomes.apply.map((a, i) => ({
-              ma: `ND_${idx + 1}.${t.outcomes.know.length + t.outcomes.understand.length + i + 1}`,
-              noiDung: a,
-              mucToiDa: 'VanDung' as const,
-            })),
-          ],
-        },
-      ],
-    }));
-
-    // Generate formatted text lines to sync directly into Block 3 ("NỘI DUNG BÀI HỌC & YÊU CẦU CẦN ĐẠT")
-    const addedTopics = selectedTopics.map((t) => t.topicTitle).join('\n');
-    const addedChapters = selectedTopics.map((t) => t.chapter || 'Chương I').join('\n');
-    const addedOutcomes = selectedTopics
-      .map((t) => {
-        const kLines = t.outcomes.know.map((k) => `- (Biết) ${k}`).join('\n');
-        const uLines = t.outcomes.understand.map((u) => `- (Hiểu) ${u}`).join('\n');
-        const aLines = t.outcomes.apply.map((a) => `- (Vận dụng) ${a}`).join('\n');
-        return `[${t.topicTitle}]\n${kLines}\n${uLines}\n${aLines}`.trim();
-      })
-      .join('\n\n');
-
-    const updatedTopics = config.topicTitle ? `${config.topicTitle}\n${addedTopics}` : addedTopics;
-    const updatedChapters = config.chapter ? `${config.chapter}\n${addedChapters}` : addedChapters;
-    const updatedOutcomes = config.learningOutcomes ? `${config.learningOutcomes}\n\n${addedOutcomes}` : addedOutcomes;
-
-    onChangeChuDeList([...chuDeList, ...newChuDeList]);
-    onChangeConfig({
-      ...config,
-      topicTitle: updatedTopics,
-      chapter: updatedChapters,
-      knowledgeScope: updatedChapters,
-      learningOutcomes: updatedOutcomes,
-    });
-
-    toast.success(`Đã nạp ${selectedTopics.length} bài học từ Thư viện GDPT 2018 vào cả Ma trận & Khối Nội dung Bài học!`);
-  };
 
   /**
    * Syncs contents from "NGUỒN HỌC LIỆU & YCCĐ" directly into "NỘI DUNG BÀI HỌC & YÊU CẦU CẦN ĐẠT"
@@ -469,16 +415,16 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
     }
   };
 
-  const calcNlcScore = (luat.nlcCount * luat.nlcPrice).toFixed(1).replace('.', ',');
-  const calcDsScore = (luat.dsCount * (luat.dsSubItems || 4) * luat.dsPricePerSub).toFixed(1).replace('.', ',');
-  const calcTlnScore = (luat.tlnCount * luat.tlnPrice).toFixed(1).replace('.', ',');
-  const calcTlScore = (luat.tlCount * luat.tlPrice).toFixed(1).replace('.', ',');
+  const scores = luatScores(luat);
+  const [calcNlcScore, calcDsScore, calcTlnScore, calcTlScore] = [scores.nlc, scores.ds, scores.tln, scores.tl].map(points);
+  const scoreNote = scores.total !== 10 ? `Các phần cộng lại ${points(scores.total)}đ, cần đủ 10đ.`
+    : Math.abs(scores.levels - scores.total) > (luat.tolerance || 0) + 0.001 ? `Biết + Hiểu + Vận dụng = ${points(scores.levels)}đ, khác ${points(scores.total)}đ của các phần.` : '';
 
   return (
     <div className="w-full rounded-2xl border border-slate-200 bg-white shadow-sm overflow-hidden transition-all">
       {/* Top Bar: Tabs & Quick Action Strip */}
       <div className="border-b border-slate-200 bg-slate-50/80 px-4 py-3 sm:px-6">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+        <div className="flex flex-col 2xl:flex-row 2xl:items-center justify-between gap-3">
           {/* Grade Level and Tabs */}
           <div className="flex-1 min-w-0">
             <GradeTabBar
@@ -599,10 +545,10 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                         type="button"
                         onClick={handleReInferSubjectAndTextbook}
                         className="px-2 py-0.5 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-300 rounded text-[10px] font-bold flex items-center gap-1 cursor-pointer transition shadow-2xs"
-                        title="AI phân tích tài liệu để tự động suy luận lại Môn học và Bộ sách"
+                        title="Đoán lại môn, bộ sách theo chữ trong tài liệu (không dùng AI)"
                       >
                         <Sparkles className="w-3 h-3 text-emerald-600" />
-                        <span className="hidden sm:inline">AI dò môn & sách</span>
+                        <span className="hidden sm:inline">Dò môn & sách</span>
                       </button>
                     )}
                     <span className="px-2 py-0.5 bg-indigo-100 text-indigo-800 rounded-full text-[10px] font-bold shrink-0">
@@ -612,16 +558,13 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                 </div>
 
                 {/* Banner Thông báo AI Nhận diện từ tài liệu */}
-                {aiDetectedInfo && (
+                {aiDetectedInfo && (aiDetectedInfo.subject || aiDetectedInfo.textbook) && (
                   <div className="rounded-lg bg-emerald-50/90 border border-emerald-200 px-2.5 py-1.5 flex items-center justify-between text-[11px] text-emerald-900 animate-in fade-in">
-                    <div className="flex items-center gap-1.5 font-medium truncate">
-                      <Sparkles className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                      <span className="truncate">
-                        AI đã nhận diện: <strong>{aiDetectedInfo.subject}</strong> • <strong>{aiDetectedInfo.textbook}</strong>
-                      </span>
-                    </div>
+                    <span className="font-medium truncate">
+                      {aiDetectedInfo.isAi ? 'AI đọc tài liệu: ' : 'Đoán theo chữ trong tệp: '}<strong>{guessText(aiDetectedInfo)}</strong>
+                    </span>
                     <span className="text-[10px] font-bold bg-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded border border-emerald-200 shrink-0 ml-1.5">
-                      {aiDetectedInfo.isAi ? 'Gemini AI' : 'Tự động quét'}
+                      {aiDetectedInfo.isAi ? 'Gemini AI' : 'Chưa dùng AI'}
                     </span>
                   </div>
                 )}
@@ -629,11 +572,10 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">Trường / Đơn vị:</label>
-                    <input
-                      type="text"
+                    <TextField
                       value={config.schoolName}
-                      onChange={(e) => onChangeConfig({ ...config, schoolName: e.target.value })}
-                      placeholder="VD: THPT VÕ TRƯỜNG TOẢN"
+                      onCommit={(schoolName) => onChangeConfig({ ...config, schoolName })}
+                      placeholder="TRƯỜNG THPT VÕ TRƯỜNG TOẢN"
                       className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-medium text-slate-800 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                     />
                   </div>
@@ -641,7 +583,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="block text-[11px] font-semibold text-slate-600">Môn học hiện tại:</label>
-                      {aiDetectedInfo?.subject === config.subject && (
+                      {aiDetectedInfo?.isAi && aiDetectedInfo.subject === config.subject && (
                         <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold text-emerald-800 bg-emerald-100 px-1.5 py-0.2 rounded border border-emerald-300">
                           <Sparkles className="w-2.5 h-2.5 text-emerald-600" />
                           AI nhận diện
@@ -661,10 +603,9 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
 
                   <div className="sm:col-span-2">
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">Tên Kỳ Thi / Đề kiểm tra:</label>
-                    <input
-                      type="text"
+                    <TextField
                       value={config.examTitle}
-                      onChange={(e) => onChangeConfig({ ...config, examTitle: e.target.value })}
+                      onCommit={(examTitle) => onChangeConfig({ ...config, examTitle })}
                       placeholder="VD: ĐỀ KIỂM TRA ĐỊNH KỲ GIỮA HỌC KỲ I"
                       className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-bold text-slate-900 text-xs focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                     />
@@ -673,7 +614,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                   <div>
                     <div className="flex items-center justify-between mb-1">
                       <label className="block text-[11px] font-semibold text-slate-600">Bộ sách:</label>
-                      {aiDetectedInfo?.textbook === config.textbook && (
+                      {aiDetectedInfo?.isAi && aiDetectedInfo.textbook === config.textbook && (
                         <span className="inline-flex items-center gap-0.5 text-[9px] font-extrabold text-indigo-800 bg-indigo-100 px-1.5 py-0.2 rounded border border-indigo-300">
                           <Sparkles className="w-2.5 h-2.5 text-indigo-600" />
                           Khớp sách
@@ -694,15 +635,9 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                   <div>
                     <label className="block text-[11px] font-semibold text-slate-600 mb-1">Thời gian làm bài:</label>
                     <div className="flex items-center gap-1.5">
-                      <input
-                        type="number"
-                        min="15"
-                        max="180"
-                        step="5"
-                        value={config.durationMinutes}
-                        onChange={(e) => onChangeConfig({ ...config, durationMinutes: Number(e.target.value) || 45 })}
-                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-bold text-slate-900 text-xs text-center focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                      />
+                      <NumberField value={config.durationMinutes} min={15} max={180} step={5} ariaLabel="Thời gian làm bài"
+                        onCommit={(durationMinutes) => onChangeConfig({ ...config, durationMinutes })}
+                        className="w-full rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 font-bold text-slate-900 text-xs text-center focus:ring-2 focus:ring-indigo-500 focus:outline-none" />
                       <span className="text-xs text-slate-500 font-semibold shrink-0">phút</span>
                     </div>
                   </div>
@@ -987,14 +922,15 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
               {/* Cognitive level breakdown & status */}
               <div className="pt-2.5 border-t border-amber-100 flex items-center justify-between text-[11px] text-slate-700 font-semibold">
                 <div className="flex items-center gap-2">
-                  <span>Biết: <strong>{luat.bietTarget}đ</strong></span>
-                  <span>Hiểu: <strong>{luat.hieuTarget}đ</strong></span>
-                  <span>VD: <strong>{luat.vanDungTarget}đ</strong></span>
+                  <span>Biết: <strong>{points(luat.bietTarget)}đ</strong></span>
+                  <span>Hiểu: <strong>{points(luat.hieuTarget)}đ</strong></span>
+                  <span>VD: <strong>{points(luat.vanDungTarget)}đ</strong></span>
                 </div>
-                <span className="text-indigo-800 font-black bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200 text-[10px]">
-                  Tổng 10,0đ
+                <span className={`font-black px-2 py-0.5 rounded border text-[10px] ${scoreNote ? 'text-rose-800 bg-rose-50 border-rose-300' : 'text-indigo-800 bg-indigo-50 border-indigo-200'}`}>
+                  Tổng {points(scores.total)}đ
                 </span>
               </div>
+              {scoreNote && <p role="status" className="text-[11px] font-semibold text-rose-800">{scoreNote}</p>}
             </div>
           </div>
 
@@ -1023,36 +959,6 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
 
               {/* Right Action Buttons */}
               <div className="flex flex-wrap items-center gap-1.5 shrink-0">
-                <button
-                  type="button"
-                  onClick={handleSyncDocsToLessonFields}
-                  disabled={!config.uploadedDocs || config.uploadedDocs.length === 0}
-                  className="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold shadow-2xs transition flex items-center gap-1 cursor-pointer disabled:opacity-40"
-                  title="Nạp nội dung từ Nguồn học liệu & YCCĐ vào các ô bên dưới"
-                >
-                  <ArrowDownRight className="w-3.5 h-3.5 text-emerald-200" />
-                  <span>Nạp từ Nguồn học liệu ({config.uploadedDocs?.length || 0})</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setShowCurriculumModal(true)}
-                  className="px-2.5 py-1 bg-indigo-50 border border-indigo-200 text-indigo-700 hover:bg-indigo-100 rounded-lg text-[11px] font-bold transition flex items-center gap-1 cursor-pointer shadow-2xs"
-                >
-                  <BookOpen className="w-3.5 h-3.5 text-indigo-600" />
-                  <span>Thư viện GDPT 2018</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleAnalyzeDocs()}
-                  disabled={isAnalyzingLesson}
-                  className="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-[11px] font-bold shadow-2xs transition flex items-center gap-1 cursor-pointer disabled:opacity-50"
-                >
-                  <Wand2 className="w-3.5 h-3.5" />
-                  <span>AI Đề xuất</span>
-                </button>
-
                 <button
                   type="button"
                   onClick={() => setShowLessonDetails(!showLessonDetails)}
@@ -1184,9 +1090,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
             <div className="pt-3 border-t border-slate-200 transition-all">
               <LuatConfigForm
                 luat={luat}
-                nangLucList={nangLucList}
                 onChangeLuat={onChangeLuat}
-                onChangeNangLuc={onChangeNangLuc}
               />
             </div>
           )}
@@ -1194,12 +1098,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       )}
 
       {/* Curriculum Standard Modal */}
-      <CurriculumStandardModal
-        isOpen={showCurriculumModal}
-        onClose={() => setShowCurriculumModal(false)}
-        onApply={handleApplyCurriculumTopics}
-        config={config}
-      />
+      {showCurriculumModal && <CurriculumStandardModal onClose={() => setShowCurriculumModal(false)} onApply={onLoadLibrary} config={config} />}
     </div>
   );
 };

@@ -2,22 +2,24 @@ import React, { useState } from 'react';
 import { Download, Printer, X, FileCheck, Sliders, ChevronDown, ChevronUp } from 'lucide-react';
 import { QuestionItem, ExamConfig, ShuffledExamCode } from '../types/exam';
 import { deFileName, downloadDe } from '../utils/deMau';
+import { bareCode, codeName } from '../utils/codeName';
+import { useDialog } from '../utils/useDialog';
 import DeTheoMau from './DeTheoMau';
+import NumberField from './NumberField';
+import TextField from './TextField';
 import { usePrintSheet } from '../utils/usePrintSheet';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
 
 interface StandardExamExporterModalProps {
-  isOpen: boolean;
   onClose: () => void;
   config: ExamConfig;
   questions: QuestionItem[];
-  onChangeConfig?: (updated: ExamConfig) => void;
+  onChangeConfig: (updated: ExamConfig) => void;
   shuffledCodes?: ShuffledExamCode[];
   initialExamCode?: string;
 }
 
 export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps> = ({
-  isOpen,
   onClose,
   config,
   questions,
@@ -25,37 +27,15 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
   shuffledCodes = [],
   initialExamCode = '101',
 }) => {
-  const [pageSize, setPageSize] = useState<'A4' | 'Letter'>(config.pageSize || 'A4');
+  const dialog = useDialog('Xuất đề theo form chuẩn', onClose);
+  const pageSize = config.pageSize ?? 'A4';
   const sheet = usePrintSheet<HTMLDivElement>(pageSize);
-
-  // Unit configuration state (saved in user config, editable per exam, default pre-filled)
-  const [department, setDepartment] = useState<string>(
-    config.departmentName || 'SỞ GIÁO DỤC & ĐÀO TẠO TPHCM'
-  );
-  const [school, setSchool] = useState<string>(
-    config.schoolName || 'TRƯỜNG THPT VÕ TRƯỜNG TOẢN'
-  );
-  const [showOfficial, setShowOfficial] = useState<boolean>(
-    config.showOfficialBadge !== false
-  );
   const [examCode, setExamCode] = useState<string>(
     shuffledCodes.find((code) => code.code === initialExamCode)?.code || shuffledCodes[0]?.code || '101'
   );
-  const [examTitle, setExamTitle] = useState<string>(
-    config.examTitle || 'ĐỀ KIỂM TRA ĐỊNH KỲ GIỮA HỌC KỲ I'
-  );
-  const [academicYear, setAcademicYear] = useState<string>(
-    config.academicYear || '2026 - 2027'
-  );
-  const [duration, setDuration] = useState<number>(config.durationMinutes || 45);
   const [showUnitConfig, setShowUnitConfig] = useState<boolean>(false);
-  const [manualPageInput, setManualPageInput] = useState<string>(
-    config.manualPageCount !== undefined ? String(config.manualPageCount) : ''
-  );
-
-  const [fontScale, setFontScale] = useState<'compact' | 'standard' | 'relaxed'>(
-    (config.appUiScale as any) || 'standard'
-  );
+  const fontScale = config.appUiScale ?? 'standard';
+  const change = (patch: Partial<ExamConfig>) => onChangeConfig({ ...config, ...patch });
 
   const effectiveCodes = shuffledCodes;
   const activeQuestions = effectiveCodes.find((code) => code.code === examCode)?.questions || questions;
@@ -72,43 +52,8 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
     }
   };
 
-  const getUpdatedConfig = (): ExamConfig => ({
-    ...config,
-    departmentName: department,
-    schoolName: school,
-    showOfficialBadge: showOfficial,
-    examTitle,
-    academicYear,
-    durationMinutes: duration,
-    pageSize,
-    manualPageCount: manualPageInput.trim() !== '' ? parseInt(manualPageInput, 10) : undefined,
-  });
-
-  const handleDownloadDocx = () => {
-    const updated = getUpdatedConfig();
-    if (onChangeConfig) onChangeConfig(updated);
-    downloadDe(updated, activeQuestions, examCode);
-  };
-
-  const handleDownloadZip = () => {
-    const targetCodes = effectiveCodes.length > 0 ? effectiveCodes : shuffledCodes;
-    if (targetCodes && targetCodes.length > 0) {
-      const updated = getUpdatedConfig();
-      if (onChangeConfig) onChangeConfig(updated);
-      downloadAllExamCodesZip(updated, targetCodes, { mode: 'full' });
-    }
-  };
-
-  const handlePrint = () => {
-    const updated = getUpdatedConfig();
-    if (onChangeConfig) onChangeConfig(updated);
-    window.print();
-  };
-
-  if (!isOpen) return null;
-
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-3 sm:p-5 backdrop-blur-xs">
+    <div {...dialog} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/70 p-3 sm:p-5 backdrop-blur-xs">
       <div className="flex flex-col w-full max-w-5xl max-h-[95vh] bg-slate-200 rounded-2xl shadow-2xl border border-slate-300 overflow-hidden">
         {/* Modal Top Bar */}
         <div className="no-print flex items-center justify-between px-6 py-3.5 bg-gradient-to-r from-blue-900 via-indigo-900 to-slate-900 text-white shadow-md">
@@ -158,7 +103,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                         : 'bg-slate-700 text-slate-300 hover:bg-slate-600 hover:text-white'
                     }`}
                   >
-                    {idx === 0 ? `⭐ Mã ${c.code}` : `Mã ${c.code}`}
+                    {idx === 0 ? `⭐ ${codeName(c.code)}` : codeName(c.code)}
                   </button>
                 ))}
               </div>
@@ -166,7 +111,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
 
             {effectiveCodes.length > 1 && (
               <button
-                onClick={handleDownloadZip}
+                onClick={() => void downloadAllExamCodesZip(config, effectiveCodes, { mode: 'full' })}
                 className="px-3 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded text-xs transition flex items-center gap-1 cursor-pointer"
                 title="Tải gói ZIP trọn bộ tất cả các mã đề"
               >
@@ -195,11 +140,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
               <span className="font-bold text-slate-700">Khổ giấy:</span>
               <select
                 value={pageSize}
-                onChange={(e) => {
-                  const val = e.target.value as 'A4' | 'Letter';
-                  setPageSize(val);
-                  if (onChangeConfig) onChangeConfig({ ...config, pageSize: val });
-                }}
+                onChange={(e) => change({ pageSize: e.target.value as 'A4' | 'Letter' })}
                 className="rounded-lg border border-slate-300 bg-slate-50 px-2.5 py-1 font-semibold text-slate-800 text-xs focus:ring-2 focus:ring-blue-500 focus:outline-none"
               >
                 <option value="A4">A4 (21,0 × 29,7 cm)</option>
@@ -212,19 +153,19 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
           {/* Action Buttons */}
           <div className="flex items-center gap-2">
             <button
-              onClick={handlePrint}
+              onClick={() => window.print()}
               className="px-3.5 py-1.5 bg-slate-700 hover:bg-slate-800 text-white font-bold rounded-lg text-xs transition flex items-center gap-1.5 shadow-xs cursor-pointer"
             >
               <Printer className="w-4 h-4 text-slate-300" />
-              <span>In Mã {examCode}</span>
+              <span>In {codeName(examCode)}</span>
             </button>
 
             <button
-              onClick={handleDownloadDocx}
+              onClick={() => void downloadDe(config, activeQuestions, examCode)}
               className="px-4 py-1.5 bg-gradient-to-r from-blue-600 to-indigo-600 hover:from-blue-700 hover:to-indigo-700 text-white font-black rounded-lg text-xs transition flex items-center gap-1.5 shadow-md cursor-pointer"
             >
               <Download className="w-4 h-4 text-amber-300" />
-              <span>Tải Word Mã {examCode}</span>
+              <span>Tải Word {codeName(examCode)}</span>
             </button>
           </div>
         </div>
@@ -234,10 +175,9 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
           <div className="no-print bg-indigo-50/70 border-b border-indigo-200 px-6 py-3 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs animate-fadeIn">
             <div>
               <label className="block font-bold text-slate-700 mb-1">Cơ quan quản lý:</label>
-              <input
-                type="text"
-                value={department}
-                onChange={(e) => setDepartment(e.target.value)}
+              <TextField
+                  value={config.departmentName ?? ''}
+                  onCommit={(departmentName) => change({ departmentName })}
                 placeholder="VD: SỞ GIÁO DỤC & ĐÀO TẠO TPHCM"
                 className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
               />
@@ -245,10 +185,9 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
 
             <div>
               <label className="block font-bold text-slate-700 mb-1">Tên trường:</label>
-              <input
-                type="text"
-                value={school}
-                onChange={(e) => setSchool(e.target.value)}
+              <TextField
+                  value={config.schoolName ?? ''}
+                  onCommit={(schoolName) => change({ schoolName })}
                 placeholder="VD: TRƯỜNG THPT VÕ TRƯỜNG TOẢN"
                 className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
               />
@@ -256,10 +195,9 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
 
             <div>
               <label className="block font-bold text-slate-700 mb-1">Tên kỳ kiểm tra:</label>
-              <input
-                type="text"
-                value={examTitle}
-                onChange={(e) => setExamTitle(e.target.value)}
+              <TextField
+                  value={config.examTitle ?? ''}
+                  onCommit={(examTitle) => change({ examTitle })}
                 placeholder="VD: ĐỀ KIỂM TRA ĐỊNH KỲ GIỮA HỌC KỲ I"
                 className="w-full rounded-md border border-slate-300 bg-white px-2.5 py-1.5 font-semibold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
               />
@@ -268,19 +206,19 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
             <div>
               <label className="block font-bold text-slate-700 mb-1">Mã đề / Năm học:</label>
               <div className="flex gap-2">
-                <input
-                  type="text"
+                <select
+                  aria-label="Mã đề"
                   value={examCode}
                   onChange={(e) => setExamCode(e.target.value)}
-                  placeholder="Mã đề"
-                  className="w-20 rounded-md border border-slate-300 bg-white px-2 py-1.5 font-bold text-center text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                />
-                <input
-                  type="text"
-                  value={academicYear}
-                  onChange={(e) => setAcademicYear(e.target.value)}
+                  className="w-24 rounded-md border border-slate-300 bg-white px-2 py-1.5 font-bold text-center text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                >
+                  {(effectiveCodes.length ? effectiveCodes.map((c) => c.code) : [examCode]).map((code) => <option key={code} value={code}>{bareCode(code)}</option>)}
+                </select>
+                <TextField
+                  value={config.academicYear ?? ''}
+                  onCommit={(academicYear) => change({ academicYear })}
                   placeholder="Năm học"
-                  className="flex-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 font-semibold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
+                  className="min-w-0 flex-1 rounded-md border border-slate-300 bg-white px-2 py-1.5 font-semibold text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                 />
               </div>
             </div>
@@ -289,8 +227,8 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
               <label className="flex items-center gap-2 cursor-pointer select-none">
                 <input
                   type="checkbox"
-                  checked={showOfficial}
-                  onChange={(e) => setShowOfficial(e.target.checked)}
+                  checked={config.showOfficialBadge !== false}
+                  onChange={(e) => change({ showOfficialBadge: e.target.checked })}
                   className="w-4 h-4 text-indigo-600 rounded focus:ring-indigo-500 border-slate-300"
                 />
                 <span className="font-bold text-indigo-950">
@@ -304,27 +242,20 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
                     <span>Số trang đề (Phần 1):</span>
                   </span>
                   <input
-                    type="number"
-                    min="1"
-                    max="20"
+                    type="text" inputMode="numeric" max={20}
                     placeholder="tự tính"
-                    value={manualPageInput}
-                    onChange={(e) => setManualPageInput(e.target.value)}
+                    title="Để trống thì app tự đếm số trang"
+                    value={config.manualPageCount ?? ''}
+                    onChange={(e) => { const n = Number(e.target.value.replace(/\D/g, '')); change({ manualPageCount: n ? Math.min(n, 20) : undefined }); }}
                     className="w-16 rounded-md border border-slate-300 bg-white px-2 py-1 font-bold text-center text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
                   />
                 </div>
 
                 <div className="flex items-center gap-2">
                   <span className="font-bold text-slate-700">Thời gian làm bài:</span>
-                  <input
-                    type="number"
-                    min="15"
-                    max="180"
-                    step="5"
-                    value={duration}
-                    onChange={(e) => setDuration(Number(e.target.value) || 45)}
-                    className="w-20 rounded-md border border-slate-300 bg-white px-2 py-1 font-bold text-center text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none"
-                  />
+                  <NumberField value={config.durationMinutes} min={15} max={180} step={5} ariaLabel="Thời gian làm bài"
+                    onCommit={(durationMinutes) => change({ durationMinutes })}
+                    className="w-20 rounded-md border border-slate-300 bg-white px-2 py-1 font-bold text-center text-slate-900 focus:ring-2 focus:ring-indigo-500 focus:outline-none" />
                   <span className="font-semibold text-slate-600">phút</span>
                 </div>
               </div>
@@ -349,7 +280,7 @@ export const StandardExamExporterModal: React.FC<StandardExamExporterModalProps>
               ...getScaleStyle(fontScale),
             }}
           >
-            <DeTheoMau config={getUpdatedConfig()} questions={activeQuestions} examCode={examCode} />
+            <DeTheoMau config={config} questions={activeQuestions} examCode={examCode} />
           </div>
         </div>
 

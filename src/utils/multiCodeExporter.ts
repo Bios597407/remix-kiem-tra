@@ -13,6 +13,9 @@ import {
   BorderStyle,
   VerticalAlign,
   Packer,
+  ImportedXmlComponent,
+  LineRuleType,
+  type IRunOptions,
 } from 'docx';
 import {
   ExamConfig,
@@ -20,14 +23,29 @@ import {
   ShuffledExamCode,
   MasterComparisonMatrix,
 } from '../types/exam';
-import {
-  
-  formatLatexToUnicode,
-} from './docxExporter';
+import { bareCode, codeName, partNames } from './codeName';
+import { MATH, mathXml } from './wordMau';
 import { deBlob, deFileName, slug } from './deMau';
 import { generateMasterComparisonMatrix } from './examShuffler';
 
 const FONT_FAMILY = 'Times New Roman';
+
+/** Chữ có công thức $...$ thành các phần của một đoạn Word, công thức là công thức thật của Word. */
+function withMath(text: string, size: number, style: IRunOptions = {}): TextRun[] {
+  const out: TextRun[] = [];
+  const plain = (s: string) => { if (s) out.push(new TextRun({ ...style, text: s, font: FONT_FAMILY, size })); };
+  let at = 0;
+  for (const m of text.matchAll(MATH)) {
+    plain(text.slice(at, m.index));
+    const xml = mathXml((m[1] ?? m[2] ?? m[3] ?? m[4]).trim());
+    // docx bọc nội dung nhập vào trong một nút không tên; lấy đúng nút công thức bên trong
+    if (xml) out.push((ImportedXmlComponent.fromXmlString(xml) as unknown as { root: TextRun[] }).root[0]);
+    else plain(m[0]);
+    at = m.index! + m[0].length;
+  }
+  plain(text.slice(at));
+  return out;
+}
 const THIN_BORDER = { style: BorderStyle.SINGLE, size: 4, color: '808080' };
 const MATRIX_TABLE_BORDERS = {
   top: THIN_BORDER,
@@ -106,7 +124,7 @@ export function buildComparisonMatrixDocx(
           new Paragraph({
             alignment: AlignmentType.CENTER,
             children: [
-              new TextRun({ text: `Mã ${matrix.codes[0]} (Gốc)`, font: FONT_FAMILY, size: 20, bold: true, color: '1E3A8A' }),
+              new TextRun({ text: `${codeName(matrix.codes[0])} (Gốc)`, font: FONT_FAMILY, size: 20, bold: true, color: '1E3A8A' }),
             ],
           }),
         ],
@@ -120,7 +138,7 @@ export function buildComparisonMatrixDocx(
             new Paragraph({
               alignment: AlignmentType.CENTER,
               children: [
-                new TextRun({ text: `Mã ${code}`, font: FONT_FAMILY, size: 20, bold: true, color: '92400E' }),
+                new TextRun({ text: codeName(code), font: FONT_FAMILY, size: 20, bold: true, color: '92400E' }),
               ],
             }),
           ],
@@ -129,13 +147,12 @@ export function buildComparisonMatrixDocx(
     ],
   });
 
+  const names = partNames(matrix.rows.map((r) => r.part));
   const dataRows: TableRow[] = matrix.rows.map((row) => {
-    let partLabel = 'Phần I';
-    if (row.part === 'part2') partLabel = 'Phần II';
-    else if (row.part === 'part3') partLabel = 'Phần III';
-    else if (row.part === 'part4') partLabel = 'Phần IV';
+    const partLabel = names[row.part];
 
     return new TableRow({
+      cantSplit: true,
       children: [
         new TableCell({
           width: { size: colSttW, type: WidthType.DXA },
@@ -163,7 +180,7 @@ export function buildComparisonMatrixDocx(
           children: [
             new Paragraph({
               spacing: { before: 20, after: 20 },
-              children: [new TextRun({ text: formatLatexToUnicode(row.questionPreview), font: FONT_FAMILY, size: 19 })],
+              children: withMath(row.questionPreview, 19),
             }),
           ],
         }),
@@ -174,9 +191,7 @@ export function buildComparisonMatrixDocx(
           children: [
             new Paragraph({
               alignment: AlignmentType.CENTER,
-              children: [
-                new TextRun({ text: row.baseAnswer, font: FONT_FAMILY, size: 20, bold: true, color: '1E40AF' }),
-              ],
+              children: withMath(row.baseAnswer, 20, { bold: true, color: '1E40AF' }),
             }),
           ],
         }),
@@ -190,15 +205,7 @@ export function buildComparisonMatrixDocx(
             children: [
               new Paragraph({
                 alignment: AlignmentType.CENTER,
-                children: [
-                  new TextRun({
-                    text: displayTxt,
-                    font: FONT_FAMILY,
-                    size: 19,
-                    bold: true,
-                    color: '92400E',
-                  }),
-                ],
+                children: withMath(displayTxt, 19, { bold: true, color: '92400E' }),
               }),
             ],
           });
@@ -212,7 +219,7 @@ export function buildComparisonMatrixDocx(
       default: {
         document: {
           run: { font: FONT_FAMILY, size: 22, color: '000000' },
-          paragraph: { spacing: { line: 260 } },
+          paragraph: { spacing: { line: 260, lineRule: LineRuleType.AT_LEAST } },
         },
       },
     },
@@ -287,9 +294,7 @@ export async function downloadComparisonMatrixDocx(
   const doc = buildComparisonMatrixDocx(config, matrix);
   const blob = await Packer.toBlob(doc);
 
-  const rawSubject = (config.customSubject || config.subject || 'MonHoc').trim().replace(/\s+/g, '_');
-  const gradeSlug = config.grade || '12';
-  const filename = `${rawSubject}_K12_Bang_Dap_An_Doi_Chieu_${shuffledCodes.map((c) => c.code).join('-')}.docx`;
+  const filename = `Bang_doi_chieu_dap_an_${slug(config.customSubject || config.subject)}_Lop_${config.grade}_${shuffledCodes.map((c) => slug(bareCode(c.code))).join('-')}.docx`;
 
   triggerBlobDownload(blob, filename);
 }
@@ -319,7 +324,7 @@ export async function downloadAllExamCodesZip(
   const matrix = generateMasterComparisonMatrix(shuffledCodes);
   const matrixDoc = buildComparisonMatrixDocx(config, matrix);
   const matrixBlob = await Packer.toBlob(matrixDoc);
-  zip.file(`Bang_Ma_Tran_Dap_An_Doi_Chieu_${shuffledCodes.map((c) => c.code).join('-')}.docx`, matrixBlob);
+  zip.file(`Bang_Ma_Tran_Dap_An_Doi_Chieu_${shuffledCodes.map((c) => slug(bareCode(c.code))).join('-')}.docx`, matrixBlob);
 
   // 3. Generate README / Instructions
   const summaryContent = `========================================================================

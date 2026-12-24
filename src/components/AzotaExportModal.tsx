@@ -1,23 +1,21 @@
 import React, { useState } from 'react';
 import { X, Copy, Check, ExternalLink, Sparkles, FileSpreadsheet, Share2 } from 'lucide-react';
 import { QuestionItem, ExamConfig } from '../types/exam';
+import { useDialog } from '../utils/useDialog';
 import { exportToAzotaFormat, exportToK12OnlineTSV, exportToGoogleFormsFormat } from '../utils/azotaExporter';
 
 interface AzotaExportModalProps {
-  isOpen: boolean;
   onClose: () => void;
   questions: QuestionItem[];
   config: ExamConfig;
 }
 
 export const AzotaExportModal: React.FC<AzotaExportModalProps> = ({
-  isOpen,
   onClose,
   questions,
   config,
 }) => {
-  if (!isOpen) return null;
-
+  const dialog = useDialog('Xuất Azota, K12Online, Google Forms', onClose);
   const [activeTab, setActiveTab] = useState<'azota' | 'k12' | 'google'>('azota');
   const [copied, setCopied] = useState(false);
 
@@ -34,7 +32,7 @@ export const AzotaExportModal: React.FC<AzotaExportModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+    <div {...dialog} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
       <div className="w-full max-w-3xl max-h-[90vh] flex flex-col rounded-2xl bg-white shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="flex items-center justify-between border-b px-6 py-4">

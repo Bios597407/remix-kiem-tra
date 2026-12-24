@@ -23,13 +23,13 @@ import {
   GradeLevel,
   ChuDeItem,
   LuatConfig,
-  NangLucItem,
   SgkFigure,
   CauItem,
   GradeTabState,
   ExamHistoryItem,
   LessonAnalysis,
   UploadedDocItem,
+  DonVi,
 } from './types/exam';
 
 import { draftFlaw, generateExamQuestions, rewriteQuestion } from './services/aiGenerator';
@@ -50,8 +50,25 @@ import {
   SAMPLE_QUESTIONS_CV7991,
 } from './data/sampleExamCv7991';
 import { generateShuffledCodes } from './utils/examShuffler';
+import { lessonsFromLibrary } from './utils/libraryLessons';
+import type { CurriculumTopic } from './data/curriculumStandards';
 
 const STORAGE_KEY_API_KEY = 'exam_ai_gemini_key_v2';
+
+const UNIT_STORE = 'ra-de-don-vi';
+const UNIT_KEYS = ['departmentName', 'schoolName', 'academicYear', 'showOfficialBadge', 'pageSize'] as const;
+const UNIT_LABELS: Record<(typeof UNIT_KEYS)[number], string> = {
+  departmentName: 'cơ quan quản lý', schoolName: 'trường', academicYear: 'năm học', showOfficialBadge: 'dòng ĐỀ CHÍNH THỨC', pageSize: 'khổ giấy',
+};
+
+/** Thông tin đơn vị Thầy đã sửa. Năm học gõ tay chỉ dùng trong năm học đó, sang năm mới app tự ghi năm mới. */
+function loadUnit(): DonVi {
+  try {
+    const { nam, ...unit } = JSON.parse(localStorage.getItem(UNIT_STORE) || '{}') as DonVi & { nam?: string };
+    if (nam !== getSystemAcademicYear()) delete unit.academicYear;
+    return unit;
+  } catch { return {}; }
+}
 
 function getSystemAcademicYear(): string {
   const now = new Date();
@@ -78,9 +95,6 @@ const DEFAULT_LUAT: LuatConfig = {
   vanDungTarget: 3.0,
   tolerance: 0,
   presetName: '3-4-3',
-  showTlnColumnsIfZero: false,
-  groupYccdMode: 'by_level',
-  showQuestionColInSpec: false,
 };
 
 const DEFAULT_CONFIG: ExamConfig = {
@@ -139,25 +153,23 @@ const createDefaultTabState = (grade: string): GradeTabState => {
   };
 };
 
+/** Phần cấu trúc quyết định ma trận, không kể tên mẫu và các lựa chọn hiển thị của bản app cũ. */
+const STRUCTURE = ['nlcCount', 'nlcPrice', 'dsCount', 'dsSubItems', 'dsPricePerSub', 'tlnCount', 'tlnPrice', 'tlCount', 'tlUnit', 'tlPrice',
+  'bietTarget', 'hieuTarget', 'vanDungTarget', 'tolerance'] as const;
+const structureOf = (luat?: LuatConfig) => JSON.stringify(STRUCTURE.map((key) => (luat ?? DEFAULT_LUAT)[key]));
+
+/** Sửa thứ gì làm đổi nội dung câu hỏi thì bỏ đề cũ; tên kỳ thi, thời gian, đơn vị, cỡ chữ thì giữ đề. */
 function updateExamInputs(previous: GradeTabState, next: GradeTabState): GradeTabState {
   const keys = (tab: GradeTabState) => [
-    tab.grade, tab.subject, tab.textbook, tab.durationMinutes, tab.topicTitle, tab.chapter,
+    tab.grade, tab.subject, tab.textbook, tab.topicTitle, tab.chapter,
     tab.knowledgeScope, tab.learningOutcomes, tab.readingPassage, tab.uploadedDocs,
-    tab.chuDeList, tab.nangLucList, tab.luat, tab.manualPlan,
+    tab.chuDeList, structureOf(tab.luat), tab.manualPlan,
   ];
   if (JSON.stringify(keys(previous)) === JSON.stringify(keys(next))) return next;
 
   const hadExam = previous.generatedQuestions.length > 0;
   const scopeChanged = previous.subject !== next.subject || previous.textbook !== next.textbook;
-  const allocationsChanged = (before: LuatConfig, after: LuatConfig) =>
-    before.nlcCount !== after.nlcCount || before.nlcPrice !== after.nlcPrice
-    || before.dsCount !== after.dsCount || before.dsSubItems !== after.dsSubItems
-    || before.dsPricePerSub !== after.dsPricePerSub || before.tlnCount !== after.tlnCount
-    || before.tlnPrice !== after.tlnPrice || before.tlCount !== after.tlCount
-    || before.tlUnit !== after.tlUnit || before.tlPrice !== after.tlPrice
-    || before.bietTarget !== after.bietTarget || before.hieuTarget !== after.hieuTarget
-    || before.vanDungTarget !== after.vanDungTarget || before.tolerance !== after.tolerance;
-  const clearMatrix = (scopeChanged || (previous.manualPlan && allocationsChanged(previous.luat, next.luat)))
+  const clearMatrix = (scopeChanged || (previous.manualPlan && structureOf(previous.luat) !== structureOf(next.luat)))
     && previous.chuDeList === next.chuDeList;
   return {
     ...next,
@@ -169,6 +181,7 @@ function updateExamInputs(previous: GradeTabState, next: GradeTabState): GradeTa
     shuffledCodes: [],
     historyId: undefined,
     reviews: undefined,
+    manualPageCount: undefined,
     activeExamCode: '101',
   };
 }
@@ -182,10 +195,6 @@ function atRevision(tab: GradeTabState, examRevision: number): GradeTabState {
 /** Thêm tài liệu; tệp trùng tên và dung lượng thì thay bằng bản mới. */
 const mergeDocs = (now: UploadedDocItem[], added: UploadedDocItem[]) =>
   [...now.filter((d) => !added.some((x) => x.id === d.id || (x.name === d.name && x.size === d.size))), ...added];
-
-/** Phần cấu trúc quyết định ma trận, không kể các lựa chọn hiển thị. */
-const structureOf = ({ showTlnColumnsIfZero: _a, groupYccdMode: _b, showQuestionColInSpec: _c, presetName: _d, ...rest }: LuatConfig) =>
-  JSON.stringify(Object.entries(rest).sort());
 
 export default function App({ draft }: { draft?: Draft }) {
   // Global Model Cache Cleaning
@@ -223,16 +232,23 @@ export default function App({ draft }: { draft?: Draft }) {
     return allFigures.filter((f) => ids.has(f.docId));
   }, [allFigures, currentTabState.uploadedDocs]);
 
+  const [unit, setUnit] = useState<DonVi>(loadUnit);
+  useEffect(() => {
+    try { localStorage.setItem(UNIT_STORE, JSON.stringify({ ...unit, nam: getSystemAcademicYear() })); } catch { /* trình duyệt không cho ghi: vẫn dùng được trong lần mở này */ }
+  }, [unit]);
+
   // Construct active ExamConfig
   const config: ExamConfig = useMemo(() => {
     return {
       ...DEFAULT_CONFIG,
+      ...unit,
       gradeLevel,
       grade: activeGrade,
       subject: currentTabState.subject,
       textbook: currentTabState.textbook,
       examTitle: currentTabState.examTitle,
       durationMinutes: currentTabState.durationMinutes,
+      manualPageCount: currentTabState.manualPageCount,
       appUiScale: currentTabState.appUiScale || 'standard',
       topicTitle: currentTabState.topicTitle,
       chapter: currentTabState.chapter,
@@ -240,7 +256,6 @@ export default function App({ draft }: { draft?: Draft }) {
       learningOutcomes: currentTabState.learningOutcomes,
       readingPassage: currentTabState.readingPassage,
       luat: currentTabState.luat || DEFAULT_LUAT,
-      nangLuc: currentTabState.nangLucList || [],
       uploadedDocs: currentTabState.uploadedDocs || [],
       figures: tabFigures.filter((f) => f.approved),
       sectionCounts: {
@@ -250,7 +265,7 @@ export default function App({ draft }: { draft?: Draft }) {
         part4: currentTabState.luat?.tlCount ?? 3,
       },
     };
-  }, [gradeLevel, activeGrade, currentTabState, tabFigures]);
+  }, [gradeLevel, activeGrade, currentTabState, tabFigures, unit]);
 
   // Sync Global Display Font Scale (16px / 18px / 20px) to Root HTML Element
   useEffect(() => {
@@ -320,6 +335,19 @@ export default function App({ draft }: { draft?: Draft }) {
       const tab = prev[activeGrade] || createDefaultTabState(activeGrade);
       return { ...prev, [activeGrade]: updateExamInputs(tab, updater(tab)) };
     });
+  };
+
+  /** Đơn vị dùng chung cho mọi lớp; tên kỳ thi, thời gian, số trang, cỡ chữ theo từng lớp. Không việc nào làm mất đề. */
+  const changeSettings = (next: ExamConfig) => {
+    const changed = Object.fromEntries(UNIT_KEYS.filter((key) => next[key] !== config[key]).map((key) => [key, next[key]]));
+    if (Object.keys(changed).length) setUnit((now) => ({ ...now, ...changed }));
+    updateCurrentTabState((prev) => ({
+      ...prev,
+      examTitle: next.examTitle,
+      durationMinutes: next.durationMinutes,
+      manualPageCount: next.manualPageCount,
+      appUiScale: next.appUiScale ?? prev.appUiScale,
+    }));
   };
 
   // Tính số lượng tài liệu đã nạp theo từng khối lớp để hiển thị trực tiếp lên Tab
@@ -461,7 +489,7 @@ export default function App({ draft }: { draft?: Draft }) {
   useEffect(() => {
     const { chuDeList, luat } = currentTabState;
     const last = allocated.current.get(activeGrade);
-    if (last?.chuDeList === chuDeList && last.luat === luat) return;
+    if (last?.chuDeList === chuDeList && structureOf(last.luat) === structureOf(luat)) return;
     allocated.current.set(activeGrade, { chuDeList, luat });
     if (!currentTabState.manualPlan && currentTabState.chuDeList.length > 0) {
       const alloc = generateCauAllocation(currentTabState.chuDeList, currentTabState.luat || DEFAULT_LUAT);
@@ -523,7 +551,7 @@ export default function App({ draft }: { draft?: Draft }) {
   const [showHistoryModal, setShowHistoryModal] = useState(false);
   const [showPrintModal, setShowPrintModal] = useState(false);
   const [showStandardExporterModal, setShowStandardExporterModal] = useState(false);
-  const [printDocType, setPrintDocType] = useState<'exam' | 'answers' | 'matrix' | 'spec' | 'study_guide' | 'full'>('exam');
+  const [printDocType, setPrintDocType] = useState<'exam' | 'answers' | 'matrix' | 'spec'>('exam');
   const [workspaceTab, setWorkspaceTab] = useState<'exam' | 'answers' | 'rubric' | 'matrix' | 'spec' | 'study_guide' | 'comparison'>('matrix');
 
   const toast = useToast();
@@ -532,7 +560,7 @@ export default function App({ draft }: { draft?: Draft }) {
 
   // Bài vừa bị thay (xóa, khôi phục mặc định, mở đề cũ), giữ lại để hoàn tác cho tới khi có lần thay khác hoặc tải lại trang
   const [asking, setAsking] = useState<{ title: string; message: React.ReactNode; label: string; danger?: boolean; run: () => void }>();
-  const [backup, setBackup] = useState<{ grade: string; tab: GradeTabState; note: string }>();
+  const [backup, setBackup] = useState<{ grade: string; tab: GradeTabState; note: string; unit?: DonVi }>();
   const keepBackup = (next?: typeof backup) => {
     const inUse = new Set([...Object.values(latestTabs.current), ...(next ? [next.tab] : [])].flatMap((tab) => tab.uploadedDocs.map((d) => d.id)));
     backup?.tab.uploadedDocs.forEach((d) => { if (!inUse.has(d.id)) releaseCachedFile(d.id); });
@@ -542,6 +570,7 @@ export default function App({ draft }: { draft?: Draft }) {
     if (!backup) return;
     const { grade, tab } = backup, now = latestTabs.current[grade];
     putTab(grade, atRevision(tab, (now?.examRevision ?? 0) + 1));
+    if (backup.unit) setUnit(backup.unit);
     setBackup(undefined);
     showGrade(grade);
     toast.success(`Đã lấy lại bài ở Lớp ${grade}.`);
@@ -568,7 +597,7 @@ export default function App({ draft }: { draft?: Draft }) {
           ...tab,
           chuDeList: [], cauList: [], uploadedDocs: [], generatedQuestions: [], shuffledCodes: [],
           topicTitle: '', chapter: '', knowledgeScope: '', learningOutcomes: '', readingPassage: '',
-          reviews: undefined, shuffleOptions: undefined, periods: undefined, historyId: undefined,
+          reviews: undefined, shuffleOptions: undefined, periods: undefined, historyId: undefined, manualPageCount: undefined,
           activeExamCode: '101', unsolvableReason: undefined, examOrigin: undefined,
           manualPlan: false, examNeedsRegeneration: false, examRevision: tab.examRevision + 1,
         });
@@ -579,12 +608,14 @@ export default function App({ draft }: { draft?: Draft }) {
   const askDefaults = () => {
     const tab = currentTabState, grade = activeGrade, base = createDefaultTabState(grade);
     const restructure = structureOf(tab.luat) !== structureOf(DEFAULT_LUAT);
+    const unitChanges = UNIT_KEYS.filter((key) => (config[key] ?? 'A4') !== (DEFAULT_CONFIG[key] ?? 'A4'));
     const changes = [
       tab.examTitle !== base.examTitle && `tên kỳ thi: ${base.examTitle}`,
       tab.durationMinutes !== base.durationMinutes && `thời gian: ${base.durationMinutes} phút`,
       (tab.appUiScale ?? 'standard') !== 'standard' && 'cỡ chữ: Vừa',
-      JSON.stringify(tab.luat) !== JSON.stringify(DEFAULT_LUAT) && 'cấu trúc đề: 3-4-3 (12 câu nhiều lựa chọn, 4 câu Đúng – Sai, 3 câu tự luận)',
-      tab.nangLucList.length > 0 && 'bảng năng lực: để trống',
+      restructure && 'cấu trúc đề: 3-4-3 (12 câu nhiều lựa chọn, 4 câu Đúng – Sai, 3 câu tự luận)',
+      tab.manualPageCount && 'số trang ghi trên đề: app tự đếm',
+      ...unitChanges.map((key) => `${UNIT_LABELS[key]} (mọi lớp): ${key === 'showOfficialBadge' ? 'có ghi' : DEFAULT_CONFIG[key] ?? 'A4'}`),
     ].filter(Boolean) as string[];
     if (!changes.length) { toast.info(`Cấu hình Lớp ${grade} đang ở mặc định.`); return; }
     setAsking({
@@ -597,10 +628,11 @@ export default function App({ draft }: { draft?: Draft }) {
       label: 'Khôi phục',
       run: () => {
         const tab = latestTabs.current[grade];
-        keepBackup({ grade, tab, note: `Đã khôi phục cấu hình mặc định ở Lớp ${grade}.` });
-        // Tên, thời gian, cỡ chữ, bảng năng lực không làm đổi câu hỏi nên đề giữ nguyên
+        keepBackup({ grade, tab, unit, note: `Đã khôi phục cấu hình mặc định ở Lớp ${grade}.` });
+        setUnit({});
+        // Tên, thời gian, cỡ chữ, đơn vị không làm đổi câu hỏi nên đề giữ nguyên
         const plain: GradeTabState = {
-          ...tab, examTitle: base.examTitle, durationMinutes: base.durationMinutes, appUiScale: 'standard', nangLucList: [],
+          ...tab, examTitle: base.examTitle, durationMinutes: base.durationMinutes, appUiScale: 'standard', manualPageCount: undefined,
           luat: restructure ? tab.luat : DEFAULT_LUAT,
         };
         if (restructure) setTabStates((prev) => ({ ...prev, [grade]: updateExamInputs(plain, { ...plain, luat: DEFAULT_LUAT }) }));
@@ -621,6 +653,24 @@ export default function App({ draft }: { draft?: Draft }) {
     showGrade(grade);
     setWorkspaceTab('exam');
     toast.success(`Đã mở đề ${tab.generatedQuestions.length} câu ở Lớp ${grade}.`);
+  };
+
+  /** Nạp bài từ Thư viện vào đúng môn, đúng lớp. Cùng môn thì thêm vào bài đang soạn; khác môn, hoặc đang là đề mẫu, thì thay và cho hoàn tác. */
+  const handleLoadLibrary = (topics: CurriculumTopic[], subject: string, grade: string) => {
+    const tab = latestTabs.current[grade] ?? createDefaultTabState(grade);
+    const empty = !tab.topicTitle?.trim() && !tab.learningOutcomes?.trim() && !tab.uploadedDocs.length;
+    const replace = tab.subject !== subject || empty;
+    const { count, fields } = lessonsFromLibrary(topics, replace ? { chuDeList: [] } : tab);
+    if (!count) { toast.info('Các bài này đã có trong ma trận đang soạn.'); return; }
+    if (replace && latestTabs.current[grade] && (tab.chuDeList.length || tab.uploadedDocs.length || !empty)) {
+      keepBackup({ grade, tab, note: `Đã nạp ${subject} Lớp ${grade} từ Thư viện, thay cho bài ${tab.subject} đang có ở Lớp ${grade}.` });
+    }
+    const next = { ...tab, ...fields, subject, manualPlan: false, cauList: [], unsolvableReason: undefined, ...(replace ? { uploadedDocs: [], readingPassage: '' } : {}) };
+    beforeUpload.current.delete(grade);
+    allocated.current.delete(grade);
+    setTabStates((prev) => ({ ...prev, [grade]: updateExamInputs(tab, next) }));
+    showGrade(grade);
+    toast.success(`Đã nạp ${count} bài ${subject} vào Lớp ${grade}. Đối chiếu yêu cầu cần đạt với chương trình trước khi dùng.`);
   };
 
   // Load Sample Exam (Grade 12 CV 7991 with 4 pre-shuffled codes)
@@ -883,6 +933,7 @@ export default function App({ draft }: { draft?: Draft }) {
             examNeedsRegeneration: false,
             historyId: newHistoryId(activeGrade),
             generatedQuestions: generated,
+            manualPageCount: undefined,
             shuffledCodes: autoCodes,
             shuffleOptions: AUTO_SHUFFLE,
             reviews: undefined,
@@ -972,15 +1023,11 @@ export default function App({ draft }: { draft?: Draft }) {
                 if (newCfg.gradeLevel && newCfg.gradeLevel !== gradeLevel) {
                   setGradeLevel(newCfg.gradeLevel);
                 }
+                changeSettings(newCfg);
                 updateCurrentTabState((prev) => ({
                   ...prev,
                   subject: newCfg.subject,
                   textbook: newCfg.textbook,
-                  examTitle: newCfg.examTitle,
-                  durationMinutes: newCfg.durationMinutes,
-                  schoolName: newCfg.schoolName,
-                  academicYear: newCfg.academicYear,
-                  appUiScale: newCfg.appUiScale !== undefined ? newCfg.appUiScale : prev.appUiScale,
                   topicTitle: newCfg.topicTitle !== undefined ? newCfg.topicTitle : prev.topicTitle,
                   chapter: newCfg.chapter !== undefined ? newCfg.chapter : prev.chapter,
                   knowledgeScope: newCfg.knowledgeScope !== undefined ? newCfg.knowledgeScope : prev.knowledgeScope,
@@ -1006,13 +1053,7 @@ export default function App({ draft }: { draft?: Draft }) {
                   luat: newLuat,
                 }));
               }}
-              nangLucList={currentTabState.nangLucList}
-              onChangeNangLuc={(newNangLuc) => {
-                updateCurrentTabState((prev) => ({
-                  ...prev,
-                  nangLucList: newNangLuc,
-                }));
-              }}
+              onLoadLibrary={handleLoadLibrary}
               activeGrade={activeGrade}
               availableGrades={gradeLevel === 'THPT' ? ['12', '11', '10'] : ['9', '8', '7']}
               activeTabs={activeTabs}
@@ -1048,13 +1089,13 @@ export default function App({ draft }: { draft?: Draft }) {
               chuDeList={currentTabState.chuDeList || []}
               cauList={currentTabState.cauList || []}
               luat={currentTabState.luat || DEFAULT_LUAT}
-              nangLucList={currentTabState.nangLucList || []}
               questions={currentTabState.generatedQuestions || []}
               activeTab={workspaceTab}
               onTabChange={setWorkspaceTab}
               onApplyPeriods={canApplyPeriods ? handleApplyPeriods : undefined}
               onUpdateCauList={(updated) => {
-                updateCurrentTabState((prev) => ({
+                const content = (list: CauItem[]) => JSON.stringify(list.map(({ nguon: _, ...rest }) => rest));
+                updateCurrentTabState((prev) => (content(prev.cauList) === content(updated) ? { ...prev, cauList: updated } : {
                   ...prev,
                   cauList: updated,
                   examRevision: prev.examRevision + 1,
@@ -1080,12 +1121,7 @@ export default function App({ draft }: { draft?: Draft }) {
                 setShowPrintModal(true);
               }}
               onOpenStandardExporter={openStandardExporter}
-              onConfigChange={(updated) => {
-                updateCurrentTabState((prev) => ({
-                  ...prev,
-                  appUiScale: updated.appUiScale !== undefined ? updated.appUiScale : prev.appUiScale,
-                }));
-              }}
+              onConfigChange={changeSettings}
               planReview={{
                 matrixApproved,
                 specApproved,
@@ -1153,21 +1189,20 @@ export default function App({ draft }: { draft?: Draft }) {
             cauList={currentTabState.cauList}
             onInsert={handleInsertBank}
             onDelete={library.removeFromBank}
+            onImport={library.importBank}
             onSave={(q, id) => library.saveToBank(q, library.bank.find((x) => x.id === id)?.subject ?? config.subject, library.bank.find((x) => x.id === id)?.grade ?? config.grade, id)}
           />
         )}
 
         {/* Api Key Modal */}
-        <ApiKeyModal
-          isOpen={showApiKeyModal}
+        {showApiKeyModal && <ApiKeyModal
           onClose={() => setShowApiKeyModal(false)}
           apiKey={apiKey}
           onSaveApiKey={(k) => {
-            setApiKey(k);
-            localStorage.setItem(STORAGE_KEY_API_KEY, k);
-            toast.success('Đã lưu Gemini API Key!');
+            setApiKey(k || (import.meta.env.VITE_GEMINI_API_KEY as string) || '');
+            if (k) localStorage.setItem(STORAGE_KEY_API_KEY, k); else localStorage.removeItem(STORAGE_KEY_API_KEY);
           }}
-        />
+        />}
 
         {drawing && (
           <DrawingWorkshop
@@ -1192,9 +1227,8 @@ export default function App({ draft }: { draft?: Draft }) {
         )}
 
         {/* Print Modal */}
-        {showPrintModal && (
+        {showPrintModal && (!releaseBlocked || printDocType === 'matrix' || printDocType === 'spec') && (
           <PrintPreviewModal
-            isOpen={showPrintModal && (!releaseBlocked || printDocType === 'matrix' || printDocType === 'spec')}
             onClose={() => setShowPrintModal(false)}
             docType={printDocType}
             config={config}
@@ -1213,19 +1247,12 @@ export default function App({ draft }: { draft?: Draft }) {
 
         {/* Standard Exporter Modal */}
         {showStandardExporterModal && !releaseBlocked && <StandardExamExporterModal
-          isOpen
           onClose={() => setShowStandardExporterModal(false)}
           config={config}
           questions={currentTabState.generatedQuestions}
           shuffledCodes={currentTabState.shuffledCodes || []}
           initialExamCode={currentTabState.activeExamCode || '101'}
-          onChangeConfig={(updated) => {
-            updateCurrentTabState((prev) => ({
-              ...prev,
-              pageSize: updated.pageSize,
-              appUiScale: updated.appUiScale !== undefined ? updated.appUiScale : prev.appUiScale,
-            }));
-          }}
+          onChangeConfig={changeSettings}
         />}
 
         {/* Mobile Fixed Bottom Dock for 1-Tap Touch Navigation */}

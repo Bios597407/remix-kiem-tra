@@ -1,5 +1,5 @@
 import React from 'react';
-import { ChuDeItem, CauItem, LuatConfig, NangLucItem } from '../types/exam';
+import { ChuDeItem, CauItem, LuatConfig } from '../types/exam';
 import { hoSoHtml } from '../utils/hoSoMau';
 
 const DEFAULT_LUAT: LuatConfig = {
@@ -24,7 +24,6 @@ export interface OfficialMatrixTableProps {
   cauList?: CauItem[];
   luat?: LuatConfig;
   className?: string;
-  activeCompetencies?: NangLucItem[];
   matrix?: any;
   config?: any;
 }
