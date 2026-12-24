@@ -577,7 +577,7 @@ export default function App({ draft }: { draft?: Draft }) {
   // Thẩm định đề, sửa và đổi từng câu. Mọi việc gắn với đúng khối và đúng lần dựng ma trận lúc bắt đầu.
   const [reviewBusy, setReviewBusy] = useState<{ key?: string; message: string }>();
   const [editing, setEditing] = useState('');
-  const [drawing, setDrawing] = useState(false);
+  const [drawing, setDrawing] = useState<'' | 'rieng' | 'de'>('');
   const [undo, setUndo] = useState<Record<string, { question: QuestionItem; review?: QuestionReview }>>({});
   const undoId = (key: string) => `${activeGrade}/${key}`;
   const patchExam = (grade: string, revision: number, change: (tab: GradeTabState) => Partial<GradeTabState>) => setTabStates((prev) => {
@@ -876,6 +876,7 @@ export default function App({ draft }: { draft?: Draft }) {
               onRemoveTab={handleRemoveTab}
               onGenerate={handleGenerateQuestions}
               onBuildMatrixOnly={handleBuildMatrix}
+              onOpenDrawing={() => setDrawing('rieng')}
               isGenerating={isGenerating}
               apiKey={apiKey}
               onClearOldContent={handleClearAllContent}
@@ -953,7 +954,7 @@ export default function App({ draft }: { draft?: Draft }) {
                 onKeep: (key) => patchExam(activeGrade, currentTabState.examRevision, (tab) =>
                   tab.reviews?.[key] ? { reviews: { ...tab.reviews, [key]: { ...tab.reviews[key], accepted: true } } } : {}),
                 onUndo: handleUndo,
-                onDraw: /công nghệ/i.test(config.subject) ? () => setDrawing(true) : undefined,
+                onDraw: /công nghệ/i.test(config.subject) ? () => setDrawing('de') : undefined,
               }}
               onUpdateShuffledCodes={(codes, options) => {
                 updateCurrentTabState((prev) => ({
@@ -989,12 +990,13 @@ export default function App({ draft }: { draft?: Draft }) {
 
         {drawing && (
           <DrawingWorkshop
-            questions={currentTabState.generatedQuestions}
+            forExam={drawing === 'de'}
+            questions={/công nghệ/i.test(config.subject) ? currentTabState.generatedQuestions : []}
             cauList={currentTabState.cauList}
             chuDeList={currentTabState.chuDeList}
             codes={(currentTabState.shuffledCodes ?? []).map((c) => c.code)}
             onInsert={handleInsertDrawing}
-            onClose={() => setDrawing(false)}
+            onClose={() => setDrawing('')}
           />
         )}
         {editingQuestion && editingSlot && (

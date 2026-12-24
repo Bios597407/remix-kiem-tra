@@ -1,3 +1,4 @@
+import { DraftingCompass } from 'lucide-react';
 import React, { useMemo, useState, useRef } from 'react';
 import {
   GraduationCap,
@@ -66,6 +67,7 @@ interface ConfigPanelProps {
   onRemoveTab: (grade: string) => void;
   onGenerate: () => void;
   onBuildMatrixOnly: () => void;
+  onOpenDrawing: () => void;
   isGenerating: boolean;
   apiKey?: string;
   onClearOldContent?: () => void;
@@ -94,6 +96,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   onRemoveTab,
   onGenerate,
   onBuildMatrixOnly,
+  onOpenDrawing,
   isGenerating,
   apiKey,
   onClearOldContent,
@@ -567,6 +570,15 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
 
           {/* Top Action Buttons */}
           <div className="flex flex-wrap items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={onOpenDrawing}
+              className="px-3 py-1.5 bg-gradient-to-r from-amber-500 to-orange-500 hover:from-amber-600 hover:to-orange-600 text-white rounded-lg text-xs font-black transition flex items-center gap-1.5 cursor-pointer shadow-sm"
+            >
+              <DraftingCompass className="w-3.5 h-3.5" />
+              <span>Xưởng bản vẽ cơ khí</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setShowCurriculumModal(true)}
