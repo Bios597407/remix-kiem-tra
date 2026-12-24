@@ -1,4 +1,4 @@
-import { QuestionItem, ExamConfig, CauItem, ChuDeItem, LuatConfig } from '../types/exam';
+import { QuestionItem, ExamConfig, CauItem, ChuDeItem, LuatConfig, SgkFigure } from '../types/exam';
 import { fetchGeminiWithFallback, extractTextFromGeminiResponse, DEFAULT_MODEL, safeJsonParse } from '../utils/geminiModels';
 import { normalizeExamQuestions, safeString } from '../utils/dataNormalizer';
 import { getCachedFileAsBase64 } from '../utils/memoryManager';
@@ -7,6 +7,30 @@ import { LEVEL_NAMES, LEVELS, TYPE_NAMES, TYPES, bindToSlot, examPlanError, exam
 
 export interface GenerationProgressCallback {
   (step: number, message: string): void;
+}
+
+/** Mã Gemini đang dùng: mã vừa nhập, mã đã lưu, rồi tới mã cấu hình sẵn. */
+export function resolveApiKey(apiKey?: string): string {
+  const cleanKey = (k?: string) => {
+    if (!k) return '';
+    const trimmed = k.trim();
+    if (trimmed === 'undefined' || trimmed === 'null' || trimmed === '""') return '';
+    return trimmed;
+  };
+
+  const userKey =
+    cleanKey(apiKey) ||
+    cleanKey(localStorage.getItem('exam_ai_gemini_key_v2') || '') ||
+    cleanKey(localStorage.getItem('exam_ai_gemini_key') || '') ||
+    cleanKey(localStorage.getItem('gemini_api_key') || '');
+
+  const envKey =
+    cleanKey(import.meta.env.VITE_GEMINI_API_KEY as string) ||
+    (typeof process !== 'undefined'
+      ? cleanKey(process.env?.GEMINI_API_KEY) || cleanKey(process.env?.VITE_GEMINI_API_KEY)
+      : '');
+
+  return userKey || envKey;
 }
 
 export async function generateExamQuestions(
@@ -34,26 +58,7 @@ export async function generateExamQuestions(
 
   onProgress?.(4, `Đang gọi Gemini AI (${DEFAULT_MODEL}) để biên soạn đề thi thực tế...`);
 
-  const cleanKey = (k?: string) => {
-    if (!k) return '';
-    const trimmed = k.trim();
-    if (trimmed === 'undefined' || trimmed === 'null' || trimmed === '""') return '';
-    return trimmed;
-  };
-
-  const userKey =
-    cleanKey(apiKey) ||
-    cleanKey(localStorage.getItem('exam_ai_gemini_key_v2') || '') ||
-    cleanKey(localStorage.getItem('exam_ai_gemini_key') || '') ||
-    cleanKey(localStorage.getItem('gemini_api_key') || '');
-
-  const envKey =
-    cleanKey(import.meta.env.VITE_GEMINI_API_KEY as string) ||
-    (typeof process !== 'undefined'
-      ? cleanKey(process.env?.GEMINI_API_KEY) || cleanKey(process.env?.VITE_GEMINI_API_KEY)
-      : '');
-
-  const activeApiKey = userKey || envKey;
+  const activeApiKey = resolveApiKey(apiKey);
 
   if (!activeApiKey) {
     throw new Error(
@@ -114,17 +119,21 @@ async function generateByPlan(
   const slots = examSlots(cauList);
   const done = new Map<string, QuestionItem>();
   let problems: string[] = [];
+  const figures = config.figures ?? [];
   for (let round = 0; round < 3 && done.size < slots.length; round++) {
     const missing = slots.filter((slot) => !done.has(slot.key));
     if (round) onProgress?.(5, `Đang soạn bổ sung ${missing.length} câu để đủ ma trận (lượt ${round})...`);
     const raw = await callGeminiAPI(config, apiKey, isEquivalent, missing.flatMap((slot) => slot.items), chuDeList, luat, {
-      fullPlan: cauList, written: [...done.values()].map((q) => q.question), problems,
+      fullPlan: cauList, figures: figures.filter((f) => ![...done.values()].some((q) => q.figure?.id === f.id)), written: [...done.values()].map((q) => q.question), problems,
     });
     problems = [];
     for (const [slot, question] of matchToSlots(raw, missing)) {
       if (!question) { problems.push(`${slotLabel(slot)}: chưa có trong đề`); continue; }
       try {
         const bound = bindToSlot(question, slot, chuDeList);
+        const figureId = String((question as QuestionItem & { figureId?: string }).figureId ?? '').trim();
+        bound.figure = figures.find((f) => f.id === figureId);
+        if (figureId && !bound.figure) throw new Error(`${slotLabel(slot)}: dùng hình "${figureId}" không có trong danh sách hình đã duyệt`);
         const flaw = draftFlaw(bound, [...done.values()]);
         if (flaw) throw new Error(`${slotLabel(slot)}: ${flaw}`);
         done.set(slot.key, bound);
@@ -144,7 +153,10 @@ async function generateByPlan(
 /** Lỗi máy nhận ra được theo nguyên tắc 3 và 6: nhắc tới hình không có trong đề, hoặc trùng câu đã soạn. */
 export function draftFlaw(q: QuestionItem, others: QuestionItem[]): string | undefined {
   const text = [q.passage, q.question, ...(q.subItems ?? []).map((s) => s.statement)].filter(Boolean).join('\n');
-  if (/(?:quan sát|dựa vào|xem|nhìn|theo|trong|ở|như|cho)\s+(?:các\s+)?(?:hình(?:\s+(?:vẽ|ảnh))?|sơ đồ|đồ thị|biểu đồ|bản vẽ)\s+(?:bên|dưới|sau|trên(?=\s*[,.:;?]|\s+(?:đây|và))|kèm|\d)/iu.test(text)) {
+  if (q.figure) {
+    if (others.some((o) => o.figure?.id === q.figure!.id)) return 'dùng lại hình của câu khác';
+    if (!/hình|sơ đồ|đồ thị|biểu đồ|bản vẽ|bảng/iu.test(text)) return 'có kèm hình nhưng câu hỏi không dùng tới hình';
+  } else if (/(?:quan sát|dựa vào|xem|nhìn|theo|trong|ở|như|cho)\s+(?:các\s+)?(?:hình(?:\s+(?:vẽ|ảnh))?|sơ đồ|đồ thị|biểu đồ|bản vẽ)\s+(?:bên|dưới|sau|trên(?=\s*[,.:;?]|\s+(?:đây|và))|kèm|\d)/iu.test(text)) {
     return 'nhắc tới hình nhưng đề không có hình, phải ghi dữ kiện thành lời';
   }
   const key = (x: QuestionItem) => [x.question, ...(x.options ?? []), ...(x.subItems ?? []).map((s) => s.statement)].join('|').toLowerCase().replace(/\s+/g, ' ');
@@ -213,7 +225,7 @@ export function translateErrorToVietnamese(errorText: string): string {
 }
 
 /** 6 nguyên tắc ra đề của giáo viên. Bắt buộc với mọi lượt soạn, kể cả lượt viết bổ sung. */
-export function examPrinciples(subject: string, grade: string): string {
+export function examPrinciples(subject: string, grade: string, hasFigures = false): string {
   const technology = /công nghệ/i.test(subject);
   const context = technology && grade === '11' ? 'sản xuất cơ khí thực tế (xưởng, máy, phôi, chi tiết, bản vẽ, an toàn lao động)'
     : technology ? 'sản xuất, kĩ thuật thực tế đúng với nội dung bài' : 'thực tế đúng với nội dung bài';
@@ -221,7 +233,9 @@ export function examPrinciples(subject: string, grade: string): string {
 === 6 NGUYÊN TẮC RA ĐỀ CỦA GIÁO VIÊN (LUẬT CỨNG, KHÔNG ĐƯỢC BỎ SÓT) ===
 1. BÁM SÁCH VÀ CÓ MỞ RỘNG: bám sát kiến thức, hình ảnh, hoạt động trong SGK và tài liệu giáo viên cung cấp. Đồng thời BẮT BUỘC có nội dung mở rộng ngoài SGK: dùng tình huống, sản phẩm, số liệu mới nhưng vẫn đo đúng YCCĐ của vị trí câu và giải được bằng kiến thức đã học.
 2. ƯU TIÊN TÌNH HUỐNG hơn học thuộc: đặt câu hỏi trong tình huống ${context}. Hạn chế câu chỉ hỏi lại định nghĩa. Tình huống phải hợp lí về kĩ thuật, không hư cấu.
-3. KHAI THÁC DỮ LIỆU CÓ CĂN CỨ: dùng thông tin từ hình, sơ đồ, bảng dữ liệu, đồ thị của tài liệu; học sinh phải đọc và xử lí dữ liệu mới trả lời được. Đề xuất ra KHÔNG kèm hình, nên phải ghi đủ dữ kiện thành lời hoặc từng dòng số liệu ngay trong câu; CẤM viết "quan sát hình bên", "theo đồ thị sau" khi không có hình. Không bịa số trang, số hiệu hình hay nguồn.
+3. KHAI THÁC DỮ LIỆU CÓ CĂN CỨ: dùng thông tin từ hình, sơ đồ, bảng dữ liệu, đồ thị của tài liệu; học sinh phải đọc và xử lí dữ liệu mới trả lời được. ${hasFigures
+    ? 'CHỈ được dùng hình trong DANH SÁCH HÌNH ĐÃ DUYỆT (gửi kèm bên dưới). Câu không gắn "figureId" thì phải ghi đủ dữ kiện thành lời và CẤM nhắc tới hình.'
+    : 'Đề xuất ra KHÔNG kèm hình, nên phải ghi đủ dữ kiện thành lời hoặc từng dòng số liệu ngay trong câu; CẤM viết "quan sát hình bên", "theo đồ thị sau" khi không có hình.'} Không bịa số trang, số hiệu hình hay nguồn.
 4. PHÂN TẦNG HỌC SINH: câu mức Biết để học sinh trung bình làm được; câu mức Hiểu để học sinh khá thể hiện hiểu bản chất; câu mức Vận dụng để học sinh giỏi thể hiện tư duy.
 5. PHÂN HOÁ BẰNG TƯ DUY, KHÔNG ĐÁNH ĐỐ CÂU CHỮ: câu Vận dụng khó vì phải phân tích, so sánh, lập luận nhiều bước hoặc xử lí tình huống mới. Không gài bẫy từ ngữ, không phủ định kép, không phương án nhiễu vô lí; mỗi phương án nhiễu ứng với một sai lầm thật của học sinh.
 6. KIỂM TRÙNG LẶP VÀ MỨC NHẬN THỨC trước khi trả kết quả: không có hai câu hỏi cùng một ý; không câu nào lộ đáp án câu khác. Tự giải lại từng câu, chỉ một đáp án đúng. Đối chiếu mức nhận thức THỰC TẾ của câu với mức ghi trong ma trận: câu chỉ cần nhớ lại thì không phải Vận dụng. Câu nào chưa đạt thì viết lại rồi mới trả JSON.
@@ -236,7 +250,7 @@ async function callGeminiAPI(
   cauList?: CauItem[],
   chuDeList?: ChuDeItem[],
   luat?: LuatConfig,
-  progress?: { fullPlan: CauItem[]; written: string[]; problems: string[] },
+  progress?: { fullPlan: CauItem[]; figures: SgkFigure[]; written: string[]; problems: string[] },
 ): Promise<QuestionItem[]> {
   const p1 = cauList && cauList.length > 0 ? cauList.filter(c => c.dang === 'NLC').length : (luat?.nlcCount ?? config.sectionCounts.part1 ?? 12);
   const p2 = cauList && cauList.length > 0 ? new Set(cauList.filter(c => c.dang === 'DS').map(c => c.cauSo || 1)).size : (luat?.dsCount ?? config.sectionCounts.part2 ?? 4);
@@ -262,7 +276,7 @@ async function callGeminiAPI(
       referenceContext += `\n${label}\n`;
       
       // For text-based docs (DOCX, TXT), use the pre-extracted content
-      if (doc.content && !doc.name.toLowerCase().endsWith('.pdf') && !doc.mimeType?.startsWith('image/')) {
+      if (doc.content && !/\.(pdf|png|jpe?g|webp)$/i.test(doc.name) && !doc.mimeType?.startsWith('image/')) {
         referenceContext += `${doc.content}\n`;
       } else {
         referenceContext += `(Xem dữ liệu binary/image đính kèm cho file này)\n`;
@@ -386,6 +400,16 @@ TỰ LUẬN THEO TỪNG Ý (chỉ áp dụng part4):
 ${essayGroups.map(group => group.map(position => `${position.y}) ${position.id}`).join(', ')).join('\n')}
 ` : '';
 
+  const figures = progress?.figures ?? [];
+  const figureRules = figures.length ? `
+=== DANH SÁCH HÌNH SGK ĐÃ DUYỆT (ảnh gửi kèm, trước mỗi ảnh có nhãn mã hình) ===
+${figures.map((f) => `- figureId "${f.id}"${f.label ? `: ${f.label}` : ''}${f.caption ? ` – ${f.caption}` : ''}`).join('\n')}
+- Câu dùng hình phải ghi "figureId" đúng mã trên. Hệ thống in hình đó NGAY DƯỚI câu dẫn, KHÔNG in số hiệu và chú thích của sách; trong câu gọi là "hình dưới đây".
+- Mỗi hình dùng cho nhiều nhất MỘT câu. Cố gắng dùng hết các hình, mỗi hình đặt vào vị trí có nội dung và YCCĐ phù hợp; hình không phù hợp với vị trí nào thì bỏ qua.
+- Câu phải cần QUAN SÁT hình mới trả lời được. Chỉ hỏi điều nhìn rõ trong ảnh gửi kèm; kích thước, chữ mờ không đọc chắc thì không hỏi.
+- Nếu chữ trong hình đã ghi sẵn đáp án thì hỏi điều khác.
+` : '';
+
   // Master Prompt
   const prompt = `Bạn là Chuyên gia Khảo thí và Đo lường Giáo dục hàng đầu của Bộ Giáo dục & Đào tạo Việt Nam.
 ${referenceContext}
@@ -400,7 +424,8 @@ ${noDocumentInstruction}
 
 ${tierPromptRules}
 
-${examPrinciples(subject, String(config.grade))}
+${examPrinciples(subject, String(config.grade), figures.length > 0)}
+${figureRules}
 ${questionBlueprint}
 ${essayJsonInstruction}
 
@@ -413,7 +438,7 @@ CẤU TRÚC SỐ LƯỢNG CÂU BẮT BUỘC (PHẢI KHỚP 100%):
 YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
 [
   {
-    "positionId": "NLC1",
+    "positionId": "NLC1",${figures.length ? '\n    "figureId": "mã hình nếu câu dùng hình, không dùng thì bỏ trường này",' : ''}
     "question": "Nội dung câu hỏi rõ ràng, sư phạm, chuẩn mực...",
     "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
     "correctAnswer": "A",
@@ -438,6 +463,7 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
 `;
 
   requestParts.unshift({ text: prompt });
+  figures.forEach((f) => requestParts.push({ text: `HÌNH figureId "${f.id}"` }, { inlineData: { mimeType: 'image/jpeg', data: f.dataUrl.split(',')[1] } }));
 
   const { data } = await fetchGeminiWithFallback(
     { contents: [{ parts: requestParts }] },

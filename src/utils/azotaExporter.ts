@@ -1,5 +1,9 @@
 import { QuestionItem, ExamConfig } from '../types/exam';
 
+/** Dạng chữ không mang được hình: ghi rõ để giáo viên thêm hình trên hệ thống thi. */
+const noteFigures = (questions: QuestionItem[]) => questions.map((q) =>
+  (q.figure ? { ...q, question: `${q.question} (Câu có hình${q.figure.label ? ` – ${q.figure.label} trong SGK` : ''}, lấy từ bản Word)` } : q));
+
 /**
  * Xuất đề kiểm tra sang cú pháp chuẩn Azota
  * Azota nhận dạng qua:
@@ -7,7 +11,8 @@ import { QuestionItem, ExamConfig } from '../types/exam';
  * - Các phương án "A. ...", "*B. ..." (dấu * trước phương án đúng)
  * - "Lời giải: ..."
  */
-export function exportToAzotaFormat(questions: QuestionItem[], config: ExamConfig): string {
+export function exportToAzotaFormat(items: QuestionItem[], config: ExamConfig): string {
+  const questions = noteFigures(items);
   let output = `[<br>]\n`;
   output += `TRƯỜNG: ${config.schoolName || 'SỞ GIÁO DỤC VÀ ĐÀO TẠO'}\n`;
   output += `ĐỀ THI: ${config.examTitle || 'ĐỀ KIỂM TRA ĐỊNH KỲ'}\n`;
@@ -79,7 +84,8 @@ export function exportToAzotaFormat(questions: QuestionItem[], config: ExamConfi
 /**
  * Xuất sang định dạng bảng K12Online (Copy dán vào Excel / K12Online Question Importer)
  */
-export function exportToK12OnlineTSV(questions: QuestionItem[]): string {
+export function exportToK12OnlineTSV(items: QuestionItem[]): string {
+  const questions = noteFigures(items);
   const headers = [
     'STT',
     'Loại câu hỏi',
@@ -132,7 +138,8 @@ export function exportToK12OnlineTSV(questions: QuestionItem[]): string {
 /**
  * Xuất dạng văn bản sạch cho Google Forms / Quizizz
  */
-export function exportToGoogleFormsFormat(questions: QuestionItem[]): string {
+export function exportToGoogleFormsFormat(items: QuestionItem[]): string {
+  const questions = noteFigures(items);
   let output = '';
   questions.forEach((q, idx) => {
     output += `${idx + 1}. ${q.question}\n`;

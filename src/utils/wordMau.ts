@@ -131,6 +131,36 @@ export function addText(p: Element, sampleRun: Element, value: string) {
   plain(source.slice(at));
 }
 
+/* ---------- Hình ---------- */
+const DRAWING = 'http://schemas.openxmlformats.org/drawingml/2006';
+const imagesOf = new WeakMap<Document, Map<string, string>>();     // rId → dataUrl (JPEG)
+
+/** Thêm hình vào đoạn: giữ tỉ lệ, in ở 150 điểm/inch, không quá 9,5 × 6,5 cm (hình dài như sơ đồ khối: rộng tới 15 cm). */
+export function addImage(p: Element, image: { dataUrl: string; width: number; height: number; label?: string }) {
+  const doc = p.ownerDocument;
+  const images = imagesOf.get(doc) ?? new Map<string, string>();
+  imagesOf.set(doc, images);
+  const n = images.size + 1;
+  images.set(`rIdHinh${n}`, image.dataUrl);
+  const maxWidth = image.width > image.height * 3.5 ? 15 : 9.5;
+  const cm = Math.min(2.54 / 150, maxWidth / image.width, 6.5 / image.height);
+  const [cx, cy] = [image.width, image.height].map((v) => Math.round(v * cm * 360000));
+  const name = esc(image.label || `Hình ${n}`);
+  const xml = `<w:r xmlns:w="${W}"><w:drawing><wp:inline xmlns:wp="${DRAWING}/wordprocessingDrawing" distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${cx}" cy="${cy}"/><wp:docPr id="${1000 + n}" name="Hinh ${n}" descr="${name}"/><a:graphic xmlns:a="${DRAWING}/main"><a:graphicData uri="${DRAWING}/picture"><pic:pic xmlns:pic="${DRAWING}/picture"><pic:nvPicPr><pic:cNvPr id="${n}" name="hinh${n}.jpg"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" r:embed="rIdHinh${n}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="${cx}" cy="${cy}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r>`;
+  p.appendChild(doc.importNode(new DOMParser().parseFromString(xml, 'application/xml').documentElement, true));
+}
+
+const descendant = (el: Element, name: string) => Array.from(el.getElementsByTagName('*')).find((x) => x.localName === name);
+/** Chiều cao (twip) của hình trong đoạn, 0 nếu không có hình. */
+export const imageHeight = (p: Element) => Number(descendant(p, 'extent')?.getAttribute('cy') ?? 0) / 635;
+
+function imageHtml(drawing: Element): string {
+  const id = descendant(drawing, 'blip')?.getAttribute('r:embed') ?? '';
+  const extent = descendant(drawing, 'extent');
+  const src = imagesOf.get(drawing.ownerDocument)?.get(id) ?? '';
+  return `<img src="${esc(src)}" alt="${esc(descendant(drawing, 'docPr')?.getAttribute('descr') ?? '')}" style="display:inline-block;width:${Number(extent?.getAttribute('cx')) / 360000}cm;max-width:100%;height:auto">`;
+}
+
 /* ---------- Hiển thị XML Word thành HTML ---------- */
 const pt = (twips: string) => (Number(twips) || 0) / 20;
 
@@ -150,7 +180,7 @@ export function paragraphHtml(p: Element): string {
     if (r.localName !== 'r') return '';
     const rPr = child(r, 'rPr');
     let html = Array.from(r.children).map((x) =>
-      x.localName === 't' ? esc(x.textContent || '') : x.localName === 'br' && attr(x, 'type') !== 'page' ? '<br>' : x.localName === 'tab' ? '\t' : '').join('');
+      x.localName === 't' ? esc(x.textContent || '') : x.localName === 'br' && attr(x, 'type') !== 'page' ? '<br>' : x.localName === 'tab' ? '\t' : x.localName === 'drawing' ? imageHtml(x) : '').join('');
     if (!html || html === '\t' || html === '<br>') return html;
     const on = (name: string) => !!child(rPr, name) && val(child(rPr, name)) !== '0';
     if (val(child(rPr, 'vertAlign')) === 'superscript') html = `<sup>${html}</sup>`;
@@ -209,6 +239,22 @@ export function bodyHtml(doc: Document, minTableWidth = 0): string {
 export async function docxBlob(templateUrl: string, doc: Document): Promise<Blob> {
   const zip = await JSZip.loadAsync(await (await fetch(templateUrl)).arrayBuffer());
   zip.file('word/document.xml', new XMLSerializer().serializeToString(doc));
+  const images = imagesOf.get(doc);
+  if (images?.size) {
+    const edit = async (path: string, end: string, added: string) => {
+      const xml = await zip.file(path)!.async('string');
+      zip.file(path, xml.replace(end, added + end));
+    };
+    let rels = '';
+    images.forEach((dataUrl, id) => {
+      const file = `media/${id}.jpg`;
+      zip.file(`word/${file}`, dataUrl.split(',')[1], { base64: true, createFolders: false });
+      rels += `<Relationship Id="${id}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="${file}"/>`;
+    });
+    await edit('word/_rels/document.xml.rels', '</Relationships>', rels);
+    const types = await zip.file('[Content_Types].xml')!.async('string');
+    if (!/Extension="jpg"/i.test(types)) zip.file('[Content_Types].xml', types.replace(/(<Types[^>]*>)/, '$1<Default Extension="jpg" ContentType="image/jpeg"/>'));
+  }
   return zip.generateAsync({ type: 'blob', mimeType: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document' });
 }
 

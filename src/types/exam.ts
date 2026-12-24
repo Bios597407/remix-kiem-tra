@@ -123,8 +123,24 @@ export interface RubricStep {
   detail: string;
 }
 
+/** Hình cắt từ SGK/tài liệu giáo viên tải lên. */
+export interface SgkFigure {
+  id: string;
+  docId: string;
+  docName: string;
+  page: number;              // 0 = hình nhúng trong file Word
+  box: [number, number, number, number]; // [trên, trái, dưới, phải] thang 0–1000 của trang
+  label: string;             // Số hiệu trong sách (VD: Hình 3.2)
+  caption: string;
+  approved: boolean;         // Chỉ hình giáo viên đã duyệt mới được đưa vào đề
+  dataUrl: string;           // Ảnh JPEG
+  width: number;
+  height: number;
+}
+
 export interface QuestionItem {
   id: string;
+  figure?: SgkFigure;        // Hình in dưới câu dẫn
   planId?: string;           // Vị trí trong ma trận (VD: NLC1, DS2, TL3)
   part: 'part1' | 'part2' | 'part3' | 'part4';
   partTitle?: string;
@@ -257,6 +273,7 @@ export interface ExamConfig {
   
   // Storage for multi-doc analysis
   uploadedDocs: UploadedDocItem[];
+  figures?: SgkFigure[];     // Hình đã duyệt, được phép dùng trong đề
 
   // Non-optional required sectionCounts for backwards compatibility
   sectionCounts: {

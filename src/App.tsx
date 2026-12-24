@@ -19,6 +19,7 @@ import {
   ChuDeItem,
   LuatConfig,
   NangLucItem,
+  SgkFigure,
   CauItem,
   GradeTabState,
 } from './types/exam';
@@ -32,6 +33,8 @@ import { runCv7991Audit } from './utils/cv7991Audit';
 import { initializeAndClearModelCache } from './utils/geminiModels';
 import { downloadStandaloneSingleFileHtml } from './utils/singleFileBundle';
 import { releaseCachedFile } from './utils/memoryManager';
+import { figureDocs } from './services/sgkFigures';
+import FigureLibrary from './components/FigureLibrary';
 import {
   SAMPLE_CHUDE_LIST,
   SAMPLE_QUESTIONS_CV7991,
@@ -185,6 +188,13 @@ export default function App() {
   // Get active tab state with guaranteed safe fallbacks
   const currentTabState = tabStates[activeGrade] || createDefaultTabState(activeGrade);
 
+  // Hình SGK đi theo tài liệu, nên chuyển tài liệu sang khối khác thì hình đi theo
+  const [allFigures, setAllFigures] = useState<SgkFigure[]>([]);
+  const tabFigures = useMemo(() => {
+    const ids = new Set((currentTabState.uploadedDocs || []).map((d) => d.id));
+    return allFigures.filter((f) => ids.has(f.docId));
+  }, [allFigures, currentTabState.uploadedDocs]);
+
   // Construct active ExamConfig
   const config: ExamConfig = useMemo(() => {
     return {
@@ -204,6 +214,7 @@ export default function App() {
       luat: currentTabState.luat || DEFAULT_LUAT,
       nangLuc: currentTabState.nangLucList || [],
       uploadedDocs: currentTabState.uploadedDocs || [],
+      figures: tabFigures.filter((f) => f.approved),
       sectionCounts: {
         part1: currentTabState.luat?.nlcCount ?? 12,
         part2: currentTabState.luat?.dsCount ?? 4,
@@ -211,7 +222,7 @@ export default function App() {
         part4: currentTabState.luat?.tlCount ?? 3,
       },
     };
-  }, [gradeLevel, activeGrade, currentTabState]);
+  }, [gradeLevel, activeGrade, currentTabState, tabFigures]);
 
   // Sync Global Display Font Scale (16px / 18px / 20px) to Root HTML Element
   useEffect(() => {
@@ -563,6 +574,10 @@ export default function App() {
 
       if (latestGrade.current === activeGrade) setWorkspaceTab('exam');
       toast.success(`🎉 Đã sinh thành công ${generated.length} câu hỏi và tự động tạo 4 mã đề (101, 102, 103, 104) chuẩn CV 7991!`);
+      const unused = (config.figures ?? []).filter((f) => !generated.some((q) => q.figure?.id === f.id));
+      if (config.figures?.length) {
+        toast.info(`Đề dùng ${config.figures.length - unused.length}/${config.figures.length} hình đã duyệt.${unused.length ? ` Chưa dùng: ${unused.map((f) => f.label || `hình trang ${f.page}`).join(', ')}.` : ''}`);
+      }
     } catch (err: any) {
       console.error('Generate error:', err);
       toast.error(`Lỗi sinh đề: ${err.message}`);
@@ -693,6 +708,10 @@ export default function App() {
           )}
 
           {/* Bottom Section: Full-Width Workspace underneath */}
+          {figureDocs(currentTabState.uploadedDocs).length > 0 && (
+            <FigureLibrary docs={currentTabState.uploadedDocs} figures={tabFigures} apiKey={apiKey} onChange={setAllFigures} />
+          )}
+
           <section id="workspace-section" className="w-full">
             <Workspace
               config={config}

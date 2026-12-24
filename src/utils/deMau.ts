@@ -6,7 +6,7 @@
 import templateXml from '../assets/de-kiem-tra-mau.xml?raw';
 import templateUrl from '../assets/de-kiem-tra-mau.docx?url';
 import type { ExamConfig, QuestionItem } from '../types/exam';
-import { W, addText, attr, bodyHtml, child, docxBlob, kids, saveBlob, sum, textOf } from './wordMau';
+import { W, addImage, addText, attr, bodyHtml, child, docxBlob, imageHeight, kids, saveBlob, sum, textOf } from './wordMau';
 
 export type PhanDe = 'full' | 'examOnly' | 'answersOnly';
 
@@ -76,6 +76,22 @@ export function buildDeDocument(config: ExamConfig, questions: QuestionItem[], e
     const [a, b] = [runsOf(sample)[0], runsOf(sample)[1]];
     out.push(keep(note && b ? para(sample, [a, title], [b, `\n${note}`]) : para(sample, [a, title])));
   };
+  const centre = (p: Element) => {      // canh giữa thật, thay cho cách canh bằng dấu cách ở đầu đề của mẫu
+    const pPr = child(p, 'pPr')!;
+    const jc = doc.createElementNS(W, 'w:jc');
+    jc.setAttributeNS(W, 'w:val', 'center');
+    const ind = child(pPr, 'ind');
+    if (ind) pPr.removeChild(ind);
+    pPr.insertBefore(jc, child(pPr, 'rPr') ?? null);
+    return p;
+  };
+  /** Hình của câu: một đoạn riêng, canh giữa, ngay dưới câu dẫn. */
+  const picture = (q: QuestionItem, sample: Element, followed: boolean) => {
+    if (!q.figure) return;
+    const p = centre(para(sample));
+    addImage(p, q.figure);
+    out.push(followed ? keep(p) : p);
+  };
   const stem = (q: QuestionItem) => (q.passage?.trim() ? `${q.passage.trim()}\n${q.question.trim()}` : q.question.trim());
 
   /* ===== PHẦN 1: ĐỀ KIỂM TRA ===== */
@@ -88,6 +104,7 @@ export function buildDeDocument(config: ExamConfig, questions: QuestionItem[], e
       const [rNo, rText] = runsOf(pQ);
       mcq.forEach((q, i) => {
         out.push(keep(para(pQ, [rNo, `Câu ${i + 1}. `], [rText, stem(q)])));
+        picture(q, pAB, true);
         const o = (q.options ?? []).map((x, k) => `${'ABCD'[k]}. ${x.replace(/^\s*(?:[A-D][.:)]\s*)+/u, '').trim()}`);
         const twoColumns = o.length === 4 && o.every((x, k) => textWidth(x) < (k % 2 ? 9936 - TAB : TAB - 288) - 100 && !x.includes('\n'));
         const run = runsOf(pAB)[0];
@@ -114,6 +131,7 @@ export function buildDeDocument(config: ExamConfig, questions: QuestionItem[], e
       const [pQ, pSub] = [all[iDs + 1], all[iDs + 2]];
       ds.forEach((q, i) => {
         out.push(keep(para(pQ, [runsOf(pQ)[0], `Câu ${i + 1}. `], [runsOf(pQ)[1], stem(q)])));
+        picture(q, pSub, true);
         (q.subItems ?? []).forEach((s) => out.push(para(pSub, [runsOf(pSub)[0], `${s.label}) `], [runsOf(pSub)[1], s.statement.trim()])));
       });
     }
@@ -121,7 +139,11 @@ export function buildDeDocument(config: ExamConfig, questions: QuestionItem[], e
       heading(all[iDs], `${no(tln)}. PHẦN TRẮC NGHIỆM TRẢ LỜI NGẮN (${points(tln)} điểm)`,
         `Thí sinh trả lời từ Câu 1 đến Câu ${tln.length}.`);
       const pQ = all[iDs + 1];
-      tln.forEach((q, i) => out.push(para(pQ, [runsOf(pQ)[0], `Câu ${i + 1}. `], [runsOf(pQ)[1], stem(q)])));
+      tln.forEach((q, i) => {
+        const p = para(pQ, [runsOf(pQ)[0], `Câu ${i + 1}. `], [runsOf(pQ)[1], stem(q)]);
+        out.push(q.figure ? keep(p) : p);
+        picture(q, pQ, false);
+      });
     }
     if (tl.length) {
       heading(all[iTl], `${no(tl)}. PHẦN TỰ LUẬN (${points(tl)} điểm)`);
@@ -134,7 +156,9 @@ export function buildDeDocument(config: ExamConfig, questions: QuestionItem[], e
           const p = m && point.get(m[1]);
           return p ? `${m![1]}) (${fmt(p)} điểm) ${m![2]}` : line;
         }).join('\n');
-        out.push(para(pQ, [rNo, `Câu ${i + 1} (${fmt(q.score)} điểm). `], [rText, text]));
+        const p = para(pQ, [rNo, `Câu ${i + 1} (${fmt(q.score)} điểm). `], [rText, text]);
+        out.push(q.figure ? keep(p) : p);
+        picture(q, pQ, false);
       });
     }
     out.push(all[iEnd - 1], all[iEnd], all[iEnd + 1]);
@@ -243,13 +267,6 @@ export function buildDeDocument(config: ExamConfig, questions: QuestionItem[], e
   if (official) unitLines.push([unitRuns[2], '\n'], [unitRuns[3], 'ĐỀ CHÍNH THỨC']);
   left.replaceChild(para(pUnit, ...unitLines), pUnit);
 
-  const centre = (p: Element) => {      // mẫu canh giữa bằng dấu cách; canh giữa thật để tên kỳ thi dài ngắn đều cân
-    const pPr = child(p, 'pPr')!;
-    const jc = doc.createElementNS(W, 'w:jc');
-    jc.setAttributeNS(W, 'w:val', 'center');
-    pPr.insertBefore(jc, child(pPr, 'rPr') ?? null);
-    return p;
-  };
   const [pTitle, pTime] = kids(right, 'p');
   const bold = runsOf(pTitle)[0];
   const subject = (config.customSubject || config.subject).trim();
@@ -299,7 +316,7 @@ function height(el: Element): number {
   const twoColumns = !!child(pPr, 'tabs');
   const lines = twoColumns ? 1 : sum(text.split('\n').map((t) => Math.max(1, Math.ceil(textWidth(t) / width))));
   const tall = Array.from(el.getElementsByTagName('*')).filter((x) => x.localName === 'f').length ? 260 : 0;
-  return lines * 262 + tall + (Number(attr(gap, 'before')) || 0) + (Number(attr(gap, 'after')) || 0);
+  return Math.max(lines * 262, imageHeight(el)) + tall + (Number(attr(gap, 'before')) || 0) + (Number(attr(gap, 'after')) || 0);
 }
 
 export const deHtml = (config: ExamConfig, questions: QuestionItem[], examCode: string, phan: PhanDe = 'full') =>
