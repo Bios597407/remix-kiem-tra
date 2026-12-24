@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useMemo, useState, useRef } from 'react';
 import {
   GraduationCap,
   BookOpen,
@@ -29,6 +29,7 @@ import {
 import { extractTextFromFile } from '../utils/fileParser';
 import { useToast } from './Toast';
 import { extractStructuredContentFromDocs } from '../services/lessonAnalyzer';
+import { lessonGaps } from '../utils/lessons';
 import { cacheFileObject, releaseCachedFile } from '../utils/memoryManager';
 import { CurriculumStandardModal } from './CurriculumStandardModal';
 import { CurriculumTopic } from '../data/curriculumStandards';
@@ -254,9 +255,9 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       const outcomes: string[] = [];
 
       chuDeList.forEach((cd) => {
-        if (!chapters.includes(cd.ten)) chapters.push(cd.ten);
         cd.noiDung.forEach((nd) => {
           topics.push(nd.ten);
+          if (chuDeList.length > 1 || !chapters.length) chapters.push(cd.ten);
           outcomes.push(`[${nd.ten}]`);
           nd.yccd.forEach((y) => {
             const levelLabel = y.mucToiDa === 'VanDung' ? 'Vận dụng' : y.mucToiDa === 'Hieu' ? 'Hiểu' : 'Biết';
@@ -408,6 +409,9 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
   const [currentFileProgress, setCurrentFileProgress] = useState<number>(0);
   const [completedFileIndices, setCompletedFileIndices] = useState<number[]>([]);
 
+  const gaps = useMemo(() => lessonGaps({ topicTitle: config.topicTitle, learningOutcomes: config.learningOutcomes }),
+    [config.topicTitle, config.learningOutcomes]);
+
   const handleAnalyzeDocs = async (docsToAnalyze = config.uploadedDocs) => {
     if (!docsToAnalyze || docsToAnalyze.length === 0) {
       toast.info('Vui lòng tải lên tài liệu học tập trước khi phân tích!');
@@ -454,7 +458,9 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       );
 
       const topicLines = result.chuDeList.flatMap((cd) => cd.noiDung.map((nd) => nd.ten)).join('\n');
-      const chapterLines = Array.from(new Set(result.chuDeList.map((cd) => cd.ten))).join('\n');
+      // Nhiều chương thì ghi chương cho từng bài, để dựng lại ma trận không báo lệch số dòng
+      const chapterLines = (result.chuDeList.length > 1
+        ? result.chuDeList.flatMap((cd) => cd.noiDung.map(() => cd.ten)) : result.chuDeList.map((cd) => cd.ten)).join('\n');
       
       const structuredOutcomes = result.chuDeList
         .flatMap((cd) =>
@@ -500,6 +506,8 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       }
 
       toast.success(`🎉 AI đã nhận diện thành công: Môn "${result.mon}" • Bộ sách "${result.textbook}"! Đã đồng bộ vào Thông tin kỳ thi.`);
+      const gaps = lessonGaps({ topicTitle: result.rawTopicsStr, learningOutcomes: structuredOutcomes });
+      if (gaps.length) toast.info(`Tài liệu chưa có đủ yêu cầu cần đạt ở ${gaps.length} bài. App không tự điền; xem danh sách dưới ô Yêu cầu cần đạt.`);
     } catch (err: any) {
       console.error('Analyze error:', err);
       toast.error(`Lỗi phân tích: ${err.message}`);
@@ -1204,6 +1212,20 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                 <p id="manual-yccd-format" className="text-[11px] text-slate-600">
                   Ghi [Tên bài] rồi nhóm theo Biết, Hiểu, Vận dụng. Nếu đã chốt vị trí, ghi cuối mỗi dòng như (I.1) hoặc (II.1a).
                 </p>
+                {gaps.length > 0 && (
+                  <div role="status" data-testid="yccd-gaps" className="mt-1.5 rounded-lg border border-amber-300 bg-amber-50 px-2.5 py-2 text-[11px] text-amber-900">
+                    <p className="font-bold">Còn thiếu yêu cầu cần đạt (app không tự điền):</p>
+                    <ul className="list-disc pl-4">
+                      {gaps.map((g) => (
+                        <li key={g.ten}>
+                          {g.ten}: {g.missing.length ? `chưa có mức ${g.missing.join(', ')}` : 'đủ ba mức'}
+                          {g.fillers > 0 && `; có ${g.fillers} câu chung chung do bản app cũ tự chế, cần thay bằng yêu cầu thật`}
+                        </li>
+                      ))}
+                    </ul>
+                    <p>Bài thiếu mức nào thì ma trận tránh đặt câu mức đó vào bài ấy. Muốn hỏi thì bổ sung vào ô trên.</p>
+                  </div>
+                )}
               </div>
 
               {/* Column 3: Dán nội dung bài học hoặc ngữ liệu đọc hiểu */}

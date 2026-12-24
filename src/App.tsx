@@ -9,6 +9,7 @@ import QuestionBankModal from './components/QuestionBankModal';
 import ExamHistoryModal from './components/ExamHistoryModal';
 import PrintPreviewModal from './components/PrintPreviewModal';
 import StandardExamExporterModal from './components/StandardExamExporterModal';
+import EditQuestionModal from './components/EditQuestionModal';
 import { useToast } from './components/Toast';
 import ErrorBoundary from './components/ErrorBoundary';
 
@@ -24,8 +25,9 @@ import {
   GradeTabState,
 } from './types/exam';
 
-import { generateExamQuestions } from './services/aiGenerator';
-import { bindToSlot, examPlanError, examSlots } from './utils/examPlan';
+import { draftFlaw, generateExamQuestions, rewriteQuestion } from './services/aiGenerator';
+import { openReview, reviewExam, type QuestionReview } from './services/examReview';
+import { bindToSlot, examPlanError, examSlots, slotLabel } from './utils/examPlan';
 import { essayReleaseError } from './utils/essayAssessment';
 import { generateCauAllocation } from './utils/cv7991Engine';
 import { TEACHER_POSITION, buildManualAssessmentPlan } from './utils/manualAssessmentPlan';
@@ -49,6 +51,8 @@ function getSystemAcademicYear(): string {
   const month = now.getMonth() + 1;
   return month >= 9 ? `${year} - ${year + 1}` : `${year - 1} - ${year}`;
 }
+
+const AUTO_SHUFFLE = { variantCount: 4, namingPreset: '101' } as const;
 
 const DEFAULT_LUAT: LuatConfig = {
   nlcCount: 12,
@@ -155,6 +159,7 @@ function updateExamInputs(previous: GradeTabState, next: GradeTabState): GradeTa
     examNeedsRegeneration: previous.examNeedsRegeneration || hadExam,
     generatedQuestions: [],
     shuffledCodes: [],
+    reviews: undefined,
     activeExamCode: '101',
   };
 }
@@ -566,6 +571,103 @@ export default function App({ draft }: { draft?: Draft }) {
     updateCurrentTabState((tab) => ({ ...tab, approvedSpecRevision: tab.examRevision }));
   };
 
+  // Thẩm định đề, sửa và đổi từng câu. Mọi việc gắn với đúng khối và đúng lần dựng ma trận lúc bắt đầu.
+  const [reviewBusy, setReviewBusy] = useState<{ key?: string; message: string }>();
+  const [editing, setEditing] = useState('');
+  const [undo, setUndo] = useState<Record<string, { question: QuestionItem; review?: QuestionReview }>>({});
+  const undoId = (key: string) => `${activeGrade}/${key}`;
+  const patchExam = (grade: string, revision: number, change: (tab: GradeTabState) => Partial<GradeTabState>) => setTabStates((prev) => {
+    const tab = prev[grade];
+    return tab && tab.examRevision === revision && tab.generatedQuestions.length ? { ...prev, [grade]: { ...tab, ...change(tab) } } : prev;
+  });
+  const fail = (error: unknown) => { console.error(error); toast.error(error instanceof Error ? error.message : String(error)); };
+
+  const reviewInto = async (questions: QuestionItem[], only?: string[], key?: string) => {
+    const { examRevision, cauList } = latestTabs.current[activeGrade] ?? currentTabState;
+    const found = await reviewExam({ config, apiKey, questions, cauList, only, onProgress: (message) => setReviewBusy({ key, message }) });
+    // Câu đã đổi trong lúc đang kiểm thì bỏ kết quả của nội dung cũ
+    patchExam(activeGrade, examRevision, (tab) => ({
+      reviews: { ...tab.reviews, ...Object.fromEntries(Object.entries(found).filter(([k]) => tab.generatedQuestions.some((q) => q.planId === k && openReview(found, q)))) },
+    }));
+    return found;
+  };
+  const runReview = async (questions: QuestionItem[]) => {
+    setReviewBusy({ message: 'Đang chuẩn bị kiểm đề...' });
+    try {
+      const all = Object.values(await reviewInto(questions));
+      const errors = all.filter((r) => r.issues.some((i) => i.severity === 'error')).length;
+      const notes = all.filter((r) => r.issues.length).length - errors;
+      if (errors) toast.error(`Kiểm đề xong: ${errors} câu có lỗi, ${notes} câu cần xem. Chi tiết ở mục Kiểm đề.`);
+      else toast.success(`Kiểm đề xong: không thấy câu lỗi${notes ? `, ${notes} câu cần xem` : ''}.`);
+    } catch (error) {
+      fail(new Error(`Chưa kiểm được đề: ${(error instanceof Error ? error.message : String(error)).replace(/\.$/, '')}. Đề vẫn giữ nguyên, có thể bấm kiểm lại.`));
+    } finally { setReviewBusy(undefined); }
+  };
+
+  /** Thay một câu trong đề gốc rồi dựng lại mọi mã đề theo đúng cách trộn đang dùng. */
+  const replaceQuestion = (grade: string, revision: number, key: string, next: QuestionItem, review?: QuestionReview) =>
+    patchExam(grade, revision, (tab) => {
+      const generatedQuestions = tab.generatedQuestions.map((q) => (q.planId === key ? next : q));
+      const reviews = { ...tab.reviews };
+      if (review) reviews[key] = review; else delete reviews[key];
+      const options = tab.shuffleOptions ?? { variantCount: tab.shuffledCodes?.length || 4, namingPreset: 'custom' as const, customCodeList: tab.shuffledCodes?.map((c) => c.code) };
+      return { generatedQuestions, reviews, shuffledCodes: generateShuffledCodes(generatedQuestions, options, grade) };
+    });
+  const remember = (question: QuestionItem) => setUndo((prev) => ({
+    ...prev, [undoId(question.planId!)]: { question, review: openReview(latestTabs.current[activeGrade]?.reviews, question) },
+  }));
+
+  const handleRewrite = async (keys: string[]) => {
+    const revision = currentTabState.examRevision;
+    let questions = currentTabState.generatedQuestions;
+    const changed: string[] = [];
+    try {
+      for (const [i, key] of keys.entries()) {
+        const old = questions.find((q) => q.planId === key)!;
+        const slot = examSlots(currentTabState.cauList).find((s) => s.key === key)!;
+        setReviewBusy({ key, message: `Đang viết lại ${slotLabel(slot)}${keys.length > 1 ? ` (${i + 1}/${keys.length})` : ''}...` });
+        const faults = openReview(currentTabState.reviews, old)?.issues.map((x) => x.text) ?? [];
+        try {
+          const next = await rewriteQuestion(config, apiKey, key, questions, currentTabState.cauList, currentTabState.chuDeList, currentTabState.luat, faults);
+          if (latestTabs.current[activeGrade]?.examRevision !== revision) { toast.info('Ma trận đã thay đổi nên bỏ kết quả viết lại.'); return; }
+          remember(old);
+          questions = questions.map((q) => (q.planId === key ? next : q));
+          replaceQuestion(activeGrade, revision, key, next);
+          changed.push(key);
+        } catch (error) { fail(error); }
+      }
+      if (!changed.length) return;
+      const found = Object.values(await reviewInto(questions, changed, changed.length === 1 ? changed[0] : undefined));
+      const still = found.filter((r) => r.issues.some((x) => x.severity === 'error')).length;
+      if (still) toast.error(`Đã đổi ${changed.length} câu, còn ${still} câu máy vẫn báo lỗi.`);
+      else toast.success(`Đã đổi ${changed.length} câu và kiểm lại, không thấy lỗi.`);
+    } catch (error) {
+      fail(new Error(`Đã đổi câu nhưng chưa kiểm lại được: ${error instanceof Error ? error.message : error}`));
+    } finally { setReviewBusy(undefined); }
+  };
+
+  const editingQuestion = currentTabState.generatedQuestions.find((q) => q.planId === editing);
+  const editingSlot = examSlots(currentTabState.cauList).find((s) => s.key === editing);
+  const handleSaveEdit = (draft: QuestionItem): string | undefined => {
+    if (!editingQuestion || !editingSlot) return 'Câu này không còn trong đề.';
+    const others = currentTabState.generatedQuestions.filter((q) => q.planId !== editing);
+    try {
+      const next = bindToSlot(draft, editingSlot, currentTabState.chuDeList);
+      const flaw = draftFlaw(next, others);
+      if (flaw) return `Câu này ${flaw}.`;
+      remember(editingQuestion);
+      replaceQuestion(activeGrade, currentTabState.examRevision, editing, next);
+      toast.success(`Đã sửa ${slotLabel(editingSlot)} trong mọi mã đề. Kết quả kiểm cũ của câu này không còn hiệu lực.`);
+      return undefined;
+    } catch (error) { return error instanceof Error ? error.message : String(error); }
+  };
+  const handleUndo = (key: string) => {
+    const saved = undo[undoId(key)];
+    if (!saved) return;
+    replaceQuestion(activeGrade, currentTabState.examRevision, key, saved.question, saved.review);
+    setUndo(({ [undoId(key)]: _, ...rest }) => rest);
+  };
+
   // Generate Questions with Gemini AI
   const handleGenerateQuestions = async () => {
     if (isGenerating) return;
@@ -595,7 +697,7 @@ export default function App({ draft }: { draft?: Draft }) {
 
       const autoCodes = generateShuffledCodes(
         generated,
-        { variantCount: 4, namingPreset: '101' },
+        AUTO_SHUFFLE,
         activeGrade
       );
 
@@ -614,11 +716,15 @@ export default function App({ draft }: { draft?: Draft }) {
             examNeedsRegeneration: false,
             generatedQuestions: generated,
             shuffledCodes: autoCodes,
+            shuffleOptions: AUTO_SHUFFLE,
+            reviews: undefined,
             activeExamCode: '101',
           },
         };
       });
 
+      setUndo({});
+      void runReview(generated);
       if (latestGrade.current === activeGrade) setWorkspaceTab('exam');
       toast.success(`🎉 Đã sinh thành công ${generated.length} câu hỏi và tự động tạo 4 mã đề (101, 102, 103, 104) chuẩn CV 7991!`);
       const unused = (config.figures ?? []).filter((f) => !generated.some((q) => q.figure?.id === f.id));
@@ -814,10 +920,22 @@ export default function App({ draft }: { draft?: Draft }) {
                 approveSpec,
               }}
               shuffledCodes={currentTabState.shuffledCodes || []}
-              onUpdateShuffledCodes={(codes) => {
+              reviews={currentTabState.reviews}
+              reviewActions={{
+                busy: reviewBusy,
+                undoable: new Set(Object.keys(undo).filter((id) => id.startsWith(`${activeGrade}/`)).map((id) => id.split('/')[1])),
+                onReview: () => void runReview(currentTabState.generatedQuestions),
+                onRewrite: (keys) => void handleRewrite(keys),
+                onEdit: setEditing,
+                onKeep: (key) => patchExam(activeGrade, currentTabState.examRevision, (tab) =>
+                  tab.reviews?.[key] ? { reviews: { ...tab.reviews, [key]: { ...tab.reviews[key], accepted: true } } } : {}),
+                onUndo: handleUndo,
+              }}
+              onUpdateShuffledCodes={(codes, options) => {
                 updateCurrentTabState((prev) => ({
                   ...prev,
                   shuffledCodes: codes,
+                  shuffleOptions: options,
                 }));
               }}
               activeExamCode={currentTabState.activeExamCode || '101'}
@@ -844,6 +962,17 @@ export default function App({ draft }: { draft?: Draft }) {
             toast.success('Đã lưu Gemini API Key!');
           }}
         />
+
+        {editingQuestion && editingSlot && (
+          <EditQuestionModal
+            key={editing}
+            title={slotLabel(editingSlot)}
+            question={editingQuestion}
+            figures={(config.figures ?? []).filter((f) => !currentTabState.generatedQuestions.some((q) => q.planId !== editing && q.figure?.id === f.id))}
+            onSave={handleSaveEdit}
+            onClose={() => setEditing('')}
+          />
+        )}
 
         {/* Print Modal */}
         {showPrintModal && (

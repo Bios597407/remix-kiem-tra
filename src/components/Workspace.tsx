@@ -48,6 +48,8 @@ import { exportHoSoDocx } from '../utils/hoSoMau';
 import { downloadDe } from '../utils/deMau';
 import { TYPES, TYPE_NAMES, examSlots } from '../utils/examPlan';
 import DeTheoMau from './DeTheoMau';
+import ExamReviewPanel, { verdictOf, type ReviewActions } from './ExamReviewPanel';
+import { openReview, type QuestionReview } from '../services/examReview';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
 import { generateShuffledCodes } from '../utils/examShuffler';
 import { AzotaExportModal } from './AzotaExportModal';
@@ -79,7 +81,9 @@ interface WorkspaceProps {
     approveSpec: () => void;
   };
   shuffledCodes?: ShuffledExamCode[];
-  onUpdateShuffledCodes?: (codes: ShuffledExamCode[]) => void;
+  onUpdateShuffledCodes?: (codes: ShuffledExamCode[], options: ShuffleOptions) => void;
+  reviews?: Record<string, QuestionReview>;
+  reviewActions: ReviewActions;
   activeExamCode?: string;
   onSelectExamCode?: (code: string) => void;
   onLoadSampleExam?: () => void;
@@ -104,6 +108,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
   planReview,
   shuffledCodes: displayCodes = [],
   onUpdateShuffledCodes,
+  reviews,
+  reviewActions,
   activeExamCode: externalActiveCode,
   onSelectExamCode,
   onLoadSampleExam,
@@ -135,6 +141,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     return found || displayCodes[0];
   }, [displayCodes, selectedSubTab, questions]);
 
+  // Vị trí ma trận đặt ở mức mà bài đó không có yêu cầu cần đạt nào
+  const unmeasured = cauList.filter((c) => !c.maYCCD?.length);
   const activeQuestions = activeVariant ? activeVariant.questions : questions;
   const activeCodeDisplay = activeVariant ? activeVariant.code : '101';
 
@@ -147,7 +155,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
 
     try {
       const generated = generateShuffledCodes(questions, options, config.grade);
-      onUpdateShuffledCodes?.(generated);
+      onUpdateShuffledCodes?.(generated, options);
       setSelectedSubTab(generated[0]?.code || '101');
       if (onSelectExamCode && generated[0]?.code) {
         onSelectExamCode(generated[0].code);
@@ -162,6 +170,12 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
   };
 
+  // Còn câu máy báo lỗi mà chưa sửa hay giữ nguyên thì nhắc khi xuất, không chặn
+  const warnOpenErrors = () => {
+    const open = questions.filter((q) => verdictOf(openReview(reviews, q)) === 'error').length;
+    if (open) toast.info(`Lưu ý: đề còn ${open} câu máy báo có lỗi chưa xử lí. Xem mục Kiểm đề ở tab ĐỀ KIỂM TRA.`);
+  };
+
   const handleExportDocx = async (mode: 'full' | 'examOnly') => {
     if (releaseMessage || !activeQuestions || activeQuestions.length === 0) {
       toast.error(releaseMessage || 'Chưa có câu hỏi đề thi.');
@@ -169,6 +183,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
     try {
       setIsExportingDocx(true);
+      warnOpenErrors();
       const codeLabel = activeCodeDisplay;
       toast.info(
         mode === 'full'
@@ -202,6 +217,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
     }
     try {
       setIsExportingZip(true);
+      warnOpenErrors();
       toast.info(`⏳ Đang đóng gói trọn bộ ${targetCodes.length} mã đề kèm Bảng ma trận đối chiếu vào file ZIP...`);
       await downloadAllExamCodesZip(config, targetCodes, { mode: 'full' });
       toast.success(`🎉 Đã tải trọn bộ file ZIP chứa ${targetCodes.length} mã đề và Bảng đối chiếu!`);
@@ -461,6 +477,11 @@ export const Workspace: React.FC<WorkspaceProps> = ({
           >
             {activeTab === 'matrix' ? 'Duyệt A' : 'Duyệt B'}
           </button>
+          {unmeasured.length > 0 && (
+            <span data-testid="no-yccd" className="text-amber-800">
+              {unmeasured.length} câu/ý chưa có yêu cầu cần đạt để đo ({unmeasured.slice(0, 6).map((c) => c.id.replace('_', '')).join(', ')}{unmeasured.length > 6 ? '…' : ''}). Nên bổ sung yêu cầu cần đạt rồi dựng lại.
+            </span>
+          )}
           {!!planReview.errors.length && <span>Kiểm các mục {planReview.errors.join(', ')} trước khi duyệt.</span>}
         </div>
       )}
@@ -562,6 +583,8 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               </button>
             </div>
           </div>
+
+          <ExamReviewPanel questions={questions} cauList={cauList} reviews={reviews} docs={config.uploadedDocs ?? []} {...reviewActions} />
 
           {/* If Sub-Tab is Master Comparison Matrix */}
           {selectedSubTab === 'matrix_comparison' ? (

@@ -60,6 +60,13 @@ export function applyEssayPlan(questions: QuestionItem[], groups: CauItem[][]): 
   }
 }
 
+/** Phần dữ kiện chung của câu tự luận chia ý (bỏ các dòng a), b) đã ghép sẵn), để sửa rồi ghép lại không bị lặp. */
+export function essayStem(question: QuestionItem): string {
+  const block = (question.essayParts ?? []).map((part, i) => `${'abcd'[i]}) ${part.question.trim()}`).join('\n');
+  const full = question.question.trimEnd();
+  return block && full.endsWith(block) ? full.slice(0, -block.length).trimEnd() : question.question;
+}
+
 export function essayReleaseError(questions: QuestionItem[], plan?: CauItem[]): string | undefined {
   const groups = groupedEssayPositions(plan);
   const essays = questions.filter((q) => q.part === 'part4' || q.type === 'essay');

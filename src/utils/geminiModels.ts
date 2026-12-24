@@ -16,6 +16,9 @@ export const FALLBACK_MODELS = [
   'gemini-3.1-flash-lite',
 ];
 
+/** Thẩm định đề: ưu tiên mô hình suy luận mạnh và khác mô hình soạn đề; tài khoản không dùng được thì lùi dần. */
+export const REVIEW_MODELS = ['gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-2.5-pro'];
+
 /**
  * Checks localStorage for deprecated models and overrides them with the new default.
  * This prevents the app from reloading old, broken model configurations.
@@ -74,11 +77,12 @@ export async function fetchGeminiWithFallback(
     responseMimeType?: string;
     maxOutputTokens?: number;
     onModelTry?: (modelName: string) => void;
+    models?: string[];        // mô hình muốn thử trước
   }
 ): Promise<{ data: any; usedModel: string }> {
   let lastError = '';
   
-  const candidates = Array.from(new Set([DEFAULT_MODEL, ...FALLBACK_MODELS]));
+  const candidates = Array.from(new Set([...(options?.models ?? []), DEFAULT_MODEL, ...FALLBACK_MODELS]));
 
   for (const modelName of candidates) {
     if (options?.onModelTry) options.onModelTry(modelName);

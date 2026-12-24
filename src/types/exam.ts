@@ -337,6 +337,8 @@ export interface GradeTabState {
   uploadedDocs: Array<{ id: string; name: string; content: string; size: number }>;
   generatedQuestions: QuestionItem[];
   shuffledCodes?: ShuffledExamCode[];
+  shuffleOptions?: Partial<ShuffleOptions>;   // Cách trộn đang dùng, để sửa một câu thì mọi mã đề đổi theo
+  reviews?: Record<string, import('../services/examReview').QuestionReview>;   // Kết quả thẩm định, theo mã vị trí câu
   activeExamCode?: string;
 }
 

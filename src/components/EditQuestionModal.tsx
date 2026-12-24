@@ -1,24 +1,26 @@
 import React, { useState } from 'react';
 import { X, Check, AlertTriangle, Plus, Trash2 } from 'lucide-react';
-import { QuestionItem, SubStatement, RubricStep } from '../types/exam';
+import { QuestionItem, SgkFigure, SubStatement, RubricStep } from '../types/exam';
+import { essayStem } from '../utils/essayAssessment';
 import MathToolbar from './MathToolbar';
 
 interface EditQuestionModalProps {
-  isOpen: boolean;
   onClose: () => void;
-  question: QuestionItem | null;
-  onSave: (updated: QuestionItem) => void;
+  title: string;
+  question: QuestionItem;
+  figures: SgkFigure[];                                   // hình đã duyệt, còn dùng được cho câu này
+  onSave: (updated: QuestionItem) => string | undefined;  // trả về lời báo nếu câu chưa dùng được
 }
 
 export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
-  isOpen,
   onClose,
+  title,
   question,
+  figures,
   onSave,
 }) => {
-  if (!isOpen || !question) return null;
-
-  const [formData, setFormData] = useState<QuestionItem>({ ...question });
+  const [formData, setFormData] = useState<QuestionItem>({ ...question, question: essayStem(question) });
+  const [error, setError] = useState('');
 
   const handleOptionChange = (idx: number, val: string) => {
     const opts = [...(formData.options || [])];
@@ -40,7 +42,7 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
 
   const addRubricStep = () => {
     const rbs = [...(formData.rubric || [])];
-    rbs.push({ step: `Bước ${rbs.length + 1}`, point: 0.5, detail: 'Mô tả tiêu chí chấm...' });
+    rbs.push({ step: `Bước ${rbs.length + 1}`, point: 0.5, detail: '' });
     setFormData({ ...formData, rubric: rbs });
   };
 
@@ -51,22 +53,24 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    onSave(formData);
-    onClose();
+    const problem = onSave(formData);
+    if (problem) setError(problem); else onClose();
   };
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
+    <div role="dialog" aria-modal="true" aria-label={`Sửa ${title}`} onKeyDown={(e) => { if (e.key === 'Escape') onClose(); }} className="fixed inset-0 z-50 flex items-center justify-center bg-slate-900/50 p-4 backdrop-blur-xs">
       <div className="w-full max-w-2xl max-h-[90vh] flex flex-col rounded-2xl bg-white shadow-2xl border border-slate-200 animate-in fade-in zoom-in-95 duration-150">
         {/* Header */}
         <div className="flex items-center justify-between border-b px-6 py-4">
           <div>
-            <h3 className="font-bold text-slate-800 text-lg">Chỉnh sửa câu hỏi</h3>
+            <h3 className="font-bold text-slate-800 text-lg">Sửa {title}</h3>
             <p className="text-xs text-slate-500">
-              Phần: {formData.part} • Dạng: {formData.type} • Mức độ: {formData.level}
+              {formData.topic}. Mức {formData.level}, {String(formData.score).replace('.', ',')} điểm: giữ theo ma trận, không sửa ở đây.
             </p>
           </div>
           <button
+            type="button"
+            aria-label="Đóng"
             onClick={onClose}
             className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100 hover:text-slate-600"
           >
@@ -76,27 +80,20 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
 
         {/* Content Form */}
         <form onSubmit={handleSubmit} className="overflow-y-auto p-6 space-y-4">
-          <div className="grid grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Mức độ nhận thức</label>
-              <input
-                type="text"
-                value={formData.level}
-                onChange={(e) => setFormData({ ...formData, level: e.target.value })}
-                className="w-full rounded-lg border border-slate-300 p-2 text-xs"
-              />
-            </div>
-            <div>
-              <label className="block text-xs font-semibold text-slate-700 mb-1">Điểm số</label>
-              <input
-                type="number"
-                step="0.05"
-                value={formData.score}
-                onChange={(e) => setFormData({ ...formData, score: parseFloat(e.target.value) || 0 })}
-                className="w-full rounded-lg border border-slate-300 p-2 text-xs"
-              />
-            </div>
-          </div>
+          {(figures.length > 0 || question.figure) && (
+            <label className="block text-xs font-semibold text-slate-700">
+              Hình kèm câu
+              <select
+                value={formData.figure?.id ?? ''}
+                onChange={(e) => setFormData({ ...formData, figure: figures.find((f) => f.id === e.target.value) })}
+                className="mt-1 w-full rounded-lg border border-slate-300 p-2 text-xs font-medium"
+              >
+                <option value="">Không dùng hình</option>
+                {figures.map((f) => <option key={f.id} value={f.id}>{f.label || 'Hình'} {f.caption} (trang {f.page})</option>)}
+              </select>
+              {formData.figure && <img src={formData.figure.dataUrl} alt="Hình đang chọn" className="mt-2 max-h-40 rounded border border-slate-200" />}
+            </label>
+          )}
 
           <div>
             <div className="flex items-center justify-between mb-1">
@@ -108,7 +105,8 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
               <MathToolbar onInsert={(snippet) => setFormData({ ...formData, question: formData.question + ' ' + snippet })} />
             </div>
             <textarea
-              rows={3}
+              rows={4}
+              aria-label="Nội dung câu hỏi"
               value={formData.question}
               onChange={(e) => setFormData({ ...formData, question: e.target.value })}
               className="w-full rounded-lg border border-slate-300 p-2 text-xs font-medium"
@@ -218,7 +216,7 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
           </div>
 
           {/* Rubric for Essay */}
-          {(formData.type === 'essay' || formData.part === 'part4') && (
+          {formData.type === 'essay' && !formData.essayParts?.length && (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <label className="text-xs font-semibold text-slate-700">Biểu điểm thành phần (Rubric)</label>
@@ -264,20 +262,23 @@ export const EditQuestionModal: React.FC<EditQuestionModalProps> = ({
             </div>
           )}
 
-          {/* Needs Review Flag */}
-          <div className="flex items-center space-x-2 pt-2">
-            <input
-              type="checkbox"
-              id="chkReview"
-              checked={formData.needsReview || false}
-              onChange={(e) => setFormData({ ...formData, needsReview: e.target.checked })}
-              className="rounded text-amber-600"
-            />
-            <label htmlFor="chkReview" className="text-xs text-amber-800 flex items-center space-x-1 font-medium cursor-pointer">
-              <AlertTriangle className="h-3.5 w-3.5" />
-              <span>Gắn nhãn: "⚠ Cần GV kiểm tra kỹ số liệu / dữ kiện"</span>
-            </label>
-          </div>
+          {formData.essayParts?.map((part, idx) => (
+            <div key={part.positionId ?? idx} className="space-y-1.5 rounded-lg border border-slate-200 bg-slate-50 p-2.5">
+              <span className="font-bold text-xs text-blue-700">Ý {'abcd'[idx]}</span>
+              <textarea
+                rows={2} aria-label={`Câu hỏi ý ${'abcd'[idx]}`} value={part.question}
+                onChange={(e) => setFormData({ ...formData, essayParts: formData.essayParts!.map((p, i) => (i === idx ? { ...p, question: e.target.value } : p)) })}
+                className="w-full rounded border border-slate-300 bg-white p-1.5 text-xs"
+              />
+              <textarea
+                rows={2} aria-label={`Đáp án ý ${'abcd'[idx]}`} value={part.answer}
+                onChange={(e) => setFormData({ ...formData, essayParts: formData.essayParts!.map((p, i) => (i === idx ? { ...p, answer: e.target.value } : p)) })}
+                className="w-full rounded border border-slate-300 bg-white p-1.5 text-xs text-slate-600"
+              />
+            </div>
+          ))}
+
+          {error && <p role="alert" className="flex items-center gap-1.5 rounded-lg border border-rose-300 bg-rose-50 p-2.5 text-xs font-semibold text-rose-800"><AlertTriangle className="h-4 w-4 shrink-0" />{error}</p>}
 
           <div className="border-t pt-4 flex items-center justify-end space-x-3">
             <button
