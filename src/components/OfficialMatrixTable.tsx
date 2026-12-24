@@ -1,6 +1,6 @@
 import React from 'react';
 import { ChuDeItem, CauItem, LuatConfig, NangLucItem } from '../types/exam';
-import { maTranHtml } from '../utils/maTranMau';
+import { hoSoHtml } from '../utils/hoSoMau';
 
 const DEFAULT_LUAT: LuatConfig = {
   nlcCount: 12,
@@ -54,7 +54,7 @@ export const OfficialMatrixTable: React.FC<OfficialMatrixTableProps> = ({
     <div
       className={`overflow-x-auto bg-white text-black ${className}`}
       style={{ fontFamily: '"Times New Roman", Tinos, serif', fontSize: '11pt', lineHeight: 1.25 }}
-      dangerouslySetInnerHTML={{ __html: maTranHtml({ chuDeList, cauList, luat: activeLuat, config }) }}
+      dangerouslySetInnerHTML={{ __html: hoSoHtml('maTran', { chuDeList, cauList, luat: activeLuat, config }) }}
     />
   );
 };

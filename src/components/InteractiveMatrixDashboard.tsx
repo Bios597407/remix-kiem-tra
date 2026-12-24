@@ -125,6 +125,7 @@ export const InteractiveMatrixDashboard: React.FC<InteractiveMatrixDashboardProp
 
         {activeTab === 'spec' && (
           <OfficialSpecificationTable
+            config={config}
             chuDeList={chuDeList}
             cauList={cauList}
             luat={luat}

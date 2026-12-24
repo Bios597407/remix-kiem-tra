@@ -44,8 +44,7 @@ import {
   exportFullDossierCv7991WordDoc,
   exportStandardExamWordDoc,
 } from '../utils/exporter';
-import { exportMatrixSpecDocx } from '../utils/matrixSpecDocx';
-import { exportMaTranDocx } from '../utils/maTranMau';
+import { exportHoSoDocx } from '../utils/hoSoMau';
 import { downloadStandardExamDocx } from '../utils/docxExporter';
 import { downloadAllExamCodesZip } from '../utils/multiCodeExporter';
 import { generateShuffledCodes } from '../utils/examShuffler';
@@ -384,7 +383,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   return;
                 }
                 try {
-                  await exportMaTranDocx({ config, chuDeList, cauList, luat });
+                  await exportHoSoDocx('maTran', { config, chuDeList, cauList, luat });
                   toast.success('Đã xuất Word ma trận theo file mẫu.');
                 } catch {
                   toast.error('Chưa xuất được Word ma trận.');
@@ -397,7 +396,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
               <span>Word Ma Trận</span>
             </button>
 
-            {/* Xuất Word Bản đặc tả */}
+            {/* Xuất Word Bản đặc tả đúng file mẫu */}
             <button
               onClick={async () => {
                 if (!chuDeList.length || !cauList.length) {
@@ -405,14 +404,14 @@ export const Workspace: React.FC<WorkspaceProps> = ({
                   return;
                 }
                 try {
-                  await exportMatrixSpecDocx(config, chuDeList, cauList, luat);
-                  toast.success('Đã xuất Word bản đặc tả.');
+                  await exportHoSoDocx('dacTa', { config, chuDeList, cauList, luat });
+                  toast.success('Đã xuất Word bản đặc tả theo file mẫu.');
                 } catch {
                   toast.error('Chưa xuất được Word bản đặc tả.');
                 }
               }}
               className="flex items-center space-x-1.5 px-2.5 py-1.5 rounded-lg text-xs font-bold transition shadow-xs bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer"
-              title="Xuất Bản đặc tả sang Word (.docx)"
+              title="Tải Word bản đặc tả đúng file mẫu"
             >
               <Grid className="h-3.5 w-3.5" />
               <span>Word Đặc Tả</span>
