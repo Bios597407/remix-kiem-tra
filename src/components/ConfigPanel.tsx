@@ -38,6 +38,8 @@ import { PRESETS } from '../utils/cv7991Engine';
 import { inferSubjectAndTextbook } from '../utils/subjectInference';
 
 interface ConfigPanelProps {
+  /** Khung hình SGK, đặt ngay dưới ô tải tài liệu. */
+  renderFigures?: (openFilePicker: () => void) => React.ReactNode;
   config: ExamConfig;
   onChangeConfig: (updated: ExamConfig, resetMatrix?: boolean) => void;
   chuDeList: ChuDeItem[];
@@ -69,6 +71,7 @@ interface ConfigPanelProps {
 }
 
 export const ConfigPanel: React.FC<ConfigPanelProps> = ({
+  renderFigures,
   config,
   onChangeConfig,
   chuDeList,
@@ -1048,6 +1051,8 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
               </div>
             </div>
           </div>
+
+          {renderFigures?.(() => fileInputRef.current?.click())}
 
           {/* BLOCK 3: NỘI DUNG BÀI HỌC & YÊU CẦU CẦN ĐẠT (Collapsible & Clean) */}
           <div className="rounded-xl border border-slate-200 bg-white p-4 space-y-3 shadow-2xs transition-all">

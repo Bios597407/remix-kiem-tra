@@ -9,6 +9,7 @@ interface FigureLibraryProps {
   figures: SgkFigure[];
   apiKey: string;
   onChange: (update: (figures: SgkFigure[]) => SgkFigure[]) => void;
+  onUpload: () => void;
 }
 
 const button = 'rounded-lg border px-3 py-1.5 text-xs font-bold cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed';
@@ -18,7 +19,7 @@ const field = 'rounded border border-slate-300 bg-white px-2 py-1 text-xs text-s
 const MAX_PAGES = 40;
 
 /** Bộ hình SGK: cắt tự động hoặc cắt tay, giáo viên duyệt từng hình trước khi AI được dùng. */
-export const FigureLibrary: React.FC<FigureLibraryProps> = ({ docs, figures, apiKey, onChange }) => {
+export const FigureLibrary: React.FC<FigureLibraryProps> = ({ docs, figures, apiKey, onChange, onUpload }) => {
   const toast = useToast();
   const sources = useMemo(() => figureDocs(docs), [docs]);
   const [docId, setDocId] = useState('');
@@ -39,7 +40,17 @@ export const FigureLibrary: React.FC<FigureLibraryProps> = ({ docs, figures, api
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [doc?.id]);
 
-  if (!doc) return null;
+  if (!doc) {
+    return (
+      <section aria-label="Hình trong SGK" className="no-print flex flex-wrap items-center gap-3 rounded-xl border border-indigo-200 bg-white p-4 shadow-2xs">
+        <div className="mr-auto">
+          <h3 className="text-sm font-black text-slate-900">HÌNH TRONG SGK</h3>
+          <p className="text-xs text-slate-700">Tải SGK lên (PDF, ảnh chụp trang sách hoặc Word) để cắt hình đưa vào đề.</p>
+        </div>
+        <button type="button" className={primary} onClick={onUpload}>Tải SGK để lấy hình</button>
+      </section>
+    );
+  }
   const approved = figures.filter((f) => f.approved).length;
   const patch = (id: string, change: Partial<SgkFigure>) => onChange((list) => list.map((f) => (f.id === id ? { ...f, ...change } : f)));
 
@@ -70,7 +81,7 @@ export const FigureLibrary: React.FC<FigureLibraryProps> = ({ docs, figures, api
   };
 
   return (
-    <section aria-label="Hình trong SGK" className="no-print space-y-3 rounded-2xl border border-slate-200 bg-white p-4 shadow-xs">
+    <section aria-label="Hình trong SGK" className="no-print space-y-3 rounded-xl border border-indigo-200 bg-white p-4 shadow-2xs">
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="mr-auto text-sm font-black text-slate-900">HÌNH TRONG SGK <span className="font-semibold text-slate-600">({approved} đã duyệt / {figures.length} hình)</span></h3>
         <select aria-label="Tài liệu lấy hình" className={`${field} max-w-[260px]`} value={doc.id} onChange={(e) => setDocId(e.target.value)} disabled={!!busy}>

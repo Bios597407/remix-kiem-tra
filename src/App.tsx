@@ -33,7 +33,6 @@ import { runCv7991Audit } from './utils/cv7991Audit';
 import { initializeAndClearModelCache } from './utils/geminiModels';
 import { downloadStandaloneSingleFileHtml } from './utils/singleFileBundle';
 import { releaseCachedFile } from './utils/memoryManager';
-import { figureDocs } from './services/sgkFigures';
 import FigureLibrary from './components/FigureLibrary';
 import {
   SAMPLE_CHUDE_LIST,
@@ -637,6 +636,9 @@ export default function App() {
           {/* Top Section: App Configuration & Workflow arranged Horizontally */}
           <section id="config-section" className="w-full">
             <ConfigPanel
+              renderFigures={(openFilePicker) => (
+                <FigureLibrary docs={currentTabState.uploadedDocs} figures={tabFigures} apiKey={apiKey} onChange={setAllFigures} onUpload={openFilePicker} />
+              )}
               config={config}
               onChangeConfig={(newCfg, resetMatrix) => {
                 if (newCfg.gradeLevel && newCfg.gradeLevel !== gradeLevel) {
@@ -708,10 +710,6 @@ export default function App() {
           )}
 
           {/* Bottom Section: Full-Width Workspace underneath */}
-          {figureDocs(currentTabState.uploadedDocs).length > 0 && (
-            <FigureLibrary docs={currentTabState.uploadedDocs} figures={tabFigures} apiKey={apiKey} onChange={setAllFigures} />
-          )}
-
           <section id="workspace-section" className="w-full">
             <Workspace
               config={config}
