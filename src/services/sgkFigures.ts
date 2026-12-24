@@ -126,7 +126,8 @@ export async function cropFigure(docId: string, page: number, box: Box, snap: bo
   let r = { x0: Math.floor((box[1] / 1000) * w), y0: Math.floor((box[0] / 1000) * h), x1: Math.ceil((box[3] / 1000) * w), y1: Math.ceil((box[2] / 1000) * h) };
   if (snap) {
     const { data } = canvas.getContext('2d')!.getImageData(0, 0, w, h);
-    r = snapBox((x, y) => { const i = (y * w + x) * 4; return data[i] * 0.3 + data[i + 1] * 0.59 + data[i + 2] * 0.11 < 190; }, w, h, r);
+    // Xét kênh màu tối nhất để ô màu nhạt (cam, vàng, xanh) vẫn được tính là hình
+    r = snapBox((x, y) => { const i = (y * w + x) * 4; return Math.min(data[i], data[i + 1], data[i + 2]) < 185; }, w, h, r);
   }
   const k = Math.min(1, 1400 / Math.max(r.x1 - r.x0, r.y1 - r.y0));
   const pad = 12;                      // viền trắng để nét ngoài cùng không chạm mép

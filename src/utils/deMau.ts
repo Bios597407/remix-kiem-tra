@@ -171,7 +171,8 @@ export function buildDeDocument(config: ExamConfig, questions: QuestionItem[], e
     cell.replaceChild(para(p, [run, text]), p);
   };
   const answerPart = () => {
-    if (phan === 'full') for (let i = iEnd + 2; i < iPart2; i++) out.push(all[i]);     // ngắt trang của mẫu
+    // Mẫu ngắt trang bằng một đoạn trống riêng; khi đề vừa kín trang đoạn đó sinh ra trang trắng, nên gắn ngắt trang vào tiêu đề
+    if (phan === 'full') child(all[iPart2], 'pPr')!.insertAdjacentElement('afterbegin', doc.createElementNS(W, 'w:pageBreakBefore'));
     out.push(all[iPart2]);
     if (mcq.length) {
       const each = fmt(mcq[0].score);
@@ -289,6 +290,10 @@ export function buildDeDocument(config: ExamConfig, questions: QuestionItem[], e
     pgMar.setAttributeNS(W, 'w:right', String(side));
   }
 
+  out.filter((el) => el.localName === 'tbl' && el !== header).flatMap((el) => kids(el, 'tr')).forEach((tr) => {
+    child(tr, 'trPr')?.appendChild(doc.createElementNS(W, 'w:cantSplit'));     // không xé đôi một dòng đáp án qua hai trang
+  });
+
   all.forEach((el) => body.removeChild(el));
   out.forEach((el) => body.appendChild(el === student ? newStudent : el));
   body.appendChild(sectPr);
@@ -296,10 +301,24 @@ export function buildDeDocument(config: ExamConfig, questions: QuestionItem[], e
   if (phan !== 'answersOnly') {
     const usable = Number(attr(pgSz, 'h')) - Number(attr(pgMar, 'top')) - Number(attr(pgMar, 'bottom'));
     const end = out.indexOf(all[iEnd + 1]);
-    const pages = Number(config.manualPageCount) || Math.max(1, Math.ceil(sum(out.slice(0, end + 1).map(height)) / usable));
+    const pages = Number(config.manualPageCount) || countPages(out.slice(0, end + 1), usable);
     left.replaceChild(para(pPages, [runsOf(pPages)[0], `(Đề có ${pages} trang)`]), pPages);
   }
   return doc;
+}
+
+/** Xếp trang như Word: cụm dính liền (câu dẫn – hình – phương án) không đủ chỗ thì sang trang mới. */
+function countPages(items: Element[], usable: number): number {
+  let pages = 1, used = 0, cluster = 0;
+  items.forEach((el) => {
+    cluster += height(el);
+    if (child(child(el, 'pPr'), 'keepNext')) return;
+    if (used + cluster > usable && used) { pages++; used = 0; }
+    used += cluster;
+    while (used > usable) { pages++; used -= usable; }
+    cluster = 0;
+  });
+  return pages;
 }
 
 /** Chiều cao ước tính (twip) của một đoạn, để ghi "Đề có … trang". */

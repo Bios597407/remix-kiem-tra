@@ -52,7 +52,7 @@ export function planPrompt(slots: ExamSlot[], cauList: CauItem[], chuDeList: Chu
   const describe = (c: CauItem) => {
     const nd = findNoiDung(chuDeList, c.noiDungId);
     const same = cauList.filter((x) => x.noiDungId === c.noiDungId && x.muc === c.muc);
-    const yccd = yccdItemsAt(nd, c.muc, same).map((y) => y.noiDung).join('; ');
+    const yccd = yccdItemsAt(nd, c.muc, same).map((y) => y.noiDung.trim().replace(/[.;]$/, '')).join('; ');
     return `Nội dung "${nd?.ten ?? c.noiDungId}"; Mức ${LEVEL_NAMES[c.muc]}; YCCĐ: ${yccd || 'chưa có'}`;
   };
   return TYPES.filter((type) => slots.some((s) => s.type === type)).map((type) => {
