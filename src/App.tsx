@@ -561,6 +561,7 @@ export default function App({ draft }: { draft?: Draft }) {
       message: <><p>Sẽ xóa: {has.join(', ')}.</p><p>Giữ lại: cấu hình kỳ thi, môn, cấu trúc đề, các lớp khác, Lịch sử và Ngân hàng. Xóa xong vẫn bấm Hoàn tác được.</p></>,
       label: 'Xóa bài', danger: true,
       run: () => {
+        const tab = latestTabs.current[grade];       // AI có thể vừa đọc xong tài liệu trong lúc hộp hỏi đang mở
         keepBackup({ grade, tab, note: `Đã xóa bài ở Lớp ${grade}.` });
         beforeUpload.current.delete(grade);
         putTab(grade, {
@@ -595,6 +596,7 @@ export default function App({ draft }: { draft?: Draft }) {
       </>,
       label: 'Khôi phục',
       run: () => {
+        const tab = latestTabs.current[grade];
         keepBackup({ grade, tab, note: `Đã khôi phục cấu hình mặc định ở Lớp ${grade}.` });
         // Tên, thời gian, cỡ chữ, bảng năng lực không làm đổi câu hỏi nên đề giữ nguyên
         const plain: GradeTabState = {
