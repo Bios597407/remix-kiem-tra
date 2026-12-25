@@ -1,7 +1,7 @@
 /* Bảng ý kiến thức: mỗi ý một vị trí, ý trùng bị loại, app tự chia điểm hướng dẫn chấm. Lỗi mẫu lấy từ đề Gemini thật chiều 25/12/2026. */
 import assert from 'node:assert/strict';
-import { applyFrames, dropRepeats, ideaDrift, ideaGroups, placeIdeas, readIdeas, spareIdeas, swapIdea, tableGaps, tableOutline, unitsOf, usesIdeaTable, type Idea, type IdeaTable } from '../services/ideaTable';
-import { missingData, outlineBlock } from '../services/examOutline';
+import { applyFrames, dropRepeats, ideaDrift, ideaGroups, placeIdeas, readIdeas, spareIdeas, retarget, swapIdea, tableEvidence, tableGaps, tableOutline, unitsOf, usesIdeaTable, type Idea, type IdeaTable } from '../services/ideaTable';
+import { missingData, outlineBlock, truthFault } from '../services/examOutline';
 import { allotMarks } from '../utils/essayAssessment';
 import { styleFaults } from '../utils/examQuality';
 import { examSlots } from '../utils/examPlan';
@@ -144,6 +144,35 @@ const tests: Record<string, () => void> = {
     const q = { type: 'mcq_single', part: 'part1', level: 'Vận dụng', correctAnswer: 'D', question: 'Doanh nghiệp nhận đơn hàng chốt piston bằng thép C45 với sản lượng 50.000 sản phẩm một năm, xưởng nên chọn cách tạo phôi nào cho hợp lí?', options: ['Đúc trong khuôn cát (sản xuất đơn chiếc).', 'Rèn tự do (sản xuất thủ công).', 'Hàn ghép các chi tiết rời.', 'Gia công áp lực theo loạt lớn.'] } as any as QuestionItem;
     assert.match(styleFaults(q, { technology: true }).join(), /trong ngoặc/);
     assert.deepEqual(styleFaults({ ...q, options: ['Internet vạn vật (IIoT)', 'Dữ liệu lớn (Big Data)', 'In 3D', 'Robot'] }, { technology: true }), []);
+  },
+  'app ấn định ý nào đúng, ý nào sai để cả phần Đúng – Sai cân bằng, câu viết khác thì bị bắt'() {
+    const four = [1, 2, 3, 4].flatMap((n) => 'abcd'.split('').map((y) => cau(`DS${n}_${y}`, 'DS', n, 'Biet', 'ND1', y)));
+    const s = examSlots(four), g = ideaGroups(four, chuDe), ideas = Array.from({ length: 20 }, (_, i) => idea(`K${i + 1}`, 'G1', `ý ${i} ${i * 7}`));
+    for (const extra of [0, 1, 2, 3, 4, 5]) {
+      const o = tableOutline({ revision: 1, ideas: [...ideas, ...ideas.slice(0, extra).map((x) => ({ ...x, id: `${x.id}0` }))], units: placeIdeas(ideas, g), frames: {}, clash: {} }, s);
+      const truths = [...o.values()].map((x) => Object.values(x.truths!));
+      const right = truths.flat().filter(Boolean).length;
+      assert.ok(right >= 7 && right <= 9, String(right));
+      truths.forEach((t) => assert.ok(new Set(t).size === 2));
+      const item = o.get('DS1')!, q = (flip: boolean) => ({ type: 'true_false_group', subItems: 'abcd'.split('').map((label) => ({ label, isCorrect: item.truths![label] !== (flip && label === 'b') })) }) as any;
+      assert.equal(truthFault(item, q(false)), undefined);
+      assert.match(truthFault(item, q(true))!, /Ý b phải/);
+      assert.match(outlineBlock(o, [s[0]]), /a (?:ĐÚNG|SAI), b (?:ĐÚNG|SAI)/);
+    }
+  },
+  'ý đã bị loại khỏi một chỗ thì app không tự lấy lại khi viết lại câu'() {
+    const t0 = table(full), spare = spareIdeas(t0, 'NLC1', groups)[0].id, old = t0.units.NLC1;
+    const t1 = swapIdea(t0, 'NLC1', spare);
+    assert.ok(spareIdeas(t1, 'NLC1', groups).some((i) => i.id === old), 'giáo viên vẫn chọn lại được');
+    const dup = [{ kind: 'duplicate', severity: 'error', text: '', part: '' }] as any;
+    assert.equal(retarget(t1, slots.find((s) => s.key === 'NLC1')!, dup, groups).units.NLC1, spare);
+    assert.ok(!swapIdea(t1, 'NLC1', old).ideas.find((i) => i.id === old)!.out);
+  },
+  'đoạn SGK đã dò được trong bảng ý thì dùng làm căn cứ của câu'() {
+    const doc = { id: 'd', name: 'SGK', content: `${'chữ '.repeat(90)}\nChế tạo phôi là bước đầu tiên của quá trình sản xuất cơ khí.` } as any;
+    const t = table(full.map((i) => (i.group === 'G1' ? { ...i, quote: 'Chế tạo phôi là bước đầu tiên của quá trình' } : i)));
+    assert.equal(tableEvidence(t, slots.find((s) => s.key === 'NLC1')!, [doc])!.checked, 'chữ');
+    assert.equal(tableEvidence(t, slots.find((s) => s.key === 'NLC2')!, [doc]), undefined);
   },
   'Ngữ văn và tiểu học giữ cách soạn cũ'() {
     assert.ok(usesIdeaTable({ subject: 'Công nghệ', grade: '11', gradeLevel: 'high' } as any));

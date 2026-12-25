@@ -7,11 +7,11 @@ import type { CauItem, ChuDeItem, CognitiveLevel, ExamConfig, QuestionItem, Ques
 import { LEVEL_NAMES, LEVELS, TYPE_NAMES, TYPES, examSlots, slotLabel, yccdItemsAt, type ExamSlot } from '../utils/examPlan';
 import { DRAFT_MODELS, extractTextFromGeminiResponse, fetchGeminiWithFallback, safeJsonParse } from '../utils/geminiModels';
 import { figureLine, figureParts, referenceOf, resolveApiKey, settingOf, subjectOf, technologyOf, translateErrorToVietnamese } from './aiGenerator';
-import { findQuote, hasText, keyLabel, sourceDocs, type ReviewIssue } from './examReview';
+import { findQuote, hasText, keyLabel, sourceDocs, type Evidence, type ReviewIssue } from './examReview';
 import type { Outline } from './examOutline';
 
 export type IdeaSource = 'sgk' | 'không thấy' | 'mở rộng' | 'chưa dò' | 'thầy ghi';
-export interface Idea { id: string; group: string; text: string; quote: string; root: string; forms: QuestionType[]; yc: string; source: IdeaSource }
+export interface Idea { id: string; group: string; text: string; quote: string; root: string; forms: QuestionType[]; yc: string; source: IdeaSource; out?: boolean }          // out: đã bị thay ra, app không tự lấy lại
 export interface Frame { context: string; data: string; use?: string; figure: string }
 export interface IdeaTable {
   revision: number;                    // lần dựng ma trận mà bảng này thuộc về
@@ -134,7 +134,8 @@ export function swapIdea(table: IdeaTable, unit: string, ideaId: string): IdeaTa
   const units = { ...table.units, [unit]: ideaId };
   if (holder && holder !== unit) { if (old) units[holder] = old; else delete units[holder]; }
   // Câu chỉ có một ý: bối cảnh, số liệu nghĩ cho ý cũ không còn hợp với ý mới
-  return { ...table, units, frames: without(table.frames, unit, holder ?? ''), clash: without(table.clash, unit, holder ?? '') };
+  const ideas = table.ideas.map((i) => (i.id === ideaId ? { ...i, out: false } : i.id === old && !holder ? { ...i, out: true } : i));
+  return { ...table, ideas, units, frames: without(table.frames, unit, holder ?? ''), clash: without(table.clash, unit, holder ?? '') };
 }
 /** Sửa lời của ý đang ở một vị trí; vị trí còn trống thì tạo ý mới của giáo viên. */
 export function editIdea(table: IdeaTable, unit: string, words: string, groups: IdeaGroup[]): IdeaTable {
@@ -180,8 +181,12 @@ export function applyFrames(table: IdeaTable, raw: unknown, slots: ExamSlot[], g
   return next;
 }
 
+/** Kiểu đúng/sai cho các câu Đúng – Sai: bốn câu liền nhau có 7 đến 9 ý đúng trên 16, câu nào cũng có cả ý đúng lẫn ý sai. */
+const TRUTHS = ['ĐSSĐ', 'SĐĐĐ', 'ĐĐSS', 'SĐSS', 'SSĐĐ', 'ĐSĐĐ', 'SĐĐS', 'SSĐS'];
+
 export function tableOutline(table: IdeaTable, slots: ExamSlot[]): Outline {
   const outline: Outline = new Map();
+  const groupsOfFour = slots.filter((s) => s.type === 'DS' && s.items.length === 4).map((s) => s.key);
   for (const slot of slots) {
     const parts: Record<string, string> = {}, quotes: Record<string, string> = {};
     let focus = '';
@@ -192,9 +197,24 @@ export function tableOutline(table: IdeaTable, slots: ExamSlot[]): Outline {
       if (idea.quote && idea.source !== 'không thấy') quotes[unit.y] = idea.quote;
     }
     const frame = table.frames[slot.key];
-    if (focus || Object.keys(parts).length) outline.set(slot.key, { focus, parts, quotes, context: frame?.context ?? '', data: frame?.data ?? '', use: frame?.use, figure: frame?.figure ?? '' });
+    const nth = groupsOfFour.indexOf(slot.key);
+    const truths = nth < 0 ? undefined : Object.fromEntries([...TRUTHS[(nth + table.ideas.length) % TRUTHS.length]].map((c, i) => ['abcd'[i], c === 'Đ']));
+    if (focus || Object.keys(parts).length) outline.set(slot.key, { focus, parts, quotes, truths, context: frame?.context ?? '', data: frame?.data ?? '', use: frame?.use, figure: frame?.figure ?? '' });
   }
   return outline;
+}
+
+/** Đoạn SGK mà bảng ý đã dò thấy cho câu này; dùng khi người kiểm chép trích dẫn không khớp. */
+export function tableEvidence(table: IdeaTable, slot: ExamSlot, docs: UploadedDocItem[]): Evidence | undefined {
+  for (const unit of unitsOf([slot])) {
+    const idea = table.ideas.find((i) => i.id === table.units[unit.key]);
+    if (!idea?.quote || idea.source !== 'sgk') continue;
+    for (const doc of docs.filter(hasText)) {
+      const found = findQuote(doc.content, idea.quote);
+      if (found) return { docId: doc.id, docName: doc.name, page: found.page, quote: idea.quote, checked: 'chữ' };
+    }
+  }
+  return undefined;
 }
 
 /** Câu đã viết thật ra hỏi ý nào? Hỏi trúng ý đã giao cho chỗ khác tức là trùng, dù lời văn khác. */
@@ -346,7 +366,7 @@ export function retarget(table: IdeaTable, slot: ExamSlot, issues: ReviewIssue[]
   const units = unitsOf([slot]);
   const wanted = units.filter((u) => issues.some((i) => i.kind === 'duplicate' && !i.drift && (i.part ?? '') === u.y));
   return (wanted.length || !fresh || units.length > 1 ? wanted : units).reduce((t, u) => {
-    const spare = spareIdeas(t, u.key, groups)[0];
+    const spare = spareIdeas(t, u.key, groups).find((i) => !i.out);
     return spare ? swapIdea(t, u.key, spare.id) : t;
   }, table);
 }

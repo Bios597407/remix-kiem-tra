@@ -5,7 +5,7 @@
 import type { QuestionItem } from '../types/exam';
 import { slotLabel, type ExamSlot } from '../utils/examPlan';
 
-export interface OutlineItem { focus: string; context: string; data: string; figure: string; parts: Record<string, string>; quotes?: Record<string, string>; use?: string }
+export interface OutlineItem { focus: string; context: string; data: string; figure: string; parts: Record<string, string>; quotes?: Record<string, string>; use?: string; truths?: Record<string, boolean> }
 export type Outline = Map<string, OutlineItem>;
 
 const WEIGHT = { NLC: 1, DS: 2, TLN: 1, TL: 2 } as const;
@@ -51,6 +51,13 @@ export function missingData(item: OutlineItem | undefined, q: QuestionItem): str
   return want.filter((n) => have.has(n)).length < want.length * 0.6 ? `Chưa đưa số liệu đã chốt vào câu (${item!.data})` : undefined;
 }
 
+/** Ý nào đúng, ý nào sai do app ấn định để cả phần Đúng – Sai cân bằng; câu viết ra khác thì phải viết lại. */
+export function truthFault(item: OutlineItem | undefined, q: QuestionItem): string | undefined {
+  if (!item?.truths || q.type !== 'true_false_group') return undefined;
+  const off = (q.subItems ?? []).filter((s) => s.label in item.truths! && !!s.isCorrect !== item.truths![s.label]);
+  return off.length ? off.map((s) => `Ý ${s.label} phải là nhận định ${item.truths![s.label] ? 'ĐÚNG' : 'SAI'}`).join('; ') : undefined;
+}
+
 /** Các vị trí cùng đo một yêu cầu cần đạt (từ hai vị trí trở lên): chỗ dễ hỏi trùng nhất, phải chia khía cạnh. */
 export function sharedOutcomes(slots: ExamSlot[]): string[] {
   const groups = new Map<string, string[]>();
@@ -71,8 +78,9 @@ export function outlineBlock(plan: Outline, writing: ExamSlot[]): string {
   const others = [...plan].filter(([key]) => !writing.some((s) => s.key === key));
   return `
 === DÀN Ý ĐÃ CHỐT CHO CÁC CÂU CẦN VIẾT ===
-${mine.map((s) => { const o = plan.get(s.key)!; return `- ${s.key}: trọng tâm: ${o.focus || parts(o)}${o.focus && Object.keys(o.parts).length ? `. Các ý: ${parts(o)}` : ''}${o.context ? `. Bối cảnh: ${o.context}` : ''}${o.data ? `. Dữ liệu phải đưa vào câu: ${o.data}${o.use ? ` (học sinh dùng để ${o.use})` : ''}` : ''}${o.figure ? `. Dùng hình figureId "${o.figure}"` : ''}${basis(o) ? `. Căn cứ trong tài liệu: ${basis(o)}` : ''}`; }).join('\n')}
-${locked ? `Các ý trên đã được giáo viên duyệt. Mỗi câu, mỗi ý a) b) c) d) CHỈ hỏi đúng ý được giao: học sinh phải biết chính ý đó mới trả lời đúng. Không thay bằng ý quen thuộc hơn, không ghép thêm ý của câu khác. Ý được giao là điều học sinh phải tự nhớ ra hoặc suy ra, nên KHÔNG viết sẵn ý đó trong lời dẫn. Với Đúng – Sai, nhận định sai là nói ngược hoặc nói nhầm chính ý được giao.
+${mine.map((s) => { const o = plan.get(s.key)!; return `- ${s.key}: trọng tâm: ${o.focus || parts(o)}${o.focus && Object.keys(o.parts).length ? `. Các ý: ${parts(o)}` : ''}${o.context ? `. Bối cảnh: ${o.context}` : ''}${o.data ? `. Dữ liệu phải đưa vào câu: ${o.data}${o.use ? ` (học sinh dùng để ${o.use})` : ''}` : ''}${o.figure ? `. Dùng hình figureId "${o.figure}"` : ''}${o.truths ? `. BẮT BUỘC viết nhận định: ${Object.entries(o.truths).map(([k, v]) => `${k} ${v ? 'ĐÚNG' : 'SAI'}`).join(', ')}` : ''}${basis(o) ? `. Căn cứ trong tài liệu: ${basis(o)}` : ''}`; }).join('\n')}
+${locked ? `Các ý trên đã được giáo viên duyệt. Mỗi câu, mỗi ý a) b) c) d) CHỈ hỏi đúng ý được giao: học sinh phải biết chính ý đó mới trả lời đúng. Không thay bằng ý quen thuộc hơn, không ghép thêm ý của câu khác. Ý được giao là điều học sinh phải tự nhớ ra hoặc suy ra, nên KHÔNG viết sẵn ý đó trong lời dẫn. Với Đúng – Sai, viết đúng ý nào ĐÚNG, ý nào SAI như đã ghi; nhận định sai là nói nhầm chính ý được giao theo cách học sinh hay nhầm (nhầm nguyên nhân, nhầm thiết bị, đảo quan hệ), không phải thêm chữ "không".
+Với nhiều lựa chọn, ba phương án sai phải CÙNG LOẠI với phương án đúng (cùng là phương pháp, cùng là thiết bị, cùng là lí do...) và là khái niệm có thật trong chính bài học hoặc bài gần kề, đủ gần để học sinh chưa nắm chắc sẽ chọn nhầm. CẤM phương án chưa học bài cũng loại được.
 ` : ''}Viết đúng dàn ý trên. Dữ liệu ghi trong dàn ý phải xuất hiện trong lời dẫn và phải cần dùng tới mới trả lời được.
 ${others.length ? `
 === Ý ĐÃ GIAO CHO CÁC CÂU KHÁC TRONG ĐỀ (không hỏi lại, không nói sẵn trong câu dẫn, phương án hay nhận định) ===

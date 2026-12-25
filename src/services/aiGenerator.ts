@@ -5,7 +5,7 @@ import { getCachedFileAsBase64 } from '../utils/memoryManager';
 import { allotMarks, applyEssayPlan, balanceRubric, essayReleaseError, groupedEssayPositions } from '../utils/essayAssessment';
 import { LEVEL_NAMES, LEVELS, TYPE_NAMES, TYPES, bindToSlot, examPlanError, examSlots, planPrompt, slotLabel, type ExamSlot } from '../utils/examPlan';
 import { isTechnology, spreadAnswers, styleFaults } from '../utils/examQuality';
-import { batchSlots, missingData, outlineBlock, outlinePrompt, readOutline, type Outline } from './examOutline';
+import { batchSlots, missingData, truthFault, outlineBlock, outlinePrompt, readOutline, type Outline } from './examOutline';
 
 export interface GenerationProgressCallback {
   (step: number, message: string): void;
@@ -193,7 +193,7 @@ async function generateByPlan(
           try {
             const others = [...done, ...weak].filter(([key]) => key !== slot.key).map(([, q]) => q);
             const accepted = { ...acceptDraft(question, slot, chuDeList, figures, others), draftedBy: model };
-            const style = [...styleFaults(accepted, { technology }), missingData(outline.get(slot.key), accepted)].filter(Boolean);
+            const style = [...styleFaults(accepted, { technology }), missingData(outline.get(slot.key), accepted), truthFault(outline.get(slot.key), accepted)].filter(Boolean);
             if (style.length) { weak.set(slot.key, accepted); problems.push(`${slotLabel(slot)}: ${style.join('; ')}`); } else { done.set(slot.key, accepted); weak.delete(slot.key); }
           } catch (error) {
             const why = error instanceof Error ? error.message : String(error);
@@ -262,7 +262,7 @@ export async function rewriteQuestions(
           try {
             if (!question) throw new Error(`${slotLabel(slot)}: AI chưa trả về câu này`);
             const next = { ...acceptDraft(question, slot, chuDeList, config.figures ?? [], now), id: `${slot.key}_${Date.now()}`, draftedBy: model };
-            const style = [...styleFaults(next, { technology }), missingData(outline?.get(slot.key), next)].filter(Boolean);
+            const style = [...styleFaults(next, { technology }), missingData(outline?.get(slot.key), next), truthFault(outline?.get(slot.key), next)].filter(Boolean);
             if (style.length) { weak.set(slot.key, next); throw new Error(`${slotLabel(slot)}: ${style.join('; ')}`); }
             rewritten.set(slot.key, next);
           } catch (error) {

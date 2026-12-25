@@ -10,7 +10,7 @@ import { REVIEW_MODELS, extractTextFromGeminiResponse, fetchGeminiWithFallback, 
 import { isTechnology, styleFaults } from '../utils/examQuality';
 import { resolveApiKey, translateErrorToVietnamese } from './aiGenerator';
 import { docParts, jpegPart, type Part } from './docParts';
-import { driftPrompt, ideaDrift, type IdeaTable } from './ideaTable';
+import { driftPrompt, ideaDrift, tableEvidence, type IdeaTable } from './ideaTable';
 import { canReadPages, pageCount, renderPage, validBox, type Box } from './sgkFigures';
 
 export type IssueKind = 'answer' | 'multi' | 'none' | 'data' | 'level' | 'essay' | 'duplicate' | 'leak' | 'unsolved' | 'evidence' | 'doubt' | 'contested' | 'style';
@@ -389,7 +389,8 @@ export async function reviewExam({ config, apiKey, questions, cauList, only, onP
         else if (!ok) issues = [...issues, { kind: 'essay', severity: 'error', text: `Hướng dẫn chấm có lỗi: ${text(row?.loi) || 'AI không nêu rõ chỗ sai'}.` }];
       }
       issues = [...issues, ...(pairs[slot.key] ?? []), ...(drift[slot.key] ?? []).filter((d) => !(pairs[slot.key] ?? []).some((p) => p.kind === 'duplicate' && p.part === d.part)), ...styleFaults(q, { technology }).map((x): ReviewIssue => ({ kind: 'style', severity: 'warn', text: `${x}.` }))];
-      const e = evidence.get(slot.key);
+      const cited = evidence.get(slot.key);
+      const e = table && (!cited || cited.checked === 'không thấy') ? tableEvidence(table, slot, docs) ?? cited : cited;
       if (docs.length && solved.has(slot.key)) {
         if (!e) issues = [...issues, { kind: 'evidence', severity: 'warn', text: 'Chưa có căn cứ trong tài liệu. Nếu là phần mở rộng ngoài SGK thì Thầy xem có hợp lí không.' }];
         else if (e.checked === 'không thấy') issues = [...issues, { kind: 'evidence', severity: 'warn', text: `Căn cứ AI dẫn không có trong tài liệu${e.page ? ` (trang ${e.page})` : ''}: "${e.quote}".` }];
