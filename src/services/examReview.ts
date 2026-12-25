@@ -6,7 +6,7 @@
  */
 import type { CauItem, ExamConfig, QuestionItem, UploadedDocItem } from '../types/exam';
 import { LEVELS, LEVEL_NAMES, examSlots, slotLabel, type ExamSlot, TYPE_NAMES } from '../utils/examPlan';
-import { REVIEW_MODELS, extractTextFromGeminiResponse, fetchGeminiWithFallback, safeJsonParse, type SkippedModel } from '../utils/geminiModels';
+import { REVIEW_MODELS, extractTextFromGeminiResponse, fetchGeminiWithFallback, modelTrouble, safeJsonParse, type SkippedModel } from '../utils/geminiModels';
 import { isTechnology, styleFaults } from '../utils/examQuality';
 import { resolveApiKey, translateErrorToVietnamese } from './aiGenerator';
 import { docParts, jpegPart, type Part } from './docParts';
@@ -159,6 +159,11 @@ export function pairIssues(raw: unknown, keys: string[], targets = keys): Record
     const [first, second] = targets.includes(late.key) ? [early, late] : [late, early];
     add(second.key, { kind: 'duplicate', severity: 'error', text: `${mine(second)}${second.part ? 't' : 'T'}rùng ý với ${name(first)}${reason ? `: ${reason}` : ''}.` });
   });
+  // Chỗ mà chính lời dẫn của câu đã nói sẵn đáp án
+  (Array.isArray(o.san) ? o.san : []).forEach((x) => {
+    const at = Array.isArray(x) ? split(x[0]) : undefined;
+    if (at && targets.includes(at.key)) add(at.key, { kind: 'leak', severity: 'warn', text: `${mine(at)}${at.part ? 'l' : 'L'}ời dẫn đã nói sẵn đáp án, học sinh chỉ cần chép lại${text(x[1]) ? `: ${text(x[1]).replace(/\.+$/, '')}` : ''}.` });
+  });
   each(o.lo, (a, b, reason) => add(a.key, { kind: 'leak', severity: 'warn', text: `${mine(a)}${a.part ? 'l' : 'L'}àm lộ đáp án ${name(b)}${reason ? `: ${reason}` : ''}.` }));
   return found;
 }
@@ -199,7 +204,7 @@ Hãy tự giải từng câu dưới đây như một học sinh giỏi cẩn th
 ${blindSheet(questions)}
 ${others.length ? `\n=== CÁC CÂU KHÁC TRONG ĐỀ (chỉ để xét trùng ý, không cần giải) ===\n${blindSheet(others)}\n` : ''}
 === KẾT QUẢ (một đối tượng JSON) ===
-{"cau": [ ... ], "trung": [["NLC1", "DS2", "lí do"]], "lo": [["TL1", "NLC3", "lí do"]]}
+{"cau": [ ... ], "trung": [["NLC1", "DS2", "lí do"]], "lo": [["TL1", "NLC3", "lí do"]], "san": [["DS3a", "lí do"]]}
 ${ANSWER_FORMAT}
  "tranh_cai": {"d": "lí do"},          // ý (hoặc "cau" cho cả câu) mà đúng sai còn tuỳ điều kiện, hay tài liệu và kiến thức phổ thông không đủ để kết luận chắc chắn; không có thì {}
  "muc": "Biết" | "Hiểu" | "Vận dụng", // mức THỰC TẾ học sinh phải dùng để trả lời
@@ -208,6 +213,7 @@ ${ANSWER_FORMAT}
 - Mức: Biết là nhớ lại, nhận ra điều sách nêu sẵn. Hiểu là giải thích, phân biệt, so sánh, đọc ra ý nghĩa. Vận dụng là dùng kiến thức xử lí tình huống mới qua nhiều bước lập luận.
 - "trung": hai chỗ hỏi cùng một ý kiến thức, biết chỗ này là làm được chỗ kia. Xét chéo giữa mọi dạng, kể cả TỪNG Ý a) b) c) d) (ghi mã kèm ý, ví dụ "DS2c") với câu nhiều lựa chọn và câu tự luận. Cùng bài nhưng hỏi ý khác thì KHÔNG phải trùng.
 - "lo": chỗ thứ nhất nói sẵn đáp án của chỗ thứ hai. Đặc biệt soát câu tự luận yêu cầu kể tên hoặc nêu: các tên đó có xuất hiện ở câu khác để học sinh chép lại không.
+- "san": câu hoặc ý mà CHÍNH LỜI DẪN của nó đã nói sẵn đáp án, học sinh chưa học bài cũng chép lại được. Nhận định phải đọc số liệu rồi so sánh, tính toán hay suy luận thêm thì KHÔNG ghi vào đây.
 - ${hasDocs ? 'Căn cứ: "tai_lieu" và "trang" theo nhãn của tài liệu gửi kèm; "trich" chép đúng từng chữ. Tài liệu không có đoạn nào làm căn cứ thì ghi "trang": 0, "trich": "". KHÔNG bịa trang hay câu trích.' : 'Không có tài liệu kèm theo: ghi "trang": 0, "trich": "".'}`;
 }
 
@@ -349,6 +355,7 @@ export async function reviewExam({ config, apiKey, questions, cauList, only, onP
         : undefined,
       checkEvidence(docs, solved, key),
     ]);
+    const blocked = [...new Map([...skipped, ...modelTrouble()].filter((s) => s.model !== model).map((s) => [s.model, s])).values()];
     const again = rows(second?.json.cau), graded = rows(second?.json.tu_luan);
 
     return Object.fromEntries(targets.map(({ q, slot }): [string, QuestionReview] => {
@@ -377,7 +384,7 @@ export async function reviewExam({ config, apiKey, questions, cauList, only, onP
         if (!e) issues = [...issues, { kind: 'evidence', severity: 'warn', text: 'Chưa có căn cứ trong tài liệu. Nếu là phần mở rộng ngoài SGK thì Thầy xem có hợp lí không.' }];
         else if (e.checked === 'không thấy') issues = [...issues, { kind: 'evidence', severity: 'warn', text: `Căn cứ AI dẫn không có trong tài liệu${e.page ? ` (trang ${e.page})` : ''}: "${e.quote}".` }];
       }
-      return [slot.key, { print: fingerprint(q), issues, solved: base.solved, evidence: e, model, skipped }];
+      return [slot.key, { print: fingerprint(q), issues, solved: base.solved, evidence: e, model, skipped: blocked }];
     }));
   } catch (error) {
     throw new Error(translateErrorToVietnamese(error instanceof Error ? error.message : String(error)));

@@ -41,6 +41,16 @@ export function readOutline(raw: unknown, slots: ExamSlot[], figureIds: string[]
   return plan;
 }
 
+/** Các vị trí cùng đo một yêu cầu cần đạt (từ hai vị trí trở lên): chỗ dễ hỏi trùng nhất, phải chia khía cạnh. */
+export function sharedOutcomes(slots: ExamSlot[]): string[] {
+  const groups = new Map<string, string[]>();
+  for (const s of slots) s.items.forEach((c, i) => {
+    const key = `${c.noiDungId}|${c.muc}|${[...(c.maYCCD ?? [])].sort().join()}`;
+    groups.set(key, [...(groups.get(key) ?? []), s.items.length > 1 || s.type === 'DS' ? `${s.key}${c.y ?? 'abcd'[i]}` : s.key]);
+  });
+  return [...groups.values()].filter((g) => g.length > 1).map((g) => g.join(', '));
+}
+
 /** Phần dàn ý gửi kèm khi viết một cụm: chi tiết cho câu cần viết, và danh sách ý đã giao cho các câu khác. */
 export function outlineBlock(plan: Outline, writing: ExamSlot[]): string {
   const mine = writing.filter((s) => plan.has(s.key));
@@ -62,6 +72,7 @@ export function outlinePrompt({ subject, grade, textbook, minutes, reference, po
 }): string {
   const count = (type: ExamSlot['type']) => slots.filter((s) => s.type === type).length;
   const hard = slots.filter((s) => s.items.some((c) => c.muc === 'VanDung')).map(slotLabel);
+  const shared = sharedOutcomes(slots);
   const dataMin = technology ? Math.max(2, Math.ceil(slots.length / 4)) : 0;
   return `Bạn là tổ trưởng chuyên môn môn ${subject} lớp ${grade}, bộ sách ${textbook}, đang lập DÀN Ý cho một đề kiểm tra ${minutes} phút. Chưa viết câu hỏi, chỉ giao việc cho từng vị trí.
 ${reference}
@@ -71,7 +82,9 @@ ${positions}
 
 === CÁCH GIAO Ý ===
 1. Mỗi vị trí, và mỗi ý a) b) c) d) của câu Đúng – Sai, nhận MỘT ý kiến thức riêng. Không có hai chỗ nào hỏi cùng một ý, kể cả khi khác dạng câu.
-2. Nhiều vị trí cùng một yêu cầu cần đạt thì chia thành các khía cạnh khác hẳn nhau của yêu cầu đó, trải đều các mục trong tài liệu, không dồn vào vài ý quen thuộc.
+2. Nhiều vị trí cùng một yêu cầu cần đạt thì chia thành các khía cạnh khác hẳn nhau của yêu cầu đó, trải đều các mục trong tài liệu, không dồn vào vài ý quen thuộc.${shared.length ? ` Các nhóm vị trí sau cùng một yêu cầu cần đạt, mỗi vị trí trong nhóm phải lấy một khía cạnh khác:
+${shared.map((g) => `   · ${g}`).join('\n')}
+   Vị trí mức cao cũng không dùng lại kết luận đã hỏi ở vị trí mức thấp cùng bài (ví dụ đã hỏi "loại nào linh hoạt hơn" thì câu Vận dụng phải xoay quanh điều khác: chi phí, độ ổn định, cách bố trí, thứ tự công đoạn...).` : ''}
 3. Câu tự luận yêu cầu nêu, kể tên thì các tên đó không được là trọng tâm của câu nào khác. Nếu khó tránh, đổi câu tự luận sang phân tích, xử lí một tình huống cụ thể.
 4. Mỗi ý phải kết luận được chắc chắn từ tài liệu hoặc kiến thức phổ thông đã học. Bỏ các ý mà đúng hay sai còn tuỳ điều kiện, tuỳ doanh nghiệp, tuỳ quan điểm.
 5. Bối cảnh: ${setting}. Mỗi câu một sản phẩm hoặc nơi làm việc khác nhau, cụ thể, hợp lí về kĩ thuật.${technology ? ' Mọi câu Đúng – Sai, mọi câu mức Hiểu và Vận dụng đều phải có bối cảnh; câu mức Biết nên có bối cảnh ngắn.' : ' Môn có tính toán thì dữ kiện của bài toán được coi là bối cảnh.'}

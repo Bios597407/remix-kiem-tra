@@ -1,8 +1,9 @@
 /* Chất lượng câu hỏi và cách soạn theo cụm. Dữ liệu lấy từ đề Gemini thật ra ngày 25/12/2026, các lỗi đã đọc thấy phải bị bắt. */
 import assert from 'node:assert/strict';
 import { countOutcomes, examProfile, spreadAnswers, styleFaults } from '../utils/examQuality';
-import { batchSlots, outlineBlock, readOutline } from '../services/examOutline';
-import { fetchGeminiWithFallback, resetModelMemory } from '../utils/geminiModels';
+import { batchSlots, outlineBlock, readOutline, sharedOutcomes } from '../services/examOutline';
+import { applyEssayPlan } from '../utils/essayAssessment';
+import { fetchGeminiWithFallback, modelTrouble, resetModelMemory } from '../utils/geminiModels';
 import { pairIssues, readSolved, judge, repairKeys, sourceDocs } from '../services/examReview';
 import type { ExamSlot } from '../utils/examPlan';
 import type { QuestionItem } from '../types/exam';
@@ -127,6 +128,63 @@ const tests: Record<string, () => void | Promise<void>> = {
       calls.length = 0;
       await fetchGeminiWithFallback({ contents: [] }, 'k', { models: ['pro', 'gone', 'gemini-3.8-flash'] });
       assert.deepEqual(calls, ['gemini-3.8-flash']);
+    } finally { globalThis.fetch = real; resetModelMemory(); }
+  },
+  'câu dẫn nói sẵn đáp án thì bị bắt'() {
+    const leak = nlc('Công nghệ nào sau đây là công nghệ cốt lõi trong dây chuyền sản xuất tự động thuộc lĩnh vực kĩ thuật số của Cách mạng công nghiệp lần thứ 4?',
+      ['Công nghệ sinh học tái tạo vật liệu', 'Công nghệ rèn dập thủ công', 'Kỹ thuật số với các yếu tố IIoT, Dữ liệu lớn và AI', 'Kĩ thuật đúc áp lực'], 'C');
+    assert.match(styleFaults(leak, TECH).join(), /nói sẵn/);
+    // Cụm từ có ở nhiều phương án thì không phải lộ
+    const fine = nlc('Nhà máy cần chọn dây chuyền tự động cho hai loại sản phẩm: bu lông và vỏ bơm. Chọn cách nào?',
+      ['Dây chuyền tự động mềm cho cả hai', 'Dây chuyền tự động cứng cho cả hai', 'Dây chuyền tự động cứng cho bu lông', 'Dây chuyền tự động mềm cho bu lông'], 'C');
+    assert.deepEqual(styleFaults(fine, TECH), []);
+    assert.deepEqual(styleFaults(nlc('Trục có đường kính 40 mm, dung sai 0,1 mm. Đường kính danh nghĩa?', ['40 mm', '41 mm', '39 mm', '42 mm'], 'A'), TECH), []);
+  },
+  'người giải báo ý chỉ cần chép lại lời dẫn thì ghi vào đúng câu'() {
+    const r = pairIssues({ san: [['DS3a', 'lời dẫn đã ghi cảm biến thu thập nhiệt độ'], ['NLC10', 'câu dẫn nêu tên'], ['XX', 'lạc'], 'hỏng'] }, ['NLC10', 'DS3']);
+    assert.match(r.DS3[0].text, /ý a.*lời dẫn/is);
+    assert.equal(r.DS3[0].kind, 'leak');
+    assert.ok(r.NLC10 && Object.keys(r).length === 2);
+    assert.equal(pairIssues({ san: [['DS3a', 'x']] }, ['DS3', 'NLC1'], ['NLC1']).DS3, undefined);
+  },
+  'tự luận chia ý: AI tự ghi nhãn a) thì không in lặp'() {
+    const q = { part: 'part4', type: 'essay', question: 'Dữ kiện chung.', score: 1, essayParts: [
+      { positionId: 'TL1_a', question: 'a) a) Giải thích.', answer: 'a) Ý một (0,25 điểm)' }, { positionId: 'TL1_b', question: 'Ý b: Đề xuất.', answer: 'Bề mặt cần mài.' }] } as any;
+    applyEssayPlan([q], [[{ id: 'TL1_a', y: 'a', cauSo: 1, diem: 0.5, dang: 'TL' }, { id: 'TL1_b', y: 'b', cauSo: 1, diem: 0.5, dang: 'TL' }] as any]);
+    assert.equal(q.question, 'Dữ kiện chung.\na) Giải thích.\nb) Đề xuất.');
+    assert.deepEqual(q.rubric.map((r: any) => r.detail), ['a) Ý một (0,25 điểm)', 'b) Bề mặt cần mài.']);
+  },
+  'hướng dẫn chấm chia mốc lẻ hoặc gộp cả 0,5 điểm không chia mốc thì bị bắt'() {
+    const tl = (rubric: Array<[number, string]>) => ({ planId: 'TL1', part: 'part4', type: 'essay', level: 'Hiểu', question: GOOD, correctAnswer: '', explanation: '', score: 1, rubric: rubric.map(([point, detail]) => ({ step: '1', point, detail })) }) as any as QuestionItem;
+    assert.match(styleFaults(tl([[0.5, 'a) Nêu đúng (0,25 điểm). Giải thích (0,25 điểm)'], [0.5, 'b) Tạo phôi (0,10 điểm), phay (0,15 điểm), mài (0,25 điểm)']]), TECH).join(), /mốc.*0,1/);
+    assert.match(styleFaults(tl([[0.5, 'Chọn dây chuyền mềm và giải thích.'], [0.5, 'Nêu robot hàn (0,25 điểm), robot cấp phôi (0,25 điểm).']]), TECH).join(), /chưa chia/);
+    assert.deepEqual(styleFaults(tl([[0.25, 'x'], [0.25, 'y'], [0.5, 'z (0,25 đ); t (0.25đ)']]), TECH), []);
+    assert.deepEqual(styleFaults(tl([[0.25, 'x'], [0.75, 'z (0,5 điểm); t (0,25 điểm)']]), TECH), []);
+  },
+  'dàn ý: chỉ ra các vị trí cùng yêu cầu cần đạt để chia khía cạnh'() {
+    const at = (key: string, y: string[], ma: string) => ({ ...slot(key, y), items: slot(key, y).items.map((c: any) => ({ ...c, maYCCD: [ma] })) });
+    const lines = sharedOutcomes([at('NLC7', ['Hieu'], 'Y1'), at('NLC9', ['VanDung'], 'Y2'), at('DS2', ['Hieu', 'Hieu'], 'Y1'), at('TL2', ['VanDung'], 'Y2'), at('TL3', ['Biet'], 'Y3')]);
+    assert.deepEqual(lines, ['NLC7, DS2a, DS2b', 'NLC9, TL2']);
+  },
+  async 'gọi mô hình: quá lâu không trả lời thì chuyển mô hình khác, lượt sau để cuối'() {
+    const real = globalThis.fetch;
+    (globalThis as any).localStorage ??= { setItem() {}, getItem: () => null };
+    const calls: string[] = [];
+    globalThis.fetch = ((url: string, init: any) => {
+      const model = /models\/([^:]+)/.exec(url)![1];
+      calls.push(model);
+      if (model !== 'cham') return Promise.resolve({ ok: true, json: async () => ({ ok: 1 }) });
+      return new Promise((_, no) => init.signal?.addEventListener('abort', () => no(init.signal.reason ?? new Error('aborted'))));
+    }) as any;
+    try {
+      resetModelMemory();
+      const run = () => Promise.race([fetchGeminiWithFallback({ contents: [] }, 'k', { models: ['cham', 'nhanh'], timeoutMs: 30 }), new Promise<never>((_, no) => setTimeout(() => no(new Error('vẫn treo')), 1500))]);
+      const r = await run();
+      assert.equal(r.usedModel, 'nhanh');
+      assert.match(r.skipped.find((s) => s.model === 'cham')!.why, /không trả lời/);
+      await run();
+      assert.deepEqual(calls, ['cham', 'nhanh', 'nhanh']);
+      assert.ok(modelTrouble().some((s) => s.model === 'cham') && !modelTrouble().some((s) => s.model === 'nhanh'));
     } finally { globalThis.fetch = real; resetModelMemory(); }
   },
 };

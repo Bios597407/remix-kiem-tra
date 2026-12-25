@@ -10,7 +10,19 @@ const bare = (o: string) => o.replace(/^\s*(?:[A-D][.:)]\s*)+/u, '').trim();
 /** Từ tuyệt đối trong một ý SAI khiến học sinh đoán được mà không cần hiểu bài. */
 const ABSOLUTE = /(?<!\p{L})(?:chỉ có thể|chỉ dùng được|duy nhất|không bao giờ|luôn luôn|trong mọi trường hợp|hoàn toàn không|không hề)(?!\p{L})/iu;
 
-const MIN_CONTEXT = 20;        // số từ tối thiểu của lời dẫn để coi là có bối cảnh
+const syllables = (s: string) => (s.normalize('NFC').toLocaleLowerCase('vi-VN').replace(/kĩ(?!\p{L})/gu, 'kỹ').match(/[\p{L}\d]+/gu) ?? []);
+const FILLER = new Set(['là', 'sử', 'dụng', 'dùng', 'công', 'nghệ', 'phương', 'pháp', 'các', 'những', 'một']);
+/** Cụm mở đầu của phương án đúng đã nằm sẵn trong câu dẫn mà không phương án nào khác có: học sinh chỉ việc nhìn lại câu dẫn. */
+function givesAway(stem: string, options: string[], key: number): string {
+  const list = syllables(options[key]);
+  while (list.length && FILLER.has(list[0]!)) list.shift();
+  if (list.length < 2 || /^\d/.test(list[0]!)) return '';
+  const lead = list.slice(0, 3).join(' ');
+  const has = (s: string) => ` ${syllables(s).join(' ')} `.includes(` ${lead} `);
+  return has(stem) && !options.some((o, i) => i !== key && has(o)) ? lead : '';
+}
+
+const MIN_CONTEXT = 20;        // số từ tối thiểu của lời dẫn để coi là có lời dẫn
 
 export const isTechnology = (subject = '') => /công nghệ/iu.test(subject);
 
@@ -27,11 +39,20 @@ export function styleFaults(q: QuestionItem, { technology }: { technology: boole
   } else if (technology && q.level === 'Vận dụng' && count < MIN_CONTEXT && !q.figure) {
     faults.push('Ghi mức Vận dụng nhưng câu hỏi chưa đưa ra tình huống cụ thể');
   }
+  if (q.type === 'essay' && q.rubric?.length) {
+    // Chấm bài theo bước 0,25 điểm: mốc lẻ hơn thì không cộng được, gộp 0,5 điểm trở lên mà không chia mốc thì mỗi người chấm một kiểu
+    const inner = q.rubric.map((r) => [...r.detail.matchAll(/(\d+(?:[.,]\d+)?)\s*(?:điểm|đ)(?!\p{L})/giu)].map((m) => Number(m[1].replace(',', '.'))));
+    const odd = [...new Set([...inner.flat(), ...q.rubric.map((r) => r.point)].filter((x) => Math.abs(x * 4 - Math.round(x * 4)) > 1e-6))];
+    if (odd.length) faults.push(`Hướng dẫn chấm có mốc điểm lẻ (${odd.map((x) => String(x).replace('.', ',')).join('; ')}), phải chia theo mốc 0,25 điểm`);
+    else if (q.rubric.some((r, i) => r.point >= 0.5 && inner[i].length < 2)) faults.push('Hướng dẫn chấm gộp từ 0,5 điểm trở lên vào một ý, chưa chia thành mốc 0,25 điểm');
+  }
   if (q.type === 'mcq_single' && q.options?.length === 4) {
     const key = 'ABCD'.indexOf(String(q.correctAnswer).trim().toUpperCase());
     const size = q.options.map((o) => bare(o).length);
     const rest = Math.max(...size.filter((_, i) => i !== key));
     if (key >= 0 && size[key] > rest * 1.5 && size[key] - rest >= 20) faults.push('Phương án đúng dài hơn hẳn ba phương án còn lại nên dễ đoán');
+    const lead = key >= 0 ? givesAway(stemOf(q), q.options.map(bare), key) : '';
+    if (lead) faults.push(`Câu dẫn đã nói sẵn đáp án ("${lead}")`);
   }
   return faults;
 }

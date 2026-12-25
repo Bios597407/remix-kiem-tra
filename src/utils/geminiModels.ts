@@ -70,7 +70,13 @@ export function initializeAndClearModelCache(): void {
 export interface SkippedModel { model: string; why: string }
 /** Mô hình tài khoản này không dùng được (chưa mở quyền, hết lượt trong ngày): nhớ lại để lượt sau khỏi thử lại. */
 const unusable = new Map<string, string>();
-export const resetModelMemory = () => unusable.clear();
+/** Mô hình vừa im lặng quá lâu: các lượt sau để xuống cuối, khỏi mất thêm vài phút chờ. */
+const slow = new Set<string>();
+/** Mô hình đang gặp trở ngại và lý do gần nhất; dùng lại được thì xoá. Để báo cho giáo viên vì sao app phải dùng mô hình khác. */
+const trouble = new Map<string, string>();
+export const modelTrouble = (): SkippedModel[] => [...trouble].map(([model, why]) => ({ model, why }));
+export const resetModelMemory = () => { unusable.clear(); slow.clear(); trouble.clear(); };
+const PATIENCE = 90_000;       // thời gian tối đa chờ một mô hình trả lời
 
 interface Refusal { why: string; lasting?: boolean; wait?: number }
 function refusal(status: number, body: string): Refusal {
@@ -97,6 +103,7 @@ export async function fetchGeminiWithFallback(
     maxOutputTokens?: number;
     onModelTry?: (modelName: string) => void;
     models?: string[];        // mô hình muốn thử trước
+    timeoutMs?: number;       // quá thời gian này mà chưa trả lời thì chuyển mô hình khác
     avoid?: string;           // mô hình chỉ dùng khi không còn cái nào khác (người kiểm nên khác người soạn)
   }
 ): Promise<{ data: any; usedModel: string; skipped: SkippedModel[] }> {
@@ -106,10 +113,15 @@ export async function fetchGeminiWithFallback(
 
   const attempt = async (modelName: string): Promise<any> => {
     options?.onModelTry?.(modelName);
+    const patience = options?.timeoutMs ?? PATIENCE;
+    const stop = new AbortController();
+    const timer = setTimeout(() => stop.abort(), patience);
+    const skip = (why: string) => { trouble.set(modelName, why); if (!skipped.some((s) => s.model === modelName)) skipped.push({ model: modelName, why }); };
     try {
       const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
+        signal: stop.signal,
         body: JSON.stringify({
           ...requestBody,
           generationConfig: {
@@ -127,20 +139,28 @@ export async function fetchGeminiWithFallback(
         lastError = `[${modelName}] HTTP ${response.status}: ${body}`;
         if (no.lasting) unusable.set(`${apiKey}|${modelName}`, no.why);
         if (no.wait) busy.push({ model: modelName, wait: no.wait });
-        if (!skipped.some((s) => s.model === modelName)) skipped.push({ model: modelName, why: no.why });
+        skip(no.why);
         console.warn(`[AI] ${modelName}: ${no.why}`);
         return undefined;
       }
       const data = await response.json();
       localStorage.setItem('exam_ai_gemini_model', modelName);
+      trouble.delete(modelName);
+      slow.delete(modelName);
       return data;
     } catch (err: any) {
       if (err?.message === 'API key not valid') throw err;
       console.error(`[AI] ${modelName}:`, err);
-      lastError = err?.message || String(err);
-      if (!skipped.some((s) => s.model === modelName)) skipped.push({ model: modelName, why: 'lỗi kết nối' });
+      if (stop.signal.aborted) {
+        slow.add(modelName);
+        lastError = `[${modelName}] không trả lời sau ${Math.round(patience / 1000)} giây`;
+        skip('không trả lời, chờ quá lâu');
+      } else {
+        lastError = err?.message || String(err);
+        skip('lỗi kết nối');
+      }
       return undefined;
-    }
+    } finally { clearTimeout(timer); }
   };
   const run = async (names: string[]) => {
     for (const name of names) {
@@ -153,7 +173,8 @@ export async function fetchGeminiWithFallback(
   };
 
   const strong = [...new Set([...(options?.models ?? []), DEFAULT_MODEL, ...FALLBACK_MODELS])];
-  const ordered = strong.filter((m) => m !== options?.avoid).concat(options?.avoid ? [options.avoid] : []);
+  const preferred = strong.filter((m) => m !== options?.avoid).concat(options?.avoid ? [options.avoid] : []);
+  const ordered = [...preferred.filter((m) => !slow.has(m)), ...preferred.filter((m) => slow.has(m))];
   const first = await run(ordered);
   if (first) return first;
   if (busy.length) {

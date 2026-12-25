@@ -30,6 +30,9 @@ export function balanceRubric(question: QuestionItem): void {
   }));
 }
 
+/** Bỏ nhãn "a)" mà AI tự ghi ở đầu ý, vì app đã in nhãn. Chỉ bỏ đúng nhãn của ý đó. */
+const unlabel = (text: string, y: string) => text.trim().replace(new RegExp(`^(?:(?:ý|câu)?\\s*\\(?${y}\\s*[).:]\\s*)+`, 'iu'), '').trim() || text.trim();
+
 export function applyEssayPlan(questions: QuestionItem[], groups: CauItem[][]): void {
   const essays = questions.filter((question) => question.part === 'part4');
   if (essays.length !== groups.length) {
@@ -46,7 +49,11 @@ export function applyEssayPlan(questions: QuestionItem[], groups: CauItem[][]): 
       throw new Error(`Tự luận Câu ${number} chưa đúng cấu trúc: cần đủ đề và hướng dẫn chấm cho ý ${group.map((p) => p.y).join('/')}. Vui lòng tạo lại.`);
     }
     const byId = new Map(parts.map((part) => [part.positionId, part]));
-    question.essayParts = group.map((position) => byId.get(position.id)!);
+    question.essayParts = group.map((position) => {
+      const part = byId.get(position.id)!;
+      return { ...part, question: unlabel(part.question, position.y!), answer: unlabel(part.answer, position.y!) };
+    });
+    question.essayParts.forEach((part) => byId.set(part.positionId, part));
     question.question = [
       question.question.trim(),
       ...group.map((position) => `${position.y}) ${byId.get(position.id)!.question.trim()}`),

@@ -4,6 +4,7 @@ import type { CauItem, QuestionItem, UploadedDocItem } from '../types/exam';
 import { openReview, type QuestionReview } from '../services/examReview';
 import { examSlots, slotLabel } from '../utils/examPlan';
 import { examProfile } from '../utils/examQuality';
+import { LIGHT_MODELS } from '../utils/geminiModels';
 import { formatAnswerToString } from '../utils/examShuffler';
 import MathRenderer from '../utils/mathRenderer';
 import EvidenceModal from './EvidenceModal';
@@ -60,6 +61,7 @@ export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, 
   const opened = rows.find((r) => r.slot.key === showing);
   const model = rows.find((r) => r.review?.model)?.review?.model;
   const skipped = rows.find((r) => r.review?.model)?.review?.skipped ?? [];
+  const light = rows.filter((r) => LIGHT_MODELS.includes(r.q.draftedBy ?? '')).length;
   const writers = [...new Set(rows.map((r) => r.q.draftedBy).filter(Boolean))].join(', ');
   const profile = examProfile(rows.map((r) => r.q));
   const { A, B, C, D } = profile.answers;
@@ -99,8 +101,11 @@ export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, 
         AI giải lại từng câu khi không được xem đáp án, rồi app so với đề. Số câu theo mã gốc.{writers ? ` Mô hình soạn: ${writers}.` : ''}{model ? ` Mô hình kiểm: ${model}${writers === model ? ' (trùng mô hình soạn nên kém khách quan hơn)' : ''}.` : ''} AI vẫn có thể sai, Thầy quyết định cuối cùng.
       </p>
       {model && skipped.length > 0 && <p data-testid="skipped-models" className="mt-1 text-[11px] text-slate-600">Mô hình không dùng được với mã này: {skipped.map((s) => `${s.model} (${s.why})`).join(', ')}.</p>}
+      {light > 0 && <p data-testid="light-model" className="mt-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
+        {light} câu trong đề này do mô hình nhẹ viết vì các mô hình tốt đang không dùng được, chất lượng thường kém hơn. Nếu do hết lượt miễn phí trong ngày thì lượt mới có lại vào khoảng 14 đến 15 giờ chiều (giờ Việt Nam); lúc đó nên bấm Đổi câu hoặc tạo lại đề.
+      </p>}
       <p data-testid="exam-profile" className="mt-1 text-[11px] font-semibold text-slate-700">
-        {technology ? `${profile.context}/${profile.total} câu có bối cảnh, ${profile.data} câu có số liệu, ${profile.figures} câu có hình.` : ''}
+        {technology ? `${profile.context}/${profile.total} câu có lời dẫn từ 20 chữ trở lên, ${profile.data} câu có số liệu, ${profile.figures} câu có hình.` : ''}
         {A + B + C + D > 0 ? ` Đáp án phần nhiều lựa chọn: A ${A}, B ${B}, C ${C}, D ${D}.` : ''}
       </p>
 
