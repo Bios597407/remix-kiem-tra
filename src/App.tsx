@@ -826,7 +826,8 @@ export default function App({ draft }: { draft?: Draft }) {
     ...prev, [undoId(question.planId!)]: { question, review: openReview(latestTabs.current[activeGrade]?.reviews, question) },
   }));
 
-  const handleRewrite = async (keys: string[]) => {
+  /** Đổi câu theo yêu cầu. `fixing`: bấm Viết lại câu lỗi thì chỉ nhận câu mới khi nó ít lỗi hơn câu cũ. */
+  const handleRewrite = async (keys: string[], fixing = false) => {
     const revision = currentTabState.examRevision;
     let questions = currentTabState.generatedQuestions;
     const changed: string[] = [];
@@ -846,10 +847,24 @@ export default function App({ draft }: { draft?: Draft }) {
         } catch (error) { fail(error); }
       }
       if (!changed.length) return;
-      const found = Object.values(await reviewInto(questions, changed, changed.length === 1 ? changed[0] : undefined));
+      const reviews = await reviewInto(questions, changed, changed.length === 1 ? changed[0] : undefined);
+      const kept = !fixing ? [] : changed.filter((key) => {
+        const before = openReview(currentTabState.reviews, currentTabState.generatedQuestions.find((q) => q.planId === key)!);
+        return before && reviews[key] && badness(reviews[key]) >= badness(before);
+      });
+      kept.forEach((key) => {
+        const old = currentTabState.generatedQuestions.find((q) => q.planId === key)!, next = questions.find((q) => q.planId === key)!;
+        const tab = latestTabs.current[activeGrade];
+        if (tab?.examRevision !== revision || !tab.generatedQuestions.some((q) => q.id === next.id)) return;      // Thầy đã sửa câu này trong lúc chờ
+        replaceQuestion(activeGrade, revision, key, old, openReview(currentTabState.reviews, old));
+        setUndo(({ [undoId(key)]: _, ...rest }) => rest);
+      });
+      if (kept.length === changed.length) { toast.info(`AI viết lại ${changed.length} câu nhưng không khá hơn nên app giữ câu cũ. Thầy có thể bấm Sửa câu để tự chỉnh.`); return; }
+      const found = changed.filter((key) => !kept.includes(key)).map((key) => reviews[key]).filter(Boolean);
       const still = found.filter((r) => r.issues.some((x) => x.severity === 'error')).length;
-      if (still) toast.error(`Đã đổi ${changed.length} câu, còn ${still} câu máy vẫn báo lỗi.`);
-      else toast.success(`Đã đổi ${changed.length} câu và kiểm lại, không thấy lỗi.`);
+      if (kept.length) toast.info(`${kept.length} câu viết lại không khá hơn nên app giữ câu cũ.`);
+      if (still) toast.error(`Đã đổi ${found.length} câu, còn ${still} câu máy vẫn báo lỗi.`);
+      else toast.success(`Đã đổi ${found.length} câu và kiểm lại, không thấy lỗi.`);
     } catch (error) {
       fail(new Error(`Đã đổi câu nhưng chưa kiểm lại được: ${error instanceof Error ? error.message : error}`));
     } finally { setReviewBusy(undefined); }
@@ -1166,7 +1181,7 @@ export default function App({ draft }: { draft?: Draft }) {
                 busy: reviewBusy,
                 undoable: new Set(Object.keys(undo).filter((id) => id.startsWith(`${activeGrade}/`)).map((id) => id.split('/')[1])),
                 onReview: () => void runReview(currentTabState.generatedQuestions),
-                onRewrite: (keys) => void handleRewrite(keys),
+                onRewrite: (keys, fixing) => void handleRewrite(keys, fixing),
                 onEdit: setEditing,
                 onKeep: (key) => patchExam(activeGrade, currentTabState.examRevision, (tab) =>
                   tab.reviews?.[key] ? { reviews: { ...tab.reviews, [key]: { ...tab.reviews[key], accepted: true } } } : {}),

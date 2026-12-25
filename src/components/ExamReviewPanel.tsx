@@ -21,7 +21,7 @@ export interface ReviewActions {
   busy?: { key?: string; message: string };
   undoable: Set<string>;
   onReview: () => void;
-  onRewrite: (keys: string[]) => void;
+  onRewrite: (keys: string[], fixing?: boolean) => void;
   onEdit: (key: string) => void;
   onKeep: (key: string) => void;
   onUndo: (key: string) => void;
@@ -87,7 +87,7 @@ export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, 
             </button>
           )}
           {bad.length > 0 && (
-            <button type="button" disabled={!!busy} onClick={() => onRewrite(bad)} className={`${small} border-rose-600 bg-rose-600 text-white hover:bg-rose-700`}>
+            <button type="button" disabled={!!busy} onClick={() => onRewrite(bad, true)} className={`${small} border-rose-600 bg-rose-600 text-white hover:bg-rose-700`}>
               <RotateCw className="h-3 w-3" /> Viết lại {bad.length} câu lỗi
             </button>
           )}

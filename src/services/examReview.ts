@@ -234,9 +234,9 @@ ${essays.map(({ q, solution }) => `${blindSheet([q])}\nHướng dẫn chấm: ${
 ${ANSWER_FORMAT}}`;
 }
 
-async function ask(parts: Part[], key: string, avoid?: string): Promise<{ json: Record<string, unknown>; model: string; skipped: SkippedModel[] }> {
+async function ask(parts: Part[], key: string, avoid?: string, thinking: 'low' | 'medium' = 'medium'): Promise<{ json: Record<string, unknown>; model: string; skipped: SkippedModel[] }> {
   const { data, usedModel, skipped } = await fetchGeminiWithFallback({ contents: [{ parts }] }, key,
-    { temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 65536, models: REVIEW_MODELS, avoid });
+    { temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 65536, models: REVIEW_MODELS, avoid, thinking });
   const parsed = safeJsonParse(extractTextFromGeminiResponse(data));
   if (!parsed || typeof parsed !== 'object') throw new Error('AI trả về kết quả không đọc được');
   return { json: (Array.isArray(parsed) ? { cau: parsed } : parsed) as Record<string, unknown>, model: usedModel, skipped };
@@ -273,7 +273,7 @@ Trả về JSON: {"cau": [{"id": "NLC1", "co": true, "box_2d": [ymin, xmin, ymax
       const cut = name.lastIndexOf('#');
       parts.push({ text: `ẢNH "${name}"` }, jpegPart(await renderPage(name.slice(0, cut), Number(name.slice(cut + 1)), 1400)));
     }
-    const answers = rows((await ask(parts, key)).json.cau);
+    const answers = rows((await ask(parts, key, undefined, 'low')).json.cau);
     images.forEach(({ id, e }) => {
       const co = truth(answers.get(id)?.co);
       if (co === undefined) return;

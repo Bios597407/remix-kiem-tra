@@ -134,7 +134,7 @@ async function makeOutline(config: ExamConfig, apiKey: string, slots: ExamSlot[]
       positions: planPrompt(slots, cauList, chuDeList), slots, setting: settingOf(subjectOf(config), String(config.grade)), technology, figures: figures.map(figureLine),
     });
     const { data } = await fetchGeminiWithFallback({ contents: [{ parts: [{ text: prompt }, ...parts, ...figures.flatMap(figureParts)] }] }, apiKey,
-      { responseMimeType: 'application/json', maxOutputTokens: 65536, models: DRAFT_MODELS });
+      { responseMimeType: 'application/json', maxOutputTokens: 65536, models: DRAFT_MODELS, thinking: 'medium' });
     return readOutline(safeJsonParse(extractTextFromGeminiResponse(data)), slots, figures.map((f) => f.id));
   } catch (error) {
     if (/API key not valid/i.test(error instanceof Error ? error.message : '')) throw error;
@@ -203,8 +203,8 @@ async function generateByPlan(
         if (!round) onProgress?.(4, `Đã soạn ${finished} / ${slots.length} câu...`);
       }
     };
-    // Lượt đầu chạy hai cụm một lúc cho nhanh; các cụm đã có dàn ý riêng nên không hỏi trùng
-    await Promise.all(round || !outline.size ? [work()] : [work(), work()]);
+    // Lượt đầu chạy mọi cụm cùng lúc cho nhanh; các cụm đã có dàn ý riêng nên không hỏi trùng
+    await Promise.all(round || !outline.size ? [work()] : Array.from({ length: queue.length }, () => work()));
   }
   const drafts = slots.map((slot) => done.get(slot.key) ?? weak.get(slot.key));
   const questions = spreadAnswers(drafts.filter((q): q is QuestionItem => !!q))
@@ -645,6 +645,8 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
     {
       temperature: 0.4,
       models: DRAFT_MODELS,
+      // Đã có dàn ý thì chỉ còn viết ra câu; viết lại câu lỗi thì phải cân nhắc để không trùng lần nữa
+      thinking: progress?.outline?.size && !progress.problems.length ? 'low' : 'medium',
       responseMimeType: 'application/json',
       maxOutputTokens: 65536, // Maximum output to prevent truncation
     }

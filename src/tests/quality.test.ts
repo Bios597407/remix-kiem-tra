@@ -166,6 +166,24 @@ const tests: Record<string, () => void | Promise<void>> = {
     const lines = sharedOutcomes([at('NLC7', ['Hieu'], 'Y1'), at('NLC9', ['VanDung'], 'Y2'), at('DS2', ['Hieu', 'Hieu'], 'Y1'), at('TL2', ['VanDung'], 'Y2'), at('TL3', ['Biet'], 'Y3')]);
     assert.deepEqual(lines, ['NLC7, DS2a, DS2b', 'NLC9, TL2']);
   },
+  async 'gọi mô hình: chỉnh mức suy nghĩ, mô hình không nhận thì gọi lại không kèm mức'() {
+    const real = globalThis.fetch;
+    (globalThis as any).localStorage ??= { setItem() {}, getItem: () => null };
+    const sent: Array<[string, any]> = [];
+    globalThis.fetch = (async (url: string, init: any) => {
+      const model = /models\/([^:]+)/.exec(url)![1], think = JSON.parse(init.body).generationConfig.thinkingConfig;
+      sent.push([model, think?.thinkingLevel]);
+      return model === 'gemini-3.9-la' && think ? { ok: false, status: 400, text: async () => 'Thinking level is not supported for this model.' } : { ok: true, json: async () => ({ ok: 1 }) };
+    }) as any;
+    try {
+      resetModelMemory();
+      await fetchGeminiWithFallback({ contents: [] }, 'k', { models: ['gemini-3.8-flash'], thinking: 'low' });
+      await fetchGeminiWithFallback({ contents: [] }, 'k', { models: ['gemini-2.5-pro'], thinking: 'low' });
+      const r = await fetchGeminiWithFallback({ contents: [] }, 'k', { models: ['gemini-3.9-la'], thinking: 'low' });
+      assert.deepEqual(sent, [['gemini-3.8-flash', 'low'], ['gemini-2.5-pro', undefined], ['gemini-3.9-la', 'low'], ['gemini-3.9-la', undefined]]);
+      assert.equal(r.usedModel, 'gemini-3.9-la');
+    } finally { globalThis.fetch = real; resetModelMemory(); }
+  },
   async 'gọi mô hình: quá lâu không trả lời thì chuyển mô hình khác, lượt sau để cuối'() {
     const real = globalThis.fetch;
     (globalThis as any).localStorage ??= { setItem() {}, getItem: () => null };

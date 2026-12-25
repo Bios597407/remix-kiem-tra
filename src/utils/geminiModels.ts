@@ -103,6 +103,7 @@ export async function fetchGeminiWithFallback(
     maxOutputTokens?: number;
     onModelTry?: (modelName: string) => void;
     models?: string[];        // mô hình muốn thử trước
+    thinking?: 'low' | 'medium' | 'high';   // mức suy nghĩ: thấp thì nhanh, cao thì chậm mà kĩ
     timeoutMs?: number;       // quá thời gian này mà chưa trả lời thì chuyển mô hình khác
     avoid?: string;           // mô hình chỉ dùng khi không còn cái nào khác (người kiểm nên khác người soạn)
   }
@@ -111,7 +112,8 @@ export async function fetchGeminiWithFallback(
   const skipped: SkippedModel[] = [];
   const busy: Array<{ model: string; wait: number }> = [];
 
-  const attempt = async (modelName: string): Promise<any> => {
+  const attempt = async (modelName: string, plain = false): Promise<any> => {
+    const level = !plain && /^gemini-[3-9]/.test(modelName) ? options?.thinking : undefined;
     options?.onModelTry?.(modelName);
     const patience = options?.timeoutMs ?? PATIENCE;
     const stop = new AbortController();
@@ -129,11 +131,13 @@ export async function fetchGeminiWithFallback(
             ...(/^gemini-[3-9]/.test(modelName) ? {} : { temperature: options?.temperature ?? 0.7 }),
             responseMimeType: options?.responseMimeType ?? 'application/json',
             maxOutputTokens: options?.maxOutputTokens ?? 8192,
+            ...(level ? { thinkingConfig: { thinkingLevel: level } } : {}),
           },
         }),
       });
       if (!response.ok) {
         const body = await response.text();
+        if (level && response.status === 400 && /thinking/i.test(body)) return await attempt(modelName, true);
         if (/api[ _]key[ _](?:not[ _]valid|invalid)/i.test(body)) throw new Error('API key not valid');      // mã sai thì đổi mô hình cũng vô ích
         const no = refusal(response.status, body);
         lastError = `[${modelName}] HTTP ${response.status}: ${body}`;
