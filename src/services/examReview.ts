@@ -421,22 +421,28 @@ export async function reviewExam({ config, apiKey, questions, cauList, only, onP
       // Xếp theo thứ tự chữ cái để không lộ đâu là đáp án của đề
       return [...new Set([mine, theirs, ...(s.duDuKien ? [] : [`đề thiếu dữ kiện: ${s.thieu}`])])].sort();
     };
-    const [second, evidence, drift, expert] = await Promise.all([
-      disputed.length || essays.length
-        ? ask([{ text: secondPrompt(config, disputed.map((t) => ({ q: t.q, claims: claims(t) })), essays.map(({ q, slot }) => ({ q, solution: solved.get(slot.key)!.loiGiai || solved.get(slot.key)!.dapAn || '' }))) },
-          ...figureParts([...new Set([...disputed, ...essays].map(({ q }) => q))]), ...source], key, avoid).catch((error) => { console.warn('Lượt phân xử lỗi:', error); return undefined; })
+    // Phân xử đáp án phải đi riêng: các việc còn lại có in đáp án của đề nên không được để người phân xử nhìn thấy.
+    // Ba việc còn lại gộp một lượt gọi, vì mã miễn phí chỉ có ít lượt mỗi ngày.
+    const drifting = !!table && Object.keys(table.units).length > 0;
+    const jobs = [
+      ...(essays.length ? [secondPrompt(config, [], essays.map(({ q, slot }) => ({ q, solution: solved.get(slot.key)!.loiGiai || solved.get(slot.key)!.dapAn || '' })))] : []),
+      ...(drifting ? [driftPrompt(table!, questions, targets.map(({ slot }) => slot))] : []),
+      expertPrompt(config, targets.map(({ q }) => q), docs.length > 0),
+    ];
+    const [second, evidence, checks] = await Promise.all([
+      disputed.length
+        ? ask([{ text: secondPrompt(config, disputed.map((t) => ({ q: t.q, claims: claims(t) })), []) }, ...figureParts(disputed.map(({ q }) => q)), ...source], key, avoid)
+          .catch((error) => { console.warn('Lượt phân xử lỗi:', error); return undefined; })
         : undefined,
       checkEvidence(docs, solved, key),
-      table && Object.keys(table.units).length
-        ? ask([{ text: driftPrompt(table, questions, targets.map(({ slot }) => slot)) }], key, avoid).then(({ json }) => ideaDrift(json, table, slots, targets.map(({ slot }) => slot.key)))
-          .catch((error) => { console.warn('Chưa soi được câu lệch ý:', error); return {} as Record<string, ReviewIssue[]>; })
-        : {} as Record<string, ReviewIssue[]>,
-      ask([{ text: expertPrompt(config, targets.map(({ q }) => q), docs.length > 0) }, ...figureParts(targets.map(({ q }) => q)), ...source], key, avoid, 'high').then(({ json }) => expertIssues(json, targets.map(({ q }) => q)))
-        .catch((error) => { console.warn('Lượt soát chuyên môn lỗi:', error); return undefined; }),
+      ask([{ text: jobs.length === 1 ? jobs[0] : `Có ${jobs.length} việc ĐỘC LẬP dưới đây. Làm kĩ từng việc như thể chỉ có một mình nó, rồi trả về MỘT đối tượng JSON duy nhất gộp đủ mọi khoá mà các việc yêu cầu (${[essays.length ? '"tu_luan"' : '', drifting ? '"hoi"' : '', '"loi"'].filter(Boolean).join(', ')}). Thiếu một khoá là hỏng cả bài.\n\n${jobs.map((job, i) => `##### VIỆC ${i + 1} #####\n${job}`).join('\n\n')}` },
+        ...figureParts(targets.map(({ q }) => q)), ...source], key, avoid, 'high').then(({ json }) => json).catch((error) => { console.warn('Lượt soát gộp lỗi:', error); return undefined; }),
     ]);
+    const drift = drifting && checks ? ideaDrift(checks, table!, slots, targets.map(({ slot }) => slot.key)) : {};
+    const expert = Array.isArray(checks?.loi) ? expertIssues(checks, targets.map(({ q }) => q)) : undefined;
     const blocked = [...new Map([...skipped, ...modelTrouble()].filter((s) => s.model !== model).map((s) => [s.model, s])).values()];
     const coded = codeIssues(questions, targets.map(({ slot }) => slot.key), docs.filter(hasText).map((d) => d.content).join('\n'), technology);
-    const again = rows(second?.json.cau), graded = rows(second?.json.tu_luan);
+    const again = rows(second?.json.cau), graded = rows(checks?.tu_luan);
 
     return Object.fromEntries(targets.map(({ q, slot }): [string, QuestionReview] => {
       const base = first.get(slot.key)!;

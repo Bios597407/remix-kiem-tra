@@ -119,7 +119,10 @@ function refusal(status: number, body: string): Refusal {
   if (status === 404 || t.includes('not found') || t.includes('not_found') || t.includes('no longer available')) return { why: 'không có hoặc đã ngừng', lasting: true };
   if (status === 429) {
     if (/limit:\s*0(?!\d)/.test(t)) return { why: 'tài khoản miễn phí không dùng được', lasting: true };
-    if (/per_?day/.test(t)) return { why: 'đã hết lượt trong ngày', lasting: true };
+    if (/per_?day/.test(t)) {
+      const most = /"quotavalue"\s*:\s*"(\d+)"/.exec(t)?.[1];
+      return { why: `đã hết ${most ? `${most} ` : ''}lượt trong ngày`, lasting: true };
+    }
     const seconds = Number(/"retrydelay"\s*:\s*"([\d.]+)s"/.exec(t)?.[1] ?? 20);
     return { why: 'quá nhiều lượt trong một phút', wait: Math.min(seconds, 45) * 1000 };
   }

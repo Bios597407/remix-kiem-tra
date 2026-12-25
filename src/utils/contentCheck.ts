@@ -42,13 +42,20 @@ export function findLeaks(questions: QuestionItem[]): Leak[] {
 
 const RANKS = ['cốt lõi', 'nền tảng', 'chủ đạo', 'then chốt', 'quan trọng nhất'];
 const has = (text: string, phrase: string) => ` ${syllables(text).join(' ')} `.includes(` ${syllables(phrase).join(' ')} `);
+/** Câu có gán đúng chữ xếp hạng cho khái niệm này không: "X ... là ... cốt lõi", "vai trò cốt lõi của X" hoặc "cốt lõi là X". Chỉ cùng xuất hiện thì chưa đủ. */
+const owns = (text: string, owner: string, word: string) => {
+  const said = ` ${syllables(text).join(' ')} `, who = ` ${syllables(owner).join(' ')} `, rank = ` ${syllables(word).join(' ')} `;
+  const at = said.indexOf(rank), before = said.lastIndexOf(who, at), after = said.indexOf(who, at);
+  if (before >= 0) return true;
+  return after >= 0 && / (?:là|của) /.test(said.slice(at, after + 1)) && syllables(said.slice(at + rank.length - 1, after)).length <= 5;
+};
 /** Bài dành chữ "cốt lõi" cho một khái niệm mà câu lại gán chữ đó cho khái niệm khác: học sinh học đúng bài sẽ trả lời khác đáp án. */
 export function rankFaults(text: string, lesson: string): string[] {
   const clauses = lesson.split(/[\n.;:]+/);
   return RANKS.flatMap((word) => {
     const owners = clauses.filter((c) => has(c, word)).map((c) => { const at = c.search(/\slà\s/u); return at > 0 && !has(c.slice(0, at), word) ? c.slice(0, at).trim() : ''; });
     if (!owners.length || owners.some((o) => !o)) return [];       // bài không dùng chữ này, hoặc dùng theo cách mã không đọc chắc được
-    return sentences(text).filter((s) => has(s, word) && !owners.some((o) => has(s, o))).slice(0, 1)
+    return sentences(text).filter((s) => has(s, word) && !owners.some((o) => owns(s, o, word))).slice(0, 1)
       .map(() => `Bài dùng chữ "${word}" cho "${owners[0]}", ở đây lại dùng chữ đó cho điều khác. Nên bỏ chữ "${word}" hoặc gọi đúng như bài`);
   });
 }

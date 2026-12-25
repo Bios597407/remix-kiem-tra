@@ -29,6 +29,9 @@ const tests: Record<string, () => void> = {
     assert.equal(rankFaults('Dữ liệu lớn, Kết nối vạn vật và Trí tuệ nhân tạo là những yếu tố cốt lõi của công nghệ số.', BAI).length, 1);
     assert.deepEqual(rankFaults('Kỹ thuật số là công nghệ cốt lõi của dây chuyền sản xuất.', BAI), []);
     assert.deepEqual(rankFaults('Robot là thiết bị then chốt.', BAI), []);
+    assert.equal(rankFaults('Các chuyên gia đang thảo luận về các công nghệ cốt lõi cấu thành kỹ thuật số.', BAI).length, 1, 'có nhắc kĩ thuật số nhưng gán chữ cốt lõi cho thứ khác');
+    assert.deepEqual(rankFaults('Trình bày tác động cốt lõi của công nghệ kỹ thuật số.', BAI), []);
+    assert.deepEqual(rankFaults('Trong ba lĩnh vực, công nghệ kĩ thuật số đóng vai trò là công nghệ cốt lõi.', BAI), []);
   },
   'đạt dung sai rồi mới nhiệt luyện thì bị bắt, nhiệt luyện rồi mài thì không'() {
     assert.deepEqual(DE.filter((x) => orderFault(all(x))).map((x) => x.planId), ['DS1']);

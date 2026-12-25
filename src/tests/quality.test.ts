@@ -114,13 +114,15 @@ const tests: Record<string, () => void | Promise<void>> = {
       const no = (status: number, text: string) => ({ ok: false, status, text: async () => text });
       if (model === 'pro') return no(429, 'Quota exceeded, limit: 0');
       if (model === 'gone') return no(404, 'not found');
+      if (model === 'het') return no(429, '{"quotaId":"GenerateRequestsPerDayPerProjectPerModel-FreeTier","quotaValue":"20"}');
       if (model === 'gemini-3.8-flash' && !minute++) return no(429, '{"quotaId":"GenerateRequestsPerMinutePerProject","retryDelay":"0.01s"}');
       if (model === 'gemini-3.8-flash') return { ok: true, json: async () => ({ ok: 1 }) };
       return no(503, 'overloaded');
     }) as any;
     try {
       resetModelMemory();
-      const r = await fetchGeminiWithFallback({ contents: [] }, 'k', { temperature: 0.1, models: ['pro', 'gone', 'gemini-3.8-flash'] });
+      const r = await fetchGeminiWithFallback({ contents: [] }, 'k', { temperature: 0.1, models: ['pro', 'gone', 'het', 'gemini-3.8-flash'] });
+      assert.equal(r.skipped.find((s) => s.model === 'het')!.why, 'đã hết 20 lượt trong ngày');
       assert.equal(r.usedModel, 'gemini-3.8-flash');
       assert.match(r.skipped.find((s) => s.model === 'pro')!.why, /miễn phí/);
       assert.ok(!('temperature' in bodies[calls.indexOf('gemini-3.8-flash')].generationConfig));

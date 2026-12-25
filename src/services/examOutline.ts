@@ -9,7 +9,7 @@ export interface OutlineItem { focus: string; context: string; data: string; fig
 export type Outline = Map<string, OutlineItem>;
 
 const WEIGHT = { NLC: 1, DS: 2, TLN: 1, TL: 2 } as const;
-const CAPACITY = 7;            // đủ nhỏ để AI chăm từng câu, đủ lớn để không tốn nhiều lượt gọi
+const CAPACITY = 9;            // đề 19 câu chia 3 cụm: mã miễn phí chỉ có ít lượt mỗi ngày nên không chia nhỏ hơn
 
 export function batchSlots(slots: ExamSlot[]): ExamSlot[][] {
   const groups: ExamSlot[][] = [];
