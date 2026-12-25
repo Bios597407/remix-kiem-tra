@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { countOutcomes, examProfile, spreadAnswers, styleFaults } from '../utils/examQuality';
 import { batchSlots, outlineBlock, readOutline, sharedOutcomes } from '../services/examOutline';
 import { applyEssayPlan } from '../utils/essayAssessment';
-import { fetchGeminiWithFallback, modelTrouble, resetModelMemory } from '../utils/geminiModels';
+import { fetchGeminiWithFallback, modelTrouble, readStream, resetModelMemory } from '../utils/geminiModels';
 import { expertIssues, expertPrompt, pairIssues, readSolved, judge, repairKeys, sourceDocs } from '../services/examReview';
 import type { ExamSlot } from '../utils/examPlan';
 import type { QuestionItem } from '../types/exam';
@@ -199,6 +199,30 @@ const tests: Record<string, () => void | Promise<void>> = {
       const r = await fetchGeminiWithFallback({ contents: [] }, 'k', { models: ['gemini-3.9-la'], thinking: 'low' });
       assert.deepEqual(sent, [['gemini-3.8-flash', 'low'], ['gemini-2.5-pro', undefined], ['gemini-3.9-la', 'low'], ['gemini-3.9-la', undefined]]);
       assert.equal(r.usedModel, 'gemini-3.9-la');
+    } finally { globalThis.fetch = real; resetModelMemory(); }
+  },
+  async 'gọi mô hình: nhận trả lời theo từng đoạn, bỏ phần suy nghĩ, chữ tiếng Việt cắt giữa chừng vẫn đúng'() {
+    const raw = new TextEncoder().encode(['data: {"candidates":[{"content":{"parts":[{"text":"đang nghĩ","thought":true}]}}]}', 'data: {"candidates":[{"content":{"parts":[{"text":"{\\"y\\":\\"Tiện"}]}}]}', 'data: {"candidates":[{"content":{"parts":[{"text":" và phay\\"}"}]},"finishReason":"STOP"}]}', ''].join('\r\n\r\n'));
+    let signs = 0;
+    const body = new ReadableStream({ start(c) { for (let i = 0; i < raw.length; i += 7) c.enqueue(raw.slice(i, i + 7)); c.close(); } });
+    const data = await readStream(new Response(body, { headers: { 'content-type': 'text/event-stream' } }), () => { signs++; });
+    assert.deepEqual(JSON.parse(data.candidates[0].content.parts[0].text), { y: 'Tiện và phay' });
+    assert.ok(signs > 5);
+    await assert.rejects(readStream(new Response('data: {"candidates":[{"finishReason":"STOP"}]}\n\n', { headers: { 'content-type': 'text/event-stream' } }), () => {}), /rỗng/);
+  },
+  async 'gọi mô hình: bản tốt hơn đang trả lời dở thì đợi lấy bài của nó, không lấy vội bài của bản dự phòng'() {
+    const real = globalThis.fetch;
+    (globalThis as any).localStorage ??= { setItem() {}, getItem: () => null };
+    const line = (text: string) => new TextEncoder().encode(`data: ${JSON.stringify({ candidates: [{ content: { parts: [{ text }] } }] })}\n\n`);
+    globalThis.fetch = (async (url: string) => {
+      const model = /models\/([^:]+)/.exec(url)![1];
+      if (model === 'phu') return { ok: true, json: async () => ({ ai: 'phu' }) };
+      return new Response(new ReadableStream({ async start(c) { await new Promise((r) => setTimeout(r, 60)); c.enqueue(line('{"ai":')); await new Promise((r) => setTimeout(r, 30)); c.enqueue(line('"tot"}')); c.close(); } }), { headers: { 'content-type': 'text/event-stream' } });
+    }) as any;
+    try {
+      resetModelMemory();
+      const r = await fetchGeminiWithFallback({ contents: [] }, 'k', { models: ['tot', 'phu'], hedgeMs: 20 });
+      assert.equal(r.usedModel, 'tot');
     } finally { globalThis.fetch = real; resetModelMemory(); }
   },
   async 'gọi mô hình: quá lâu không trả lời thì chuyển mô hình khác, lượt sau để cuối'() {

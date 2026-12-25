@@ -1,6 +1,6 @@
 /* Bảng ý kiến thức: mỗi ý một vị trí, ý trùng bị loại, app tự chia điểm hướng dẫn chấm. Lỗi mẫu lấy từ đề Gemini thật chiều 25/12/2026. */
 import assert from 'node:assert/strict';
-import { applyFrames, dropRepeats, ideaDrift, ideaGroups, placeIdeas, readIdeas, spareIdeas, retarget, swapIdea, tableEvidence, tableGaps, tableOutline, unitsOf, usesIdeaTable, type Idea, type IdeaTable } from '../services/ideaTable';
+import { applyAudit, auditPrompt, fixAll, editFrame, editIdea, applyFrames, dropRepeats, ideaDrift, ideaGroups, placeIdeas, readIdeas, spareIdeas, retarget, swapIdea, tableEvidence, tableGaps, tableOutline, unitsOf, usesIdeaTable, type Idea, type IdeaTable } from '../services/ideaTable';
 import { missingData, outlineBlock, truthFault } from '../services/examOutline';
 import { allotMarks } from '../utils/essayAssessment';
 import { styleFaults } from '../utils/examQuality';
@@ -27,6 +27,26 @@ const full = [
 ];
 
 const tests: Record<string, () => void> = {
+  'soát bảng ý: lỗi vào đúng ô, bấm sửa thì thay đúng chỗ và hết báo đỏ; ý bịa vị trí thì bỏ'() {
+    const lesson = 'Kĩ thuật số là công nghệ cốt lõi trong dây chuyền sản xuất. Yếu tố chính của kĩ thuật số: dữ liệu lớn.';
+    const base = { ...table(full), frames: { DS1: { context: 'Trục khuỷu tiện đạt dung sai 0,015 mm sau đó đem tôi và ram', data: '55 HRC', figure: '' }, NLC1: { context: 'Xưởng rèn', data: '', figure: '' } } };
+    const wrong = { ...base, ideas: base.ideas.map((i) => (i.id === base.units.TL2 ? { ...i, text: 'Dữ liệu lớn là yếu tố cốt lõi của công nghệ số' } : i)) };
+    const t = applyAudit(wrong, { loi: [
+      { o: '(DS1c)', cho: 'y', loai: 'trinh_tu', vi_sao: 'thiếu bước mài.', sua: 'Ram ngay sau khi tôi rồi mài tinh' },
+      { o: 'NLC1', cho: 'boi_canh', loai: 'mau_thuan', vi_sao: 'xưởng rèn không hợp', sua: 'Xưởng đúc gang' },
+      { o: 'NLC9', cho: 'y', vi_sao: 'không có câu này', sua: 'x' }, { o: 'DS1a', cho: 'y', vi_sao: '', sua: 'x' }, null] }, slots, lesson, true);
+    assert.deepEqual(Object.keys(t.faults!).sort(), ['DS1#', 'DS1c', 'NLC1#', 'TL2']);
+    assert.match(t.faults!.DS1c[0].text, /^Sai trình tự công nghệ: thiếu bước mài\.$/);
+    assert.match(t.faults!['DS1#'][0].text, /biến dạng/);
+    assert.match(t.faults!.TL2[0].text, /cốt lõi/);
+    const done = fixAll(t, groups);
+    assert.deepEqual(Object.keys(done.faults!).sort(), ['DS1#', 'TL2']);
+    assert.equal(done.frames.NLC1.context, 'Xưởng đúc gang');
+    assert.equal(done.ideas.find((i) => i.id === done.units.DS1c)!.text, 'Ram ngay sau khi tôi rồi mài tinh');
+    assert.deepEqual(Object.keys(editIdea(editFrame(done, 'DS1', { context: 'Trục bơm' }), 'TL2', 'Dữ liệu lớn là yếu tố chính', groups).faults!), []);
+    assert.deepEqual(Object.keys(applyAudit(wrong, 'hỏng', slots, lesson, true).faults!).sort(), ['DS1#', 'TL2'], 'AI không chạy thì mã vẫn dò được');
+    assert.ok(auditPrompt({ subject: 'Công nghệ', grade: '11', textbook: 'KNTT', reference: '', table: wrong, slots }).includes('(TL2) Dữ liệu lớn là yếu tố cốt lõi'));
+  },
   'nhóm theo bài và mức, đếm đủ chỗ cần ý kể cả từng ý Đúng – Sai và từng ý tự luận'() {
     assert.deepEqual(groups.map((g) => [g.id, g.lesson, g.level, g.units.map((u) => u.key).join()]), [
       ['G1', 'Bài 11', 'Biet', 'NLC1,DS1a,DS1b'], ['G2', 'Bài 11', 'Hieu', 'DS1c,DS1d'], ['G3', 'Bài 12', 'Hieu', 'NLC2,TL1a,TL1b,TL2']]);

@@ -5,6 +5,7 @@ import { getCachedFileAsBase64 } from '../utils/memoryManager';
 import { allotMarks, applyEssayPlan, balanceRubric, essayReleaseError, groupedEssayPositions } from '../utils/essayAssessment';
 import { LEVEL_NAMES, LEVELS, TYPE_NAMES, TYPES, bindToSlot, examPlanError, examSlots, planPrompt, slotLabel, type ExamSlot } from '../utils/examPlan';
 import { isTechnology, spreadAnswers, styleFaults } from '../utils/examQuality';
+import { codeIssues, hasText, sourceDocs } from './examReview';
 import { batchSlots, missingData, truthFault, outlineBlock, outlinePrompt, readOutline, type Outline } from './examOutline';
 
 export interface GenerationProgressCallback {
@@ -158,6 +159,7 @@ async function generateByPlan(
   let problems: string[] = [], failure: unknown;
   const figures = config.figures ?? [];
   const technology = technologyOf(config);
+  const lesson = sourceDocs(config).filter(hasText).map((d) => d.content).join('\n');
   if (!approved) onProgress?.(3, `Đang lập dàn ý cho ${slots.length} câu để không hỏi trùng...`);
   const outline = approved ?? await makeOutline(config, apiKey, slots, cauList, chuDeList);
 
@@ -206,6 +208,16 @@ async function generateByPlan(
     };
     // Lượt đầu chạy mọi cụm cùng lúc cho nhanh; các cụm đã có dàn ý riêng nên không hỏi trùng
     await Promise.all(round || !outline.size ? [work()] : Array.from({ length: queue.length }, () => work()));
+    // Các cụm viết cùng lúc nên không biết nhau: soát chéo cả đề bằng mã, câu nào lộ đáp án câu khác, gọi sai tên hay ngược trình tự thì viết lại ngay lượt sau
+    if (!round) {
+      const written = new Map([...done, ...weak]);
+      for (const [key, issues] of Object.entries(codeIssues([...written.values()], [...written.keys()], lesson, technology))) {
+        const slot = slots.find((s) => s.key === key)!;
+        weak.set(key, written.get(key)!);
+        done.delete(key);
+        problems.push(`${slotLabel(slot)}: ${issues.map((i) => i.text).join(' ')}`);
+      }
+    }
   }
   const drafts = slots.map((slot) => done.get(slot.key) ?? weak.get(slot.key));
   const questions = spreadAnswers(drafts.filter((q): q is QuestionItem => !!q))
@@ -403,7 +415,7 @@ function writingRules(technology: boolean, skip: boolean): string {
 - Tự luận: đề nêu điều kiện nào thì phải cần tới điều kiện đó khi trả lời, và hướng dẫn chấm phải xử lí ĐỦ mọi điều kiện đã nêu. Hướng dẫn chấm chia thành từng ý chấm, hệ thống tự cho mỗi ý 0,25 điểm: câu 1 điểm viết đúng 4 phần tử "rubric", ý 0,5 điểm viết đúng 2 phần tử "steps". Mỗi ý chấm là một điều cụ thể học sinh phải viết ra; KHÔNG ghi con số điểm.
 - Số liệu nhiều thì mỗi dòng một thông số, xuống dòng bằng \\n, không vẽ bảng bằng kí tự.
 - Đúng kĩ thuật: vật liệu, máy, phương pháp gia công và trình tự nguyên công phải đúng với sản phẩm (răng của bánh răng tạo bằng phay lăn, xọc hoặc chuốt chứ không tiện; mài sau nhiệt luyện...). Không chắc thì chọn sản phẩm khác đơn giản hơn. Khẳng định "đầy đủ các bước", "đúng trình tự" thì phải đối chiếu từng bước với tài liệu.
-- Lời văn trong sáng, câu ngắn, đúng thuật ngữ của tài liệu. Không dùng "tối ưu nhất", "cực cao", "mạnh mẽ" hay lời mở đầu chung chung.${technology ? `
+- Lời văn trong sáng, câu ngắn, đúng thuật ngữ của tài liệu. Các chữ xếp hạng "cốt lõi", "chính", "cơ bản", "nền tảng" chỉ dùng cho đúng khái niệm mà tài liệu dùng chữ đó. Không dùng "tối ưu nhất", "cực cao", "mạnh mẽ" hay lời mở đầu chung chung.${technology ? `
 
 VÍ DỤ VỀ ĐỘ SÂU (chỉ học cách viết, KHÔNG dùng lại nội dung, sản phẩm hay số liệu):
 · Nhiều lựa chọn, mức Hiểu: "Một mẻ 200 bánh răng sau khi tôi có độ cứng đạt yêu cầu nhưng 18 chiếc bị nứt ở chân răng khi va đập nhẹ. Khâu nào nhiều khả năng đã bị bỏ qua?" Phương án: "Ram sau khi tôi" / "Mài mặt đầu" / "Sơn chống gỉ" / "Đo độ nhám".
@@ -648,7 +660,7 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
       temperature: 0.4,
       models: DRAFT_MODELS,
       // Đã có dàn ý thì chỉ còn viết ra câu; viết lại câu lỗi thì phải cân nhắc để không trùng lần nữa
-      thinking: progress?.outline?.size && !progress.problems.length ? 'low' : 'medium',
+      thinking: progress?.problems.length ? 'high' : 'medium',
       responseMimeType: 'application/json',
       maxOutputTokens: 65536, // Maximum output to prevent truncation
     }

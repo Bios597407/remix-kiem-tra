@@ -7,18 +7,17 @@ export const DEFAULT_MODEL = 'gemini-3-flash-preview';
 
 /** Các mô hình dự phòng, thử lần lượt khi mô hình trước không dùng được. */
 export const FALLBACK_MODELS = [
-  'gemini-3-flash-preview',
   'gemini-3.6-flash',
   'gemini-3.8-flash',
-  'gemini-2.5-pro',
+  'gemini-3-flash-preview',
 ];
 /** Mô hình nhẹ: chỉ dùng khi mọi mô hình khác đều không được, vì câu hỏi viết ra kém hơn hẳn. */
 export const LIGHT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 
-/** Soạn đề. Bản 3.8 để cuối: với mã miễn phí nó thường im lặng tới hết giờ chờ, làm mỗi lượt chậm thêm vài phút (đo ngày 25/12/2026). */
-export const DRAFT_MODELS = ['gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.8-flash'];
+/** Tách ý và soạn đề: bản mới trước. Bản nào im lặng thì bản sau chạy song song nên không mất công chờ. */
+export const DRAFT_MODELS = ['gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview'];
 /** Thẩm định đề: ưu tiên mô hình suy luận mạnh; tài khoản không dùng được thì lùi dần. */
-export const REVIEW_MODELS = ['gemini-3.1-pro-preview', 'gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.8-flash'];
+export const REVIEW_MODELS = ['gemini-3.1-pro-preview', 'gemini-3.6-flash', 'gemini-3.8-flash', 'gemini-3-flash-preview'];
 
 /**
  * Checks localStorage for deprecated models and overrides them with the new default.
@@ -70,13 +69,49 @@ export function initializeAndClearModelCache(): void {
 export interface SkippedModel { model: string; why: string }
 /** Mô hình tài khoản này không dùng được (chưa mở quyền, hết lượt trong ngày): nhớ lại để lượt sau khỏi thử lại. */
 const unusable = new Map<string, string>();
-/** Mô hình vừa im lặng quá lâu: các lượt sau để xuống cuối, khỏi mất thêm vài phút chờ. */
-const slow = new Set<string>();
+/** Mô hình vừa im lặng quá lâu và lúc xảy ra: trong 10 phút sau để xuống cuối, rồi lại cho thử vì máy chủ Google lúc nghẽn lúc không. */
+const slow = new Map<string, number>();
+const sluggish = (model: string) => Date.now() - (slow.get(model) ?? -Infinity) < 600_000;
 /** Mô hình đang gặp trở ngại và lý do gần nhất; dùng lại được thì xoá. Để báo cho giáo viên vì sao app phải dùng mô hình khác. */
 const trouble = new Map<string, string>();
 export const modelTrouble = (): SkippedModel[] => [...trouble].map(([model, why]) => ({ model, why }));
 export const resetModelMemory = () => { unusable.clear(); slow.clear(); trouble.clear(); };
-const PATIENCE = 90_000;       // thời gian tối đa chờ một mô hình trả lời
+const HEDGE = 45_000;          // im lặng quá mức này thì cho mô hình kế tiếp chạy song song
+const FIRST_SIGN = 210_000;    // chờ tối đa tới khi mô hình có chữ đầu tiên
+const SILENCE = 100_000;       // đang trả lời mà ngưng quá lâu
+const WHOLE = 480_000;         // thời gian tối đa của cả một lượt
+const GRACE = 20_000;          // mô hình sau đã xong: đợi thêm mô hình tốt hơn còn im lặng
+const GRACE_ALIVE = 120_000;   // ... hoặc đang trả lời dở
+
+/** Đọc câu trả lời về từng đoạn (SSE), gộp lại thành một. Máy chủ trả nguyên khối JSON thì đọc như thường. */
+export async function readStream(response: Response, onSign: () => void): Promise<any> {
+  if (!response.body || !/event-stream/.test(response.headers?.get('content-type') ?? '')) return response.json();
+  const reader = response.body.getReader(), decoder = new TextDecoder();
+  const parts: any[] = [];
+  let rest = '', last: any;
+  const take = (line: string) => {
+    const json = /^data:\s*(.+)$/.exec(line.trim())?.[1];
+    if (!json || json === '[DONE]') return;
+    const chunk = JSON.parse(json);
+    if (chunk.error) throw new Error(chunk.error.message || 'Máy chủ Google báo lỗi giữa chừng');
+    last = chunk;
+    parts.push(...(chunk.candidates?.[0]?.content?.parts ?? []));
+  };
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    onSign();
+    rest += decoder.decode(value, { stream: true });
+    const lines = rest.split(/\r?\n/);
+    rest = lines.pop()!;
+    lines.forEach(take);
+  }
+  take(rest + decoder.decode());
+  // Gộp các mẩu chữ liền nhau, để riêng phần suy nghĩ
+  const said = parts.filter((p) => typeof p.text === 'string' && !p.thought).map((p) => p.text).join('');
+  if (!said.trim()) throw new Error('Mô hình trả lời rỗng');
+  return { ...last, candidates: [{ ...last?.candidates?.[0], content: { role: 'model', parts: [{ text: said }] } }] };
+}
 
 interface Refusal { why: string; lasting?: boolean; wait?: number }
 function refusal(status: number, body: string): Refusal {
@@ -104,7 +139,8 @@ export async function fetchGeminiWithFallback(
     onModelTry?: (modelName: string) => void;
     models?: string[];        // mô hình muốn thử trước
     thinking?: 'low' | 'medium' | 'high';   // mức suy nghĩ: thấp thì nhanh, cao thì chậm mà kĩ
-    timeoutMs?: number;       // quá thời gian này mà chưa trả lời thì chuyển mô hình khác
+    timeoutMs?: number;       // chờ tối đa khi mô hình im lặng (mặc định theo FIRST_SIGN, SILENCE)
+    hedgeMs?: number;         // im lặng bao lâu thì cho mô hình kế tiếp chạy song song
     avoid?: string;           // mô hình chỉ dùng khi không còn cái nào khác (người kiểm nên khác người soạn)
   }
 ): Promise<{ data: any; usedModel: string; skipped: SkippedModel[] }> {
@@ -112,15 +148,18 @@ export async function fetchGeminiWithFallback(
   const skipped: SkippedModel[] = [];
   const busy: Array<{ model: string; wait: number }> = [];
 
-  const attempt = async (modelName: string, plain = false): Promise<any> => {
+  type Entry = { model: string; at: number; end: number; alive: boolean; done: boolean; dropped?: boolean; data?: any; error?: unknown; stop: AbortController; over: Promise<void> };
+  const attempt = async (entry: Entry, plain = false): Promise<any> => {
+    const modelName = entry.model, stop = entry.stop;
     const level = !plain && /^gemini-[3-9]/.test(modelName) ? options?.thinking : undefined;
     options?.onModelTry?.(modelName);
-    const patience = options?.timeoutMs ?? PATIENCE;
-    const stop = new AbortController();
-    const timer = setTimeout(() => stop.abort(), patience);
+    let timer: ReturnType<typeof setTimeout> | undefined, limit = 0;
+    const wait = (ms: number) => { clearTimeout(timer); limit = ms; timer = setTimeout(() => stop.abort(), ms); };
+    const cap = setTimeout(() => stop.abort(), WHOLE);
+    wait(options?.timeoutMs ?? FIRST_SIGN);
     const skip = (why: string) => { trouble.set(modelName, why); if (!skipped.some((s) => s.model === modelName)) skipped.push({ model: modelName, why }); };
     try {
-      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:streamGenerateContent?alt=sse&key=${apiKey}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: stop.signal,
@@ -131,13 +170,14 @@ export async function fetchGeminiWithFallback(
             ...(/^gemini-[3-9]/.test(modelName) ? {} : { temperature: options?.temperature ?? 0.7 }),
             responseMimeType: options?.responseMimeType ?? 'application/json',
             maxOutputTokens: options?.maxOutputTokens ?? 8192,
-            ...(level ? { thinkingConfig: { thinkingLevel: level } } : {}),
+            // Nhận cả phần tóm tắt suy nghĩ: có chữ về là biết mô hình đang làm, không phải treo
+            ...(level ? { thinkingConfig: { thinkingLevel: level, includeThoughts: true } } : {}),
           },
         }),
       });
       if (!response.ok) {
         const body = await response.text();
-        if (level && response.status === 400 && /thinking/i.test(body)) return await attempt(modelName, true);
+        if (level && response.status === 400 && /thinking/i.test(body)) { clearTimeout(timer); clearTimeout(cap); return await attempt(entry, true); }
         if (/api[ _]key[ _](?:not[ _]valid|invalid)/i.test(body)) throw new Error('API key not valid');      // mã sai thì đổi mô hình cũng vô ích
         const no = refusal(response.status, body);
         lastError = `[${modelName}] HTTP ${response.status}: ${body}`;
@@ -147,38 +187,72 @@ export async function fetchGeminiWithFallback(
         console.warn(`[AI] ${modelName}: ${no.why}`);
         return undefined;
       }
-      const data = await response.json();
+      const data = await readStream(response, () => { entry.alive = true; wait(options?.timeoutMs ?? SILENCE); });
       localStorage.setItem('exam_ai_gemini_model', modelName);
       trouble.delete(modelName);
       slow.delete(modelName);
       return data;
     } catch (err: any) {
       if (err?.message === 'API key not valid') throw err;
+      if (entry.dropped) return undefined;
       console.error(`[AI] ${modelName}:`, err);
       if (stop.signal.aborted) {
-        slow.add(modelName);
-        lastError = `[${modelName}] không trả lời sau ${Math.round(patience / 1000)} giây`;
+        slow.set(modelName, Date.now());
+        lastError = `[${modelName}] không trả lời sau ${Math.round(limit / 1000)} giây`;
         skip('không trả lời, chờ quá lâu');
       } else {
         lastError = err?.message || String(err);
         skip('lỗi kết nối');
       }
       return undefined;
-    } finally { clearTimeout(timer); }
+    } finally { clearTimeout(timer); clearTimeout(cap); }
   };
+  /**
+   * Thử theo thứ tự ưu tiên nhưng không ngồi chờ suông: mô hình đứng trước im lặng quá HEDGE thì cho mô hình sau chạy song song.
+   * Mô hình sau xong trước mà mô hình tốt hơn đang trả lời dở thì đợi thêm một lát để lấy bài tốt hơn.
+   */
   const run = async (names: string[]) => {
-    for (const name of names) {
+    const queue = names.filter((name) => {
       const known = unusable.get(`${apiKey}|${name}`);
-      if (known) { lastError ||= `[${name}] 429 ${known}`; skipped.push({ model: name, why: known }); continue; }
-      const data = await attempt(name);
-      if (data) return { data, usedModel: name, skipped: skipped.filter((s) => s.model !== name) };
-    }
-    return undefined;
+      if (known) { lastError ||= `[${name}] 429 ${known}`; skipped.push({ model: name, why: known }); }
+      return !known;
+    });
+    const live: Entry[] = [], hedge = Math.min(options?.hedgeMs ?? HEDGE, options?.timeoutMs ?? HEDGE);
+    const start = () => {
+      const entry: Entry = { model: queue.shift()!, at: Date.now(), end: 0, alive: false, done: false, stop: new AbortController(), over: Promise.resolve() };
+      entry.over = attempt(entry).then((data) => { entry.data = data; }, (error) => { entry.error = error; }).then(() => { entry.done = true; entry.end = Date.now(); });
+      live.push(entry);
+    };
+    const pause = (ms: number) => { let t: ReturnType<typeof setTimeout>; return { over: new Promise<void>((done) => { t = setTimeout(done, ms); }), clear: () => clearTimeout(t) }; };
+    try {
+      while (queue.length || live.some((e) => !e.done || e.data)) {
+        const failed = live.find((e) => e.error);
+        if (failed) throw failed.error;
+        const won = live.findIndex((e) => e.data), pending = live.filter((e) => !e.done);
+        const better = won < 0 ? [] : pending.filter((e) => live.indexOf(e) < won);
+        let ms = Infinity;
+        if (won >= 0) {
+          ms = Math.max(0, ...better.map((e) => (e.alive ? GRACE_ALIVE : GRACE) - (Date.now() - live[won].end)));
+          if (!better.length || ms <= 0) {
+            better.filter((e) => !e.alive).forEach((e) => { slow.set(e.model, Date.now()); trouble.set(e.model, 'trả lời quá chậm'); if (!skipped.some((s) => s.model === e.model)) skipped.push({ model: e.model, why: 'trả lời quá chậm' }); });
+            return { data: live[won].data, usedModel: live[won].model, skipped: skipped.filter((s) => s.model !== live[won].model) };
+          }
+        } else if (!pending.length) { if (!queue.length) return undefined; start(); continue; }
+        else if (queue.length && !pending.some((e) => e.alive)) {
+          ms = hedge - (Date.now() - live[live.length - 1].at);
+          if (ms <= 0) { start(); continue; }
+        }
+        const nap = Number.isFinite(ms) ? pause(ms) : undefined;
+        await Promise.race([...(won >= 0 ? better : pending).map((e) => e.over), ...(nap ? [nap.over] : [])]);
+        nap?.clear();
+      }
+      return undefined;
+    } finally { live.filter((e) => !e.done).forEach((e) => { e.dropped = true; e.stop.abort(); }); }
   };
 
   const strong = [...new Set([...(options?.models ?? []), DEFAULT_MODEL, ...FALLBACK_MODELS])];
   const preferred = strong.filter((m) => m !== options?.avoid).concat(options?.avoid ? [options.avoid] : []);
-  const ordered = [...preferred.filter((m) => !slow.has(m)), ...preferred.filter((m) => slow.has(m))];
+  const ordered = [...preferred.filter((m) => !sluggish(m)), ...preferred.filter(sluggish)];
   const first = await run(ordered);
   if (first) return first;
   if (busy.length) {

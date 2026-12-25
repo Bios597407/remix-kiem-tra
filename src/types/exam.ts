@@ -372,6 +372,7 @@ export interface GradeTabState {
   shuffleOptions?: Partial<ShuffleOptions>;   // Cách trộn đang dùng, để sửa một câu thì mọi mã đề đổi theo
   reviews?: Record<string, import('../services/examReview').QuestionReview>;   // Kết quả thẩm định, theo mã vị trí câu
   activeExamCode?: string;
+  examTable?: import('../services/ideaTable').IdeaTable;   // Bảng ý của đề đang có, giữ lại khi Thầy đã lập bảng mới chờ duyệt
   ideaTable?: import('../services/ideaTable').IdeaTable;   // Bảng ý kiến thức: chờ duyệt, hoặc bảng mà đề đang có được viết theo
 }
 

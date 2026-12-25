@@ -5,7 +5,8 @@
  */
 import type { CauItem, ChuDeItem, CognitiveLevel, ExamConfig, QuestionItem, QuestionType, UploadedDocItem } from '../types/exam';
 import { LEVEL_NAMES, LEVELS, TYPE_NAMES, TYPES, examSlots, slotLabel, yccdItemsAt, type ExamSlot } from '../utils/examPlan';
-import { DRAFT_MODELS, extractTextFromGeminiResponse, fetchGeminiWithFallback, safeJsonParse } from '../utils/geminiModels';
+import { orderFault, rankFaults } from '../utils/contentCheck';
+import { DRAFT_MODELS, REVIEW_MODELS, extractTextFromGeminiResponse, fetchGeminiWithFallback, safeJsonParse } from '../utils/geminiModels';
 import { figureLine, figureParts, referenceOf, resolveApiKey, settingOf, subjectOf, technologyOf, translateErrorToVietnamese } from './aiGenerator';
 import { findQuote, hasText, keyLabel, sourceDocs, type Evidence, type ReviewIssue } from './examReview';
 import type { Outline } from './examOutline';
@@ -13,12 +14,16 @@ import type { Outline } from './examOutline';
 export type IdeaSource = 'sgk' | 'không thấy' | 'mở rộng' | 'chưa dò' | 'thầy ghi';
 export interface Idea { id: string; group: string; text: string; quote: string; root: string; forms: QuestionType[]; yc: string; source: IdeaSource; out?: boolean }          // out: đã bị thay ra, app không tự lấy lại
 export interface Frame { context: string; data: string; use?: string; figure: string }
+/** `field`: chỗ sai là ý, bối cảnh hay số liệu. `fix`: câu viết lại, bấm là thay. */
+export interface IdeaFault { field: 'idea' | 'context' | 'data'; text: string; fix?: string }
 export interface IdeaTable {
   revision: number;                    // lần dựng ma trận mà bảng này thuộc về
   ideas: Idea[];
   units: Record<string, string>;       // vị trí (NLC1, DS2c, TL1a) → mã ý
   frames: Record<string, Frame>;       // câu → bối cảnh, số liệu, hình
   clash: Record<string, string>;       // vị trí có ý gần trùng chỗ khác mà không còn ý để đổi
+  faults?: Record<string, IdeaFault[]>; // vị trí, hoặc câu kèm "#" cho bối cảnh và số liệu → lỗi chuyên môn phải sửa trước khi duyệt
+  audited?: boolean;                   // lượt soát chuyên môn bằng AI có chạy được không
   used?: boolean;                      // đề đang có được viết theo bảng này
   model?: string;
 }
@@ -135,10 +140,11 @@ export function swapIdea(table: IdeaTable, unit: string, ideaId: string): IdeaTa
   if (holder && holder !== unit) { if (old) units[holder] = old; else delete units[holder]; }
   // Câu chỉ có một ý: bối cảnh, số liệu nghĩ cho ý cũ không còn hợp với ý mới
   const ideas = table.ideas.map((i) => (i.id === ideaId ? { ...i, out: false } : i.id === old && !holder ? { ...i, out: true } : i));
-  return { ...table, ideas, units, frames: without(table.frames, unit, holder ?? ''), clash: without(table.clash, unit, holder ?? '') };
+  return { ...table, ideas, units, frames: without(table.frames, unit, holder ?? ''), clash: without(table.clash, unit, holder ?? ''), faults: without(table.faults ?? {}, unit, holder ?? '', `${unit}#`, `${holder}#`) };
 }
 /** Sửa lời của ý đang ở một vị trí; vị trí còn trống thì tạo ý mới của giáo viên. */
-export function editIdea(table: IdeaTable, unit: string, words: string, groups: IdeaGroup[]): IdeaTable {
+export function editIdea(before: IdeaTable, unit: string, words: string, groups: IdeaGroup[]): IdeaTable {
+  const table = { ...before, faults: without(before.faults ?? {}, unit) };
   const what = words.trim(), id = table.units[unit];
   if (!what) return { ...table, units: without(table.units, unit), clash: without(table.clash, unit) };
   if (id) return { ...table, clash: without(table.clash, unit), ideas: table.ideas.map((i) => (i.id === id && i.text !== what ? { ...i, text: what, root: what, source: i.source === 'sgk' ? 'sgk' : 'thầy ghi' } : i)) };
@@ -179,6 +185,63 @@ export function applyFrames(table: IdeaTable, raw: unknown, slots: ExamSlot[], g
     if (unit && Array.isArray(row) && text(row[1])) next = { ...next, clash: { ...next.clash, [unit]: [next.clash[unit], `Chưa chắc đúng: ${text(row[1]).replace(/\.+$/, '')}.`].filter(Boolean).join(' ') } };
   }
   return next;
+}
+
+/** Sửa bối cảnh, số liệu của một câu; lỗi đã báo ở đúng ô đó thì gỡ. */
+export function editFrame(table: IdeaTable, slot: string, patch: Partial<Frame>): IdeaTable {
+  const key = `${slot}#`, left = (table.faults?.[key] ?? []).filter((f) => !(f.field in patch));
+  return { ...table, frames: { ...table.frames, [slot]: { ...(table.frames[slot] ?? { context: '', data: '', figure: '' }), ...patch } },
+    faults: left.length ? { ...table.faults, [key]: left } : without(table.faults ?? {}, key) };
+}
+/** Thay chỗ sai bằng câu đã sửa mà lượt soát đề nghị. */
+export const takeFix = (table: IdeaTable, key: string, fault: IdeaFault, groups: IdeaGroup[]): IdeaTable => (!fault.fix ? table
+  : fault.field === 'idea' ? editIdea(table, key, fault.fix, groups)
+    : editFrame(table, key.slice(0, -1), fault.field === 'data' ? { data: fault.fix } : { context: fault.fix }));
+export const fixAll = (table: IdeaTable, groups: IdeaGroup[]): IdeaTable =>
+  Object.entries(table.faults ?? {}).reduce((t, [key, list]) => list.reduce((x, f) => takeFix(x, key, f, groups), t), table);
+
+const FAULTS: Record<string, string> = { trinh_tu: 'Sai trình tự công nghệ', ten_goi: 'Gọi sai tên so với bài', mau_thuan: 'Trái với bài học' };
+/** Lời nhắc soát bảng ý: người soát khác người lập, chỉ tìm lỗi chuyên môn và phải đưa câu đã sửa. */
+export function auditPrompt({ subject, grade, textbook, reference, table, slots }: { subject: string; grade: string; textbook: string; reference: string; table: IdeaTable; slots: ExamSlot[] }): string {
+  const rows = slots.map((slot) => {
+    const frame = table.frames[slot.key], units = unitsOf([slot]);
+    return [`[${slot.key}]${frame?.context ? ` Bối cảnh: ${frame.context}` : ''}${frame?.data ? ` | Số liệu: ${frame.data}` : ''}`,
+      ...units.map((u) => { const i = table.ideas.find((x) => x.id === table.units[u.key]); return i ? `   (${u.key}) ${i.text}` : ''; }).filter(Boolean)].join('\n');
+  }).join('\n');
+  return `Bạn là chuyên gia trong nghề và là giáo viên lâu năm môn ${subject} lớp ${grade}, bộ sách ${textbook}. Một người khác đã lập BẢNG Ý KIẾN THỨC dưới đây để ra đề. Mỗi ý phải là một khẳng định ĐÚNG. Việc duy nhất của bạn là tìm LỖI CHUYÊN MÔN trước khi đề được viết, vì sai ở đây thì cả câu hỏi sẽ sai.
+${reference}
+
+=== BẢNG Ý CẦN SOÁT ===
+${rows}
+
+=== TÌM ĐÚNG BA LOẠI LỖI ===
+1. "trinh_tu": thứ tự công việc sai thực tế, bỏ sót bước bắt buộc, hoặc phương pháp, máy, vật liệu không hợp sản phẩm. Dựng lại quy trình thành các bước rồi kiểm từng bước (ví dụ kích thước tinh phải đạt SAU nhiệt luyện bằng mài).
+2. "ten_goi": gán cho khái niệm cái tên, vai trò, thứ bậc khác với tài liệu. So TỪNG CHỮ các từ "cốt lõi", "chính", "cơ bản", "chủ yếu", "trực tiếp", "hỗ trợ" với tài liệu: tài liệu dùng chữ đó cho khái niệm nào.
+3. "mau_thuan": ý hoặc số liệu nói ngược tài liệu, hoặc số liệu không đủ để rút ra kết luận nêu trong ý.
+Không nhận xét văn phong, mức độ, độ khó. Chỉ ghi điều chắc chắn sai; không có lỗi thì trả danh sách rỗng.
+"sua" là câu viết lại HOÀN CHỈNH để thay thẳng vào ô đó: ý thì 8 đến 25 từ, giữ nguyên điều đang nói, chỉ sửa chỗ sai.
+
+Trả về JSON: {"loi": [{"o": "DS1c", "cho": "y" | "boi_canh" | "so_lieu", "loai": "trinh_tu" | "ten_goi" | "mau_thuan", "vi_sao": "sai ở đâu, bài ghi thế nào, dưới 35 từ", "sua": "câu đã sửa"}]}`;
+}
+
+/** Ghi lỗi vào đúng ô. Lỗi do mã dò được thì luôn có, kể cả khi lượt soát bằng AI không chạy được. */
+export function applyAudit(table: IdeaTable, raw: unknown, slots: ExamSlot[], lesson: string, technology: boolean): IdeaTable {
+  const faults: Record<string, IdeaFault[]> = {};
+  const add = (key: string, fault: IdeaFault) => { if (!(faults[key] ?? []).some((f) => f.field === fault.field)) (faults[key] ??= []).push(fault); };
+  const units = unitsOf(slots), ideaAt = (key: string) => table.ideas.find((i) => i.id === table.units[key]);
+  const list = (raw as { loi?: unknown } | null)?.loi;
+  for (const row of (Array.isArray(list) ? list : []) as Array<Record<string, unknown> | null>) {
+    if (!row || typeof row !== 'object') continue;
+    const at = text(row.o).replace(/[[\]()]/g, ''), reason = text(row.vi_sao).replace(/\.+$/, ''), fix = text(row.sua);
+    const field = text(row.cho) === 'boi_canh' ? 'context' : text(row.cho) === 'so_lieu' ? 'data' : 'idea';
+    const unit = units.find((u) => u.key.toUpperCase() === at.toUpperCase()), slot = slots.find((s) => s.key === at.toUpperCase().replace(/[A-D]$/, ''));
+    const now = field === 'idea' ? unit && ideaAt(unit.key)?.text : slot && table.frames[slot.key]?.[field];
+    if (!now || !reason) continue;
+    add(field === 'idea' ? unit!.key : `${slot!.key}#`, { field, text: `${FAULTS[text(row.loai)] ?? 'Lỗi chuyên môn'}: ${reason}.`, ...(fix && fix !== now ? { fix } : {}) });
+  }
+  for (const u of units) { const said = ideaAt(u.key)?.text; if (said) rankFaults(said, lesson).forEach((x) => add(u.key, { field: 'idea', text: `Gọi sai tên so với bài: ${x}.` })); }
+  if (technology) for (const s of slots) { const f = table.frames[s.key], order = f && orderFault(`${f.context} ${f.data}`); if (order) add(`${s.key}#`, { field: 'context', text: `Sai trình tự công nghệ: ${order}.` }); }
+  return { ...table, faults };
 }
 
 /** Kiểu đúng/sai cho các câu Đúng – Sai: bốn câu liền nhau có 7 đến 9 ý đúng trên 16, câu nào cũng có cả ý đúng lẫn ý sai. */
@@ -273,11 +336,12 @@ ${have.map((i) => `- ${i.text}`).join('\n')}
 2. Hai ý phải khác nhau thật: học sinh biết ý này KHÔNG suy ra ngay ý kia. Hai vế ngược của một so sánh ("mềm dễ đổi sản phẩm" và "cứng khó đổi sản phẩm") chỉ là MỘT ý. Cùng một ý nói ở hai mức cũng chỉ là MỘT ý.
 3. "goc": tên ngắn của điều cốt lõi mà ý nói tới (3 đến 6 từ). Hai ý có cùng gốc thì chỉ giữ một, kể cả khi khác nhóm.
 4. Đi hết các mục trong tài liệu, kể cả chi tiết ít ai để ý; đừng dồn vào vài ý quen thuộc. Nhóm nào tài liệu không đủ ý khác nhau thì viết ít hơn, KHÔNG chế ý gần giống cho đủ số.
-5. Theo mức: Biết là một điều tài liệu nêu rõ. Hiểu là lí do, sự khác nhau, mối quan hệ. Vận dụng là kết luận rút ra khi dùng kiến thức xử lí một kiểu tình huống (chọn phương án theo điều kiện, tìm khâu gây lỗi, tính nhịp, so chi phí, sắp lại thứ tự), ghi rõ kiểu tình huống đó.
-6. Ý dành cho tự luận phải viết được thành nhiều gạch đầu dòng chấm điểm và KHÔNG bao trùm các ý khác. Ý kiểu "kể tên bốn thành phần" thì từng thành phần đó không được là ý riêng ở chỗ khác.
-7. "trich": chép NGUYÊN VĂN 8 đến 25 từ liền nhau trong tài liệu làm căn cứ cho đúng ý đó. Được có tối đa một phần tư số ý mở rộng ngoài tài liệu mà học sinh giải được bằng kiến thức đã học; ý đó ghi "mo_rong": true và để "trich" trống. Không bịa trích dẫn.
-8. Không lấy ý mà đúng sai còn tuỳ điều kiện, tuỳ doanh nghiệp, tuỳ quan điểm. Không khẳng định quá tay: tránh "bắt buộc", "phải", "tối ưu nhất", "luôn"; ý Vận dụng thì ghi rõ điều kiện dẫn tới kết luận ("sản lượng lớn, một mẫu ổn định nhiều năm thì dây chuyền cứng có giá thành mỗi sản phẩm thấp hơn").
-9. Ý phải đáng hỏi: bỏ các ý hiển nhiên ai cũng đoán được dù chưa học bài.
+5. Dùng đúng chữ của tài liệu cho tên gọi và thứ bậc: tài liệu gọi A là "cốt lõi", B là "yếu tố chính" thì không được đổi chỗ. Ý về quy trình phải đúng thứ tự và đủ bước (chi tiết cần chính xác cao thì nhiệt luyện xong mới mài tinh).
+6. Theo mức: Biết là một điều tài liệu nêu rõ. Hiểu là lí do, sự khác nhau, mối quan hệ. Vận dụng là kết luận rút ra khi dùng kiến thức xử lí một kiểu tình huống (chọn phương án theo điều kiện, tìm khâu gây lỗi, tính nhịp, so chi phí, sắp lại thứ tự), ghi rõ kiểu tình huống đó.
+7. Ý dành cho tự luận phải viết được thành nhiều gạch đầu dòng chấm điểm và KHÔNG bao trùm các ý khác. Ý kiểu "kể tên bốn thành phần" thì từng thành phần đó không được là ý riêng ở chỗ khác.
+8. "trich": chép NGUYÊN VĂN 8 đến 25 từ liền nhau trong tài liệu làm căn cứ cho đúng ý đó. Được có tối đa một phần tư số ý mở rộng ngoài tài liệu mà học sinh giải được bằng kiến thức đã học; ý đó ghi "mo_rong": true và để "trich" trống. Không bịa trích dẫn.
+9. Không lấy ý mà đúng sai còn tuỳ điều kiện, tuỳ doanh nghiệp, tuỳ quan điểm. Không khẳng định quá tay: tránh "bắt buộc", "phải", "tối ưu nhất", "luôn"; ý Vận dụng thì ghi rõ điều kiện dẫn tới kết luận ("sản lượng lớn, một mẫu ổn định nhiều năm thì dây chuyền cứng có giá thành mỗi sản phẩm thấp hơn").
+10. Ý phải đáng hỏi: bỏ các ý hiển nhiên ai cũng đoán được dù chưa học bài.
 
 Trả về JSON:
 {"y": [{"nhom": "G1", "y": "câu khẳng định", "goc": "tên ngắn", "yc": "số thứ tự yêu cầu cần đạt trong nhóm", "trich": "nguyên văn", "mo_rong": false, "hop": ["NLC", "DS", "TL"]}]}
@@ -327,9 +391,9 @@ export async function buildIdeaTable(config: ExamConfig, apiKey: string | undefi
   const total = groups.reduce((n, g) => n + g.units.length, 0);
   const subject = subjectOf(config), grade = String(config.grade);
   // Hai lượt này quyết định cả đề nên cho mô hình tốt thêm thời gian suy nghĩ
-  const call = async (parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>) => {
+  const call = async (parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>, checker?: string) => {
     const { data, usedModel } = await fetchGeminiWithFallback({ contents: [{ parts }] }, key,
-      { responseMimeType: 'application/json', maxOutputTokens: 65536, models: DRAFT_MODELS, thinking: 'medium', timeoutMs: 120_000 });
+      { responseMimeType: 'application/json', maxOutputTokens: 65536, models: checker ? REVIEW_MODELS : DRAFT_MODELS, avoid: checker, thinking: 'high' });
     return { json: safeJsonParse(extractTextFromGeminiResponse(data)), model: usedModel };
   };
   try {
@@ -348,14 +412,20 @@ export async function buildIdeaTable(config: ExamConfig, apiKey: string | undefi
     const table: IdeaTable = { revision, ideas, units: placeIdeas(ideas, groups), frames: {}, clash: {}, model: first.model };
     onProgress?.(3, 'Đã xếp mỗi ý vào một vị trí. Đang thêm bối cảnh, số liệu và soát ý trùng...');
     const figures = config.figures ?? [];
+    let framed = table;
     try {
       const { json } = await call([{ text: framePrompt({ subject, grade, setting: settingOf(subject, grade), technology: technologyOf(config), table, groups, slots, figures: figures.map(figureLine) }) }, ...figures.flatMap(figureParts)]);
-      return applyFrames(table, json, slots, groups, figures.map((f) => f.id));
+      framed = applyFrames(table, json, slots, groups, figures.map((f) => f.id));
     } catch (error) {
       if (/API key not valid/i.test(error instanceof Error ? error.message : '')) throw error;
       console.warn('Chưa thêm được bối cảnh:', error);
-      return table;
     }
+    onProgress?.(3, 'Đang soát chuyên môn cả bảng ý: tên gọi, trình tự công nghệ, chỗ trái với bài...');
+    const lesson = docs.filter(hasText).map((d) => d.content).join('\n');
+    let checked: unknown;
+    try { checked = (await call([{ text: auditPrompt({ subject, grade, textbook: config.textbook, reference, table: framed, slots }) }, ...parts], first.model)).json; }
+    catch (error) { console.warn('Chưa soát được bảng ý bằng AI:', error); }
+    return { ...applyAudit(framed, checked, slots, lesson, technologyOf(config)), audited: Array.isArray((checked as { loi?: unknown } | undefined)?.loi) };
   } catch (error) {
     throw new Error(translateErrorToVietnamese(error instanceof Error ? error.message : String(error)));
   }

@@ -191,7 +191,8 @@ function updateExamInputs(previous: GradeTabState, next: GradeTabState): GradeTa
 /** Đổi số lần sửa của một bài cất sẵn mà vẫn giữ dấu đã duyệt ma trận, đặc tả. */
 function atRevision(tab: GradeTabState, examRevision: number): GradeTabState {
   const keep = (approved?: number) => (approved === tab.examRevision ? examRevision : undefined);
-  return { ...tab, examRevision, approvedMatrixRevision: keep(tab.approvedMatrixRevision), approvedSpecRevision: keep(tab.approvedSpecRevision) };
+  const move = (t?: IdeaTable) => (t?.revision === tab.examRevision ? { ...t, revision: examRevision } : t);
+  return { ...tab, examRevision, ideaTable: move(tab.ideaTable), examTable: move(tab.examTable), approvedMatrixRevision: keep(tab.approvedMatrixRevision), approvedSpecRevision: keep(tab.approvedSpecRevision) };
 }
 
 /** Thêm tài liệu; tệp trùng tên và dung lượng thì thay bằng bản mới. */
@@ -766,8 +767,13 @@ export default function App({ draft }: { draft?: Draft }) {
   /** Bảng ý mà đề đang có được viết theo (không tính bảng mới còn chờ duyệt). */
   const tableInUse = (): IdeaTable | undefined => {
     const tab = latestTabs.current[activeGrade];
-    return tab?.ideaTable?.used && tab.ideaTable.revision === tab.examRevision ? tab.ideaTable : undefined;
+    return tab && [tab.ideaTable, tab.examTable].find((t) => t?.used && t.revision === tab.examRevision);
   };
+  /** Ghi vào bảng mà đề đang có được viết theo, không đụng tới bảng mới đang chờ duyệt. */
+  const changeUsed = (grade: string, revision: number, change: (table: IdeaTable) => IdeaTable) => setTabStates((prev) => {
+    const tab = prev[grade], at = tab?.ideaTable?.used ? 'ideaTable' : 'examTable', table = tab?.[at];
+    return tab && table?.used && tab.examRevision === revision && table.revision === revision ? { ...prev, [grade]: { ...tab, [at]: change(table) } } : prev;
+  });
   const changeTable = (grade: string, revision: number, change: (table: IdeaTable) => IdeaTable) => setTabStates((prev) => {
     const tab = prev[grade];
     return tab?.ideaTable && tab.examRevision === revision && tab.ideaTable.revision === revision ? { ...prev, [grade]: { ...tab, ideaTable: change(tab.ideaTable) } } : prev;
@@ -787,7 +793,13 @@ export default function App({ draft }: { draft?: Draft }) {
     setReviewBusy({ message: 'Đang chuẩn bị kiểm đề...' });
     try {
       let found = await reviewInto(questions, undefined, undefined, table), fixed = 0;
-      if (autoFix) ({ found, fixed } = await repairWeak(questions, found, table));
+      // Viết lại tối đa hai lượt; lượt hai chỉ dành cho câu vẫn còn lỗi nặng
+      for (let round = 0; autoFix && round < 2; round++) {
+        const next = await repairWeak(questions, found, table, round > 0);
+        ({ questions, found, table } = next);
+        fixed += next.fixed;
+        if (!next.fixed) break;
+      }
       const all = Object.values(found);
       const errors = all.filter((r) => r.issues.some((i) => i.severity === 'error')).length;
       const notes = all.filter((r) => r.issues.length).length - errors;
@@ -800,10 +812,11 @@ export default function App({ draft }: { draft?: Draft }) {
   };
 
   /** Ngay sau khi tạo đề: viết lại một lượt các câu chưa đạt rồi kiểm lại. Chỉ nhận câu mới khi nó tốt hơn câu cũ. */
-  const repairWeak = async (questions: QuestionItem[], found: Record<string, QuestionReview>, table?: IdeaTable) => {
-    const keys = repairKeys(found).slice(0, 8);
+  const repairWeak = async (questions: QuestionItem[], found: Record<string, QuestionReview>, table?: IdeaTable, onlyErrors = false) => {
+    const same = { questions, found, table, fixed: 0 };
+    const keys = repairKeys(found).filter((k) => !onlyErrors || found[k].issues.some((i) => i.severity === 'error')).slice(0, 8);
     const { examRevision, cauList, chuDeList, luat } = latestTabs.current[activeGrade] ?? currentTabState;
-    if (!keys.length) return { found, fixed: 0 };
+    if (!keys.length) return same;
     try {
       setReviewBusy({ message: `Đang tự viết lại ${keys.length} câu chưa đạt...` });
       const faults = Object.fromEntries(keys.map((k) => [k, found[k].issues.filter((i) => i.kind !== 'evidence').map((i) => i.text)]));
@@ -811,7 +824,7 @@ export default function App({ draft }: { draft?: Draft }) {
       const slots = examSlots(cauList), groups = ideaGroups(cauList, chuDeList);
       const trialTable = table && keys.reduce((t, k) => retarget(t, slots.find((s) => s.key === k)!, found[k].issues, groups), table);
       const { rewritten } = await rewriteQuestions(config, apiKey, keys, questions, cauList, chuDeList, luat, faults, 1, trialTable && tableOutline(trialTable, slots));      // một lượt thôi, để không tốn thêm lượt gọi
-      if (!rewritten.size) return { found, fixed: 0 };
+      if (!rewritten.size) return same;
       const trial = questions.map((q) => rewritten.get(q.planId ?? '') ?? q);
       const again = await reviewExam({ config, apiKey, questions: trial, cauList, only: [...rewritten.keys()], table: trialTable, onProgress: () => setReviewBusy({ message: `Đang kiểm lại ${rewritten.size} câu vừa viết...` }) });
       const better = [...rewritten.keys()].filter((k) => again[k] && badness(again[k]) < badness(found[k]));
@@ -822,12 +835,16 @@ export default function App({ draft }: { draft?: Draft }) {
         const slot = slots.find((s) => s.key === k)!;
         setUndo((prev) => ({ ...prev, [undoId(k)]: { question: old, review: found[k], ideas: ideasOf(table, slot) } }));
         replaceQuestion(activeGrade, examRevision, k, rewritten.get(k)!, again[k]);
-        if (trialTable) changeTable(activeGrade, examRevision, (t) => adoptSlot(t, trialTable, slot));
+        if (trialTable) changeUsed(activeGrade, examRevision, (t) => adoptSlot(t, trialTable, slot));
       });
-      return { found: { ...found, ...Object.fromEntries(taken.map((k) => [k, again[k]])) }, fixed: taken.length };
+      return {
+        questions: questions.map((q) => (taken.includes(q.planId ?? '') ? rewritten.get(q.planId!)! : q)), fixed: taken.length,
+        found: { ...found, ...Object.fromEntries(taken.map((k) => [k, again[k]])) },
+        table: table && trialTable && taken.reduce((t, k) => adoptSlot(t, trialTable, slots.find((s) => s.key === k)!), table),
+      };
     } catch (error) {
       console.warn('Chưa tự viết lại được:', error);
-      return { found, fixed: 0 };
+      return same;
     }
   };
 
@@ -865,7 +882,7 @@ export default function App({ draft }: { draft?: Draft }) {
           remember(old);
           questions = questions.map((q) => (q.planId === key ? next : q));
           replaceQuestion(activeGrade, revision, key, next);
-          if (trial) { table = trial; changeTable(activeGrade, revision, (t) => adoptSlot(t, trial, slot)); }
+          if (trial) { table = trial; changeUsed(activeGrade, revision, (t) => adoptSlot(t, trial, slot)); }
           changed.push(key);
         } catch (error) { fail(error); }
       }
@@ -880,7 +897,7 @@ export default function App({ draft }: { draft?: Draft }) {
         const tab = latestTabs.current[activeGrade];
         if (tab?.examRevision !== revision || !tab.generatedQuestions.some((q) => q.id === next.id)) return;      // Thầy đã sửa câu này trong lúc chờ
         replaceQuestion(activeGrade, revision, key, old, openReview(currentTabState.reviews, old));
-        if (before) changeTable(activeGrade, revision, (t) => adoptSlot(t, before, allSlots.find((s) => s.key === key)!));
+        if (before) changeUsed(activeGrade, revision, (t) => adoptSlot(t, before, allSlots.find((s) => s.key === key)!));
         setUndo(({ [undoId(key)]: _, ...rest }) => rest);
       });
       if (kept.length === changed.length) { toast.info(`AI viết lại ${changed.length} câu nhưng không khá hơn nên app giữ câu cũ. Thầy có thể bấm Sửa câu để tự chỉnh.`); return; }
@@ -951,7 +968,7 @@ export default function App({ draft }: { draft?: Draft }) {
     const saved = undo[undoId(key)];
     if (!saved) return;
     replaceQuestion(activeGrade, currentTabState.examRevision, key, saved.question, saved.review);
-    if (saved.ideas) changeTable(activeGrade, currentTabState.examRevision, (t) => Object.entries(saved.ideas!).reduce((x, [unit, id]) => (x.units[unit] === id ? x : swapIdea(x, unit, id)), t));
+    if (saved.ideas) changeUsed(activeGrade, currentTabState.examRevision, (t) => Object.entries(saved.ideas!).reduce((x, [unit, id]) => (x.units[unit] === id ? x : swapIdea(x, unit, id)), t));
     setUndo(({ [undoId(key)]: _, ...rest }) => rest);
   };
 
@@ -966,8 +983,10 @@ export default function App({ draft }: { draft?: Draft }) {
     try {
       const table = await buildIdeaTable(config, apiKey, currentTabState.cauList, currentTabState.chuDeList, revision, (step, msg) => { setProgressStep(step); setProgressMsg(msg); });
       if (latestTabs.current[grade]?.examRevision !== revision) { toast.info('Cấu hình đã thay đổi trong lúc lập bảng ý. Hãy bấm tạo đề lại theo cấu hình mới.'); return; }
-      setTabStates((prev) => (prev[grade]?.examRevision === revision ? { ...prev, [grade]: { ...prev[grade], ideaTable: table } } : prev));
-      toast.success('Đã lập bảng ý kiến thức. Thầy xem, sửa nếu cần, rồi bấm “Duyệt bảng ý và viết đề”.');
+      setTabStates((prev) => (prev[grade]?.examRevision === revision ? { ...prev, [grade]: { ...prev[grade], ideaTable: table, examTable: prev[grade].ideaTable?.used ? prev[grade].ideaTable : prev[grade].examTable } } : prev));
+      const wrong = Object.values(table.faults ?? {}).flat().length;
+      if (wrong) toast.error(`Đã lập bảng ý. App soát thấy ${wrong} chỗ sai chuyên môn, đã báo đỏ kèm cách sửa. Thầy xem rồi hãy duyệt.`);
+      else toast.success('Đã lập bảng ý kiến thức. Thầy xem, sửa nếu cần, rồi bấm “Duyệt bảng ý và viết đề”.');
       if (latestGrade.current === grade) showTable();
     } catch (err: any) {
       console.error('Idea table error:', err);
@@ -1040,6 +1059,7 @@ export default function App({ draft }: { draft?: Draft }) {
             reviews: undefined,
             activeExamCode: '101',
             ideaTable: approved && { ...approved, used: true },
+            examTable: undefined,
           },
         };
       });

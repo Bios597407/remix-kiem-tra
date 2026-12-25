@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, CheckCircle, ChevronDown, ChevronUp, ListChecks, RotateCw } from 'lucide-react';
 import type { CauItem, ChuDeItem } from '../types/exam';
 import { LEVEL_NAMES, examSlots, slotLabel } from '../utils/examPlan';
-import { editIdea, ideaGroups, spareIdeas, swapIdea, tableGaps, unitLabel, unitsOf, type IdeaSource, type IdeaTable } from '../services/ideaTable';
+import { editFrame, editIdea, ideaGroups, spareIdeas, swapIdea, tableGaps, unitLabel, unitsOf, fixAll, takeFix, type IdeaSource, type IdeaTable } from '../services/ideaTable';
 
 interface Props {
   table: IdeaTable;
@@ -43,6 +43,12 @@ export const IdeaTablePanel: React.FC<Props> = ({ table, cauList, chuDeList, bus
   const withData = slots.filter((s) => (table.frames[s.key]?.data.match(/\d+/g) ?? []).length >= 2).length;
   const groupFor = (unit: string) => groups.find((g) => g.units.some((u) => u.key === unit))!;
   const locked = !!table.used || busy;
+  const faults = table.used ? [] : Object.values(table.faults ?? {}).flat(), fixable = faults.filter((f) => f.fix).length;
+  const Faults = (key: string) => (table.used ? [] : table.faults?.[key] ?? []).map((f, i) => (
+    <div key={i} data-fault={key} className="mt-1.5 rounded-lg border border-rose-300 bg-rose-50 px-2 py-1.5 text-[11px] font-semibold text-rose-900">
+      <p>{f.text}</p>
+      {f.fix && <p className="mt-0.5 font-normal text-slate-800">Nên sửa thành: “{f.fix}” <button type="button" disabled={busy} onClick={() => onChange((t) => takeFix(t, key, f, groups))} className="ml-1 rounded border border-rose-600 bg-white px-1.5 py-0.5 font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-40 cursor-pointer">Dùng câu này</button></p>}
+    </div>));
   const small = 'inline-flex items-center gap-1 rounded-lg border px-2.5 py-1.5 text-[11px] font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
   const approve = <button type="button" disabled={busy} onClick={onApprove} className={`${small} border-emerald-600 bg-emerald-600 text-white hover:bg-emerald-700`}><CheckCircle className="h-3.5 w-3.5" /> Duyệt bảng ý và viết đề</button>;
 
@@ -71,10 +77,15 @@ export const IdeaTablePanel: React.FC<Props> = ({ table, cauList, chuDeList, bus
           <AlertTriangle className="h-4 w-4 shrink-0" />
           <span>Tài liệu chưa đủ ý khác nhau cho {missing} chỗ: {gaps.map((g) => `${g.lesson}, mức ${g.level} (${g.units.map(unitLabel).join(', ')})`).join('; ')}. Thầy ghi thêm ý vào ô trống, nạp thêm nội dung bài, hoặc bớt câu ở ma trận. Để trống thì AI tự chọn ý, dễ bị trùng.</span>
         </p>}
+        {faults.length > 0 && <div role="alert" data-testid="idea-faults" className="mt-2 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-semibold text-rose-900">
+          <span>Soát chuyên môn thấy {faults.length} chỗ sai. Sửa ở đây thì câu hỏi viết ra mới đúng.</span>
+          {fixable > 0 && <button type="button" disabled={busy} onClick={() => onChange((t) => fixAll(t, groups))} className={`${small} border-rose-600 bg-rose-600 text-white hover:bg-rose-700`}>Sửa cả {fixable} chỗ theo đề nghị</button>}
+        </div>}
+        {table.audited === false && !table.used && <p role="alert" className="mt-2 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">Lượt soát chuyên môn bằng AI chưa chạy được, mới chỉ có phần dò bằng mã. Thầy đọc kĩ các ý trước khi duyệt.</p>}
         <ul className="mt-2 max-h-[620px] divide-y divide-slate-200 overflow-y-auto pr-1">
           {slots.map((slot) => {
             const frame = table.frames[slot.key] ?? { context: '', data: '', figure: '' };
-            const setFrame = (patch: Partial<typeof frame>) => onChange((t) => ({ ...t, frames: { ...t.frames, [slot.key]: { ...(t.frames[slot.key] ?? frame), ...patch } } }));
+            const setFrame = (patch: Partial<typeof frame>) => onChange((t) => editFrame(t, slot.key, patch));
             return (
               <li key={slot.key} data-slot={slot.key} className="py-3">
                 <div className="flex flex-wrap items-baseline gap-x-2 text-xs">
@@ -86,6 +97,7 @@ export const IdeaTablePanel: React.FC<Props> = ({ table, cauList, chuDeList, bus
                   <label className="block text-[11px] font-semibold text-slate-600">Bối cảnh<Words label={`Bối cảnh ${slotLabel(slot)}`} value={frame.context} placeholder="AI tự chọn" disabled={locked} onCommit={(context) => setFrame({ context })} /></label>
                   <label className="block text-[11px] font-semibold text-slate-600">Số liệu<Words label={`Số liệu ${slotLabel(slot)}`} value={frame.data} placeholder="Không có" disabled={locked} onCommit={(data) => setFrame({ data, use: undefined })} />{frame.use && <span className="font-normal">Dùng để: {frame.use}</span>}</label>
                 </div>
+                {Faults(`${slot.key}#`)}
                 <div className="mt-2 space-y-2">
                   {unitsOf([slot]).map((unit) => {
                     const idea = table.ideas.find((i) => i.id === table.units[unit.key]);
@@ -105,6 +117,7 @@ export const IdeaTablePanel: React.FC<Props> = ({ table, cauList, chuDeList, bus
                         </div>
                         <Words label={`Ý kiến thức của ${unitLabel(unit.key)}`} value={idea?.text ?? ''} placeholder="Thầy ghi ý muốn hỏi ở đây" disabled={locked} onCommit={(words) => onChange((t) => editIdea(t, unit.key, words, groups))} />
                         {idea?.quote && <p className="mt-1 text-[11px] text-slate-600">Tài liệu: “{idea.quote}”</p>}
+                        {Faults(unit.key)}
                         {table.clash[unit.key] && !table.used && <p className="mt-1 text-[11px] font-semibold text-amber-900">{table.clash[unit.key]}</p>}
                       </div>
                     );
