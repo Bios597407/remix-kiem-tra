@@ -329,7 +329,7 @@ export async function buildIdeaTable(config: ExamConfig, apiKey: string | undefi
   // Hai lượt này quyết định cả đề nên cho mô hình tốt thêm thời gian suy nghĩ
   const call = async (parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>) => {
     const { data, usedModel } = await fetchGeminiWithFallback({ contents: [{ parts }] }, key,
-      { responseMimeType: 'application/json', maxOutputTokens: 65536, models: DRAFT_MODELS, thinking: 'medium', timeoutMs: 150_000 });
+      { responseMimeType: 'application/json', maxOutputTokens: 65536, models: DRAFT_MODELS, thinking: 'medium', timeoutMs: 120_000 });
     return { json: safeJsonParse(extractTextFromGeminiResponse(data)), model: usedModel };
   };
   try {

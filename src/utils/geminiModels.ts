@@ -8,17 +8,17 @@ export const DEFAULT_MODEL = 'gemini-3-flash-preview';
 /** Các mô hình dự phòng, thử lần lượt khi mô hình trước không dùng được. */
 export const FALLBACK_MODELS = [
   'gemini-3-flash-preview',
-  'gemini-3.8-flash',
   'gemini-3.6-flash',
+  'gemini-3.8-flash',
   'gemini-2.5-pro',
 ];
 /** Mô hình nhẹ: chỉ dùng khi mọi mô hình khác đều không được, vì câu hỏi viết ra kém hơn hẳn. */
 export const LIGHT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 
-/** Soạn đề: ưu tiên bản Flash mạnh nhất. */
-export const DRAFT_MODELS = ['gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-3.6-flash'];
+/** Soạn đề. Bản 3.8 để cuối: với mã miễn phí nó thường im lặng tới hết giờ chờ, làm mỗi lượt chậm thêm vài phút (đo ngày 25/12/2026). */
+export const DRAFT_MODELS = ['gemini-3-flash-preview', 'gemini-3.6-flash', 'gemini-3.8-flash'];
 /** Thẩm định đề: ưu tiên mô hình suy luận mạnh; tài khoản không dùng được thì lùi dần. */
-export const REVIEW_MODELS = ['gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview'];
+export const REVIEW_MODELS = ['gemini-3.1-pro-preview', 'gemini-3.6-flash', 'gemini-3-flash-preview', 'gemini-3.8-flash'];
 
 /**
  * Checks localStorage for deprecated models and overrides them with the new default.
