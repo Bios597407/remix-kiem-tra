@@ -12,7 +12,7 @@ import type { Outline } from './examOutline';
 
 export type IdeaSource = 'sgk' | 'không thấy' | 'mở rộng' | 'chưa dò' | 'thầy ghi';
 export interface Idea { id: string; group: string; text: string; quote: string; root: string; forms: QuestionType[]; yc: string; source: IdeaSource }
-export interface Frame { context: string; data: string; figure: string }
+export interface Frame { context: string; data: string; use?: string; figure: string }
 export interface IdeaTable {
   revision: number;                    // lần dựng ma trận mà bảng này thuộc về
   ideas: Idea[];
@@ -99,13 +99,14 @@ export function readIdeas(raw: unknown, groups: IdeaGroup[], docs: UploadedDocIt
 /** Xếp ý vào vị trí. Tự luận chọn trước (ít ý hợp nhất), rồi Đúng – Sai, trả lời ngắn, nhiều lựa chọn. Hết ý thì để trống, không dùng lại. */
 export function placeIdeas(ideas: Idea[], groups: IdeaGroup[], already: Record<string, string> = {}): Record<string, string> {
   const units: Record<string, string> = { ...already };
+  const OVERSTATED = /(?<!\p{L})(?:bắt buộc|tối ưu nhất|tốt nhất|duy nhất đúng|luôn luôn|luôn|mọi trường hợp|không bao giờ)(?!\p{L})/iu;       // dễ gây tranh cãi, chỉ dùng khi hết ý khác
   const used = new Set(Object.values(units));
   const order: QuestionType[] = ['TL', 'DS', 'TLN', 'NLC'];
   for (const group of groups) {
     const covered = new Map<string, number>();
     for (const unit of [...group.units].sort((a, b) => order.indexOf(a.type) - order.indexOf(b.type))) {
       if (units[unit.key]) continue;
-      const score = (i: Idea) => (i.forms.includes(unit.type) ? 0 : 10) + (i.source === 'không thấy' ? 5 : 0) + (covered.get(i.yc) ?? 0)
+      const score = (i: Idea) => (i.forms.includes(unit.type) ? 0 : 10) + (i.source === 'không thấy' ? 5 : 0) + (OVERSTATED.test(i.text) ? 20 : 0) + (covered.get(i.yc) ?? 0)
         + (unit.type === 'TL' ? 0 : i.forms.length === 1 && i.forms[0] === 'TL' ? 3 : 0);
       const best = ideas.filter((i) => i.group === group.id && !used.has(i.id)).sort((a, b) => score(a) - score(b))[0];
       if (!best) continue;
@@ -132,7 +133,8 @@ export function swapIdea(table: IdeaTable, unit: string, ideaId: string): IdeaTa
   const holder = Object.keys(table.units).find((k) => table.units[k] === ideaId), old = table.units[unit];
   const units = { ...table.units, [unit]: ideaId };
   if (holder && holder !== unit) { if (old) units[holder] = old; else delete units[holder]; }
-  return { ...table, units, clash: without(table.clash, unit, holder ?? '') };
+  // Câu chỉ có một ý: bối cảnh, số liệu nghĩ cho ý cũ không còn hợp với ý mới
+  return { ...table, units, frames: without(table.frames, unit, holder ?? ''), clash: without(table.clash, unit, holder ?? '') };
 }
 /** Sửa lời của ý đang ở một vị trí; vị trí còn trống thì tạo ý mới của giáo viên. */
 export function editIdea(table: IdeaTable, unit: string, words: string, groups: IdeaGroup[]): IdeaTable {
@@ -146,26 +148,34 @@ export function editIdea(table: IdeaTable, unit: string, words: string, groups: 
 /** Đọc bối cảnh, số liệu AI thêm cho từng câu; cặp ý AI thấy gần trùng thì đổi một chỗ sang ý dự phòng, hết ý thì ghi lại để giáo viên biết. */
 export function applyFrames(table: IdeaTable, raw: unknown, slots: ExamSlot[], groups: IdeaGroup[], figureIds: string[] = []): IdeaTable {
   const o = (raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : { cau: raw }) as Record<string, unknown>;
-  const frames: Record<string, Frame> = { ...table.frames };
+  const units = groups.flatMap((g) => g.units.map((u) => u.key));
+  const read = (v: unknown) => units.find((u) => u.toUpperCase() === text(v).toUpperCase());
+  // AI đề nghị thay ý trùng bằng một ý dự phòng: chỉ nhận khi đúng là ý dự phòng cùng bài, cùng mức
+  let next = table;
+  for (const row of (Array.isArray(o.doi) ? o.doi : []) as unknown[]) {
+    const unit = Array.isArray(row) ? read(row[0]) : undefined, id = Array.isArray(row) ? text(row[1]).toUpperCase() : '';
+    if (unit && spareIdeas(next, unit, groups).some((i) => i.id === id)) next = swapIdea(next, unit, id);
+  }
+  const frames: Record<string, Frame> = { ...next.frames };
   for (const row of (Array.isArray(o.cau) ? o.cau : []) as Array<Record<string, unknown> | null>) {
     const id = text(row?.id).toUpperCase();
     if (!row || !slots.some((s) => s.key === id)) continue;
     const wanted = text(row.hinh);
-    frames[id] = { context: text(row.boi_canh), data: text(row.du_lieu), figure: figureIds.includes(wanted) && !Object.values(frames).some((f) => f.figure === wanted) ? wanted : '' };
+    const use = text(row.dung_de);
+    frames[id] = { context: text(row.boi_canh), data: use ? text(row.du_lieu) : '', use, figure: figureIds.includes(wanted) && !Object.values(frames).some((f) => f.figure === wanted) ? wanted : '' };
   }
-  let next: IdeaTable = { ...table, frames };
-  const units = groups.flatMap((g) => g.units.map((u) => u.key));
-  const read = (v: unknown) => units.find((u) => u.toUpperCase() === text(v).toUpperCase());
-  const moved = new Set<string>();
+  next = { ...next, frames };
   for (const pair of (Array.isArray(o.trung) ? o.trung : []) as unknown[]) {
     if (!Array.isArray(pair)) continue;
     const a = read(pair[0]), b = read(pair[1]);
-    if (!a || !b || a === b || moved.has(a) || moved.has(b)) continue;
+    if (!a || !b || a === b) continue;
     const order = (k: string) => slots.findIndex((s) => k.replace(/[a-d]$/, '') === s.key) * 10 + 'abcd'.indexOf(k.slice(-1));
     const [first, last] = order(a) < order(b) ? [a, b] : [b, a];
-    const change = [last, first].find((k) => spareIdeas(next, k, groups).length);
-    if (change) { next = swapIdea(next, change, spareIdeas(next, change, groups)[0].id); moved.add(change); }
-    else next = { ...next, clash: { ...next.clash, [last]: `Gần trùng với ${unitLabel(first)}${text(pair[2]) ? `: ${text(pair[2]).replace(/\.+$/, '')}` : ''}. Không còn ý dự phòng để đổi.` } };
+    next = { ...next, clash: { ...next.clash, [last]: `Gần trùng với ${unitLabel(first)}${text(pair[2]) ? `: ${text(pair[2]).replace(/\.+$/, '')}` : ''}. Thầy nên đổi ý khác.` } };
+  }
+  for (const row of (Array.isArray(o.ngo) ? o.ngo : []) as unknown[]) {
+    const unit = Array.isArray(row) ? read(row[0]) : undefined;
+    if (unit && Array.isArray(row) && text(row[1])) next = { ...next, clash: { ...next.clash, [unit]: [next.clash[unit], `Chưa chắc đúng: ${text(row[1]).replace(/\.+$/, '')}.`].filter(Boolean).join(' ') } };
   }
   return next;
 }
@@ -182,7 +192,7 @@ export function tableOutline(table: IdeaTable, slots: ExamSlot[]): Outline {
       if (idea.quote && idea.source !== 'không thấy') quotes[unit.y] = idea.quote;
     }
     const frame = table.frames[slot.key];
-    if (focus || Object.keys(parts).length) outline.set(slot.key, { focus, parts, quotes, context: frame?.context ?? '', data: frame?.data ?? '', figure: frame?.figure ?? '' });
+    if (focus || Object.keys(parts).length) outline.set(slot.key, { focus, parts, quotes, context: frame?.context ?? '', data: frame?.data ?? '', use: frame?.use, figure: frame?.figure ?? '' });
   }
   return outline;
 }
@@ -246,7 +256,8 @@ ${have.map((i) => `- ${i.text}`).join('\n')}
 5. Theo mức: Biết là một điều tài liệu nêu rõ. Hiểu là lí do, sự khác nhau, mối quan hệ. Vận dụng là kết luận rút ra khi dùng kiến thức xử lí một kiểu tình huống (chọn phương án theo điều kiện, tìm khâu gây lỗi, tính nhịp, so chi phí, sắp lại thứ tự), ghi rõ kiểu tình huống đó.
 6. Ý dành cho tự luận phải viết được thành nhiều gạch đầu dòng chấm điểm và KHÔNG bao trùm các ý khác. Ý kiểu "kể tên bốn thành phần" thì từng thành phần đó không được là ý riêng ở chỗ khác.
 7. "trich": chép NGUYÊN VĂN 8 đến 25 từ liền nhau trong tài liệu làm căn cứ cho đúng ý đó. Được có tối đa một phần tư số ý mở rộng ngoài tài liệu mà học sinh giải được bằng kiến thức đã học; ý đó ghi "mo_rong": true và để "trich" trống. Không bịa trích dẫn.
-8. Không lấy ý mà đúng sai còn tuỳ điều kiện, tuỳ doanh nghiệp, tuỳ quan điểm.
+8. Không lấy ý mà đúng sai còn tuỳ điều kiện, tuỳ doanh nghiệp, tuỳ quan điểm. Không khẳng định quá tay: tránh "bắt buộc", "phải", "tối ưu nhất", "luôn"; ý Vận dụng thì ghi rõ điều kiện dẫn tới kết luận ("sản lượng lớn, một mẫu ổn định nhiều năm thì dây chuyền cứng có giá thành mỗi sản phẩm thấp hơn").
+9. Ý phải đáng hỏi: bỏ các ý hiển nhiên ai cũng đoán được dù chưa học bài.
 
 Trả về JSON:
 {"y": [{"nhom": "G1", "y": "câu khẳng định", "goc": "tên ngắn", "yc": "số thứ tự yêu cầu cần đạt trong nhóm", "trich": "nguyên văn", "mo_rong": false, "hop": ["NLC", "DS", "TL"]}]}
@@ -256,7 +267,8 @@ Trả về JSON:
 export function framePrompt({ subject, grade, setting, technology, table, groups, slots, figures }: {
   subject: string; grade: string; setting: string; technology: boolean; table: IdeaTable; groups: IdeaGroup[]; slots: ExamSlot[]; figures: string[];
 }): string {
-  const dataMin = technology ? Math.max(3, Math.ceil(slots.length / 3)) : 0;
+  const dataMin = technology ? Math.max(3, Math.ceil(slots.length / 4)) : 0;
+  const spares = groups.map((g) => ({ g, list: spareIdeas({ ...table }, g.units[0].key, groups) })).filter((x) => x.list.length);
   const levelOf = (unit: string) => LEVEL_NAMES[groupOf(groups, unit)!.level];
   const idea = (unit: string) => table.ideas.find((i) => i.id === table.units[unit])?.text ?? '(chưa có ý)';
   const list = slots.map((s) => {
@@ -264,21 +276,26 @@ export function framePrompt({ subject, grade, setting, technology, table, groups
     return units.length === 1 && !units[0].y ? `- ${s.key} (${TYPE_NAMES[s.type]}, ${levelOf(s.key)}): ${idea(s.key)}`
       : `- ${s.key} (${TYPE_NAMES[s.type]}), một tình huống chung cho các ý:\n${units.map((u) => `    ${u.key} (${levelOf(u.key)}): ${idea(u.key)}`).join('\n')}`;
   }).join('\n');
-  return `Bạn là tổ trưởng chuyên môn môn ${subject} lớp ${grade}. Mỗi câu của đề kiểm tra đã được giao ý kiến thức dưới đây. Ý đã khoá, KHÔNG đổi. Việc của bạn là nghĩ bối cảnh, số liệu cho từng câu và soát ý trùng.
+  return `Bạn là tổ trưởng chuyên môn môn ${subject} lớp ${grade}. Mỗi câu của đề kiểm tra đã được giao ý kiến thức dưới đây. Ý đã khoá, KHÔNG đổi lời, chỉ được thay bằng ý dự phòng khi trùng hoặc sai. Việc của bạn là soát ý trước, rồi nghĩ bối cảnh và số liệu cho từng câu.
 
 === Ý ĐÃ GIAO CHO TỪNG CÂU ===
 ${list}
-
+${spares.length ? `
+=== Ý DỰ PHÒNG (mỗi ý chỉ thay được vào các vị trí ghi cạnh nhóm) ===
+${spares.map(({ g, list: s }) => `- Thay vào ${g.units.map((u) => u.key).join(', ')}:\n${s.map((i) => `    ${i.id}: ${i.text}`).join('\n')}`).join('\n')}
+` : ''}
 === CÁCH LÀM ===
-1. Bối cảnh: ${setting}. Mỗi câu một sản phẩm hoặc nơi làm việc khác nhau, cụ thể, đúng thực tế kĩ thuật (đúng vật liệu, đúng máy, đúng trình tự công nghệ của sản phẩm đó), dưới 25 từ. Bối cảnh KHÔNG được nói ra ý kiến thức mà câu sẽ hỏi. Câu Đúng – Sai cần một tình huống nối được cả các ý của câu.
-${technology ? `2. Số liệu: ít nhất ${dataMin} câu, trong đó có ít nhất ${Math.min(3, slots.filter((s) => s.type === 'DS').length)} câu Đúng – Sai và các câu có mức Vận dụng, phải có từ 3 con số trở lên (sản lượng, thời gian mỗi nguyên công, kích thước đo được, dung sai, độ cứng, tỉ lệ phế phẩm, chi phí...). Số phải hợp lí, tự khớp nhau, và học sinh phải đọc, so sánh hoặc tính từ các số đó mới trả lời được ý đã giao. Ghi đủ các số kèm đơn vị vào "du_lieu". Câu không cần số thì để trống.` : '2. Câu nào cần dữ kiện số thì ghi đủ các số kèm đơn vị vào "du_lieu"; không cần thì để trống.'}
-3. "trung": soát mọi cặp ý ở HAI câu khác nhau, và cả trong một câu. Cặp nào mà học sinh biết chỗ này là trả lời được ngay chỗ kia, hoặc chỗ này kể ra đúng điều chỗ kia hỏi, thì ghi lại [mã, mã, lí do ngắn]. Cùng bài mà hỏi điều khác nhau thì KHÔNG ghi.
+1. Soát trước. Xét mọi cặp vị trí (kể cả hai ý trong cùng một câu): cặp nào mà học sinh biết chỗ này là trả lời được ngay chỗ kia, hoặc chỗ này kể ra đúng điều chỗ kia hỏi, thì là trùng. Cùng bài mà hỏi điều khác nhau thì KHÔNG phải trùng. Đồng thời xét từng ý có đúng chuyên môn, có chắc chắn không.
+   - Có ý dự phòng thay được mà không trùng chỗ nào khác thì ghi vào "doi": [vị trí, mã ý dự phòng, lí do ngắn]. Mỗi ý dự phòng dùng một lần.
+   - Không thay được thì ghi cặp trùng vào "trung": [vị trí, vị trí, lí do ngắn]; ý sai hoặc còn tuỳ điều kiện thì ghi vào "ngo": [vị trí, sai hoặc chưa chắc ở đâu].
+2. Bối cảnh, nghĩ theo ý SAU KHI đã thay: ${setting}. Mỗi câu một sản phẩm hoặc nơi làm việc khác nhau, cụ thể, đúng thực tế kĩ thuật (đúng vật liệu, đúng máy, đúng trình tự công nghệ của sản phẩm đó), dưới 25 từ. Bối cảnh KHÔNG được nói ra ý kiến thức mà câu sẽ hỏi. Câu Đúng – Sai cần một tình huống nối được cả các ý của câu.
+${technology ? `3. Số liệu: ít nhất ${dataMin} câu, trong đó có ít nhất ${Math.min(3, slots.filter((s) => s.type === 'DS').length)} câu Đúng – Sai và các câu có mức Vận dụng, phải có từ 3 con số trở lên (sản lượng, thời gian mỗi nguyên công, kích thước đo được, dung sai, độ cứng, tỉ lệ phế phẩm, chi phí...). Số phải hợp lí, tự khớp nhau, và học sinh phải đọc, so sánh hoặc tính từ các số đó mới trả lời được ý đã giao. Ghi đủ các số kèm đơn vị vào "du_lieu", và ghi vào "dung_de" học sinh dùng các số đó để làm gì ("so nhịp hai trạm để tìm trạm chậm nhất"). Số mà bỏ đi học sinh vẫn trả lời được như thường là số trang trí: KHÔNG ghi. Câu không cần số thì để trống cả hai.` : '3. Câu nào cần dữ kiện số thì ghi đủ các số kèm đơn vị vào "du_lieu" và ghi "dung_de" là dùng để làm gì; không cần thì để trống.'}
 ${figures.length ? `4. Hình SGK đã duyệt (ảnh gửi kèm theo nhãn):
 ${figures.map((f) => `   ${f}`).join('\n')}
    Giao mỗi hình cho nhiều nhất MỘT câu có ý cần quan sát hình mới trả lời được, ghi mã vào "hinh"; hình không hợp câu nào thì bỏ.
 ` : ''}
 Trả về JSON, đủ ${slots.length} câu:
-{"cau": [{"id": "NLC1", "boi_canh": "...", "du_lieu": ""${figures.length ? ', "hinh": ""' : ''}}], "trung": [["NLC2", "DS1c", "lí do"]]}`;
+{"doi": [["DS1c", "K40", "lí do"]], "trung": [["NLC2", "DS1c", "lí do"]], "ngo": [["TL1b", "lí do"]], "cau": [{"id": "NLC1", "boi_canh": "...", "du_lieu": "", "dung_de": ""${figures.length ? ', "hinh": ""' : ''}}]}`;
 }
 
 /** Lập bảng ý: tách ý, loại trùng, bổ sung một lượt nếu thiếu, xếp vào ma trận, rồi thêm bối cảnh và số liệu. */
@@ -289,9 +306,10 @@ export async function buildIdeaTable(config: ExamConfig, apiKey: string | undefi
   const slots = examSlots(cauList), groups = ideaGroups(cauList, chuDeList), docs = sourceDocs(config);
   const total = groups.reduce((n, g) => n + g.units.length, 0);
   const subject = subjectOf(config), grade = String(config.grade);
+  // Hai lượt này quyết định cả đề nên cho mô hình tốt thêm thời gian suy nghĩ
   const call = async (parts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }>) => {
     const { data, usedModel } = await fetchGeminiWithFallback({ contents: [{ parts }] }, key,
-      { responseMimeType: 'application/json', maxOutputTokens: 65536, models: DRAFT_MODELS, thinking: 'medium' });
+      { responseMimeType: 'application/json', maxOutputTokens: 65536, models: DRAFT_MODELS, thinking: 'medium', timeoutMs: 150_000 });
     return { json: safeJsonParse(extractTextFromGeminiResponse(data)), model: usedModel };
   };
   try {

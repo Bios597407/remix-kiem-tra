@@ -84,7 +84,7 @@ export const IdeaTablePanel: React.FC<Props> = ({ table, cauList, chuDeList, bus
                 </div>
                 <div className="mt-1.5 grid gap-1.5 sm:grid-cols-2">
                   <label className="block text-[11px] font-semibold text-slate-600">Bối cảnh<Words label={`Bối cảnh ${slotLabel(slot)}`} value={frame.context} placeholder="AI tự chọn" disabled={locked} onCommit={(context) => setFrame({ context })} /></label>
-                  <label className="block text-[11px] font-semibold text-slate-600">Số liệu<Words label={`Số liệu ${slotLabel(slot)}`} value={frame.data} placeholder="Không có" disabled={locked} onCommit={(data) => setFrame({ data })} /></label>
+                  <label className="block text-[11px] font-semibold text-slate-600">Số liệu<Words label={`Số liệu ${slotLabel(slot)}`} value={frame.data} placeholder="Không có" disabled={locked} onCommit={(data) => setFrame({ data })} />{frame.use && <span className="font-normal">Dùng để: {frame.use}</span>}</label>
                 </div>
                 <div className="mt-2 space-y-2">
                   {unitsOf([slot]).map((unit) => {

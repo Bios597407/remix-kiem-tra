@@ -64,16 +64,30 @@ const tests: Record<string, () => void> = {
     assert.deepEqual(got.map((i) => [i.id, i.group, i.source, i.forms.join()]), [['K5', 'G1', 'sgk', 'NLC'], ['K6', 'G1', 'không thấy', ''], ['K7', 'G2', 'mở rộng', '']]);
     assert.equal(readIdeas({ y: [{ nhom: 'G1', y: 'a b c', trich: 'x y z t' }] }, groups, [], 1)[0].source, 'chưa dò');
   },
-  'bối cảnh và số liệu gắn theo câu; hai ý gần trùng thì đổi sang ý dự phòng, hết ý dự phòng thì báo'() {
+  'bối cảnh và số liệu gắn theo câu; ý trùng đổi theo ý dự phòng AI chọn; đổi không hợp lệ thì bỏ; hết ý thì báo'() {
     const t = table(full);
     const spare = spareIdeas(t, 'NLC1', groups)[0].id, old = t.units.DS1a;
-    const next = applyFrames(t, { cau: [{ id: 'DS1', boi_canh: 'xưởng bánh răng', du_lieu: '300 chiếc, 42 HRC' }, { id: 'XX' }], trung: [['NLC1', 'DS1a', 'cùng hỏi phôi'], ['NLC2', 'TL1b', 'cùng nói cam'], ['DS1a', 'DS1a'], ['ZZ', 'NLC1']] }, slots, groups);
-    assert.deepEqual(next.frames.DS1, { context: 'xưởng bánh răng', data: '300 chiếc, 42 HRC', figure: '' });
+    const next = applyFrames(t, { doi: [['DS1a', spare, 'cùng hỏi phôi'], ['NLC2', spare], ['TL2', 'K99'], ['ZZ', 'K1']],
+      cau: [{ id: 'DS1', boi_canh: 'xưởng bánh răng', du_lieu: '300 chiếc, 42 HRC', dung_de: 'so độ cứng' }, { id: 'NLC2', boi_canh: 'nhà máy số', du_lieu: '50 km, trễ 10 ms' }, { id: 'XX' }], ngo: [['DS1c', 'còn tuỳ vật liệu']], trung: [['NLC2', 'TL1b', 'cùng nói cam'], ['DS1a', 'DS1a'], ['ZZ', 'NLC1']] }, slots, groups);
+    assert.deepEqual(next.frames.DS1, { context: 'xưởng bánh răng', data: '300 chiếc, 42 HRC', use: 'so độ cứng', figure: '' });
+    assert.equal(next.frames.NLC2.data, '', 'số liệu không dùng vào việc gì thì bỏ');
+    assert.equal(next.units.NLC2, t.units.NLC2);
     assert.equal(next.units.DS1a, spare);
     assert.notEqual(old, spare);
     assert.equal(new Set(Object.values(next.units)).size, 9);
     assert.match(next.clash.TL1b, /Câu 2 phần nhiều lựa chọn.*cùng nói cam/);
-    assert.deepEqual(Object.keys(next.clash), ['TL1b']);
+    assert.match(next.clash.DS1c, /tuỳ vật liệu/);
+    assert.deepEqual(Object.keys(next.clash).sort(), ['DS1c', 'NLC1', 'TL1b'].filter((k) => next.clash[k]).sort());
+  },
+  'ý khẳng định quá tay (bắt buộc, tối ưu nhất) chỉ dùng khi hết ý khác'() {
+    const t = table([idea('K0', 'G2', 'Bề mặt bóng thì bắt buộc phải mài'), ...full]);
+    assert.ok(!Object.values(t.units).includes('K0'));
+  },
+  'giáo viên đổi ý của câu một ý thì bỏ bối cảnh, số liệu của ý cũ; câu nhiều ý giữ tình huống chung'() {
+    const f = { context: 'x', data: '1; 2', use: 'y', figure: '' };
+    const t = { ...table(full), frames: { NLC1: f, DS1: f } }, spare = spareIdeas(t, 'NLC1', groups)[0].id;
+    assert.equal(swapIdea(t, 'NLC1', spare).frames.NLC1, undefined);
+    assert.deepEqual(swapIdea(t, 'DS1a', spare).frames.DS1, f);
   },
   'đổi ý bằng tay: ý đang ở chỗ khác thì hai chỗ hoán đổi, không bao giờ một ý hai chỗ'() {
     const t = table(full), a = t.units.NLC1, b = t.units.DS1a;
@@ -81,13 +95,14 @@ const tests: Record<string, () => void> = {
     assert.deepEqual([s.units.NLC1, s.units.DS1a], [b, a]);
   },
   'bảng ý thành dàn ý cho từng câu, kèm đoạn SGK; câu khác chỉ thấy tên ý'() {
-    const t = { ...table(full.map((i) => (i.id === 'K7' ? { ...i, quote: 'cơ cấu cam' } : i))), frames: { NLC2: { context: 'xưởng lon', data: 'nhịp 2 giây; 400 lon', figure: '' } } };
+    const t = { ...table(full.map((i) => (i.id === 'K7' ? { ...i, quote: 'cơ cấu cam' } : i))), frames: { NLC2: { context: 'xưởng lon', data: 'nhịp 2 giây; 400 lon', use: 'tính nhịp', figure: '' } } };
     const o = tableOutline(t, slots);
     assert.equal(o.get('NLC2')!.focus, 'Cam cơ khí khó đổi sản phẩm');
     assert.deepEqual(Object.keys(o.get('DS1')!.parts), ['a', 'b', 'c', 'd']);
     assert.deepEqual(Object.keys(o.get('TL1')!.parts), ['a', 'b']);
     const block = outlineBlock(o, slots.filter((s) => s.key === 'NLC2'));
     assert.match(block, /cơ cấu cam/);
+    assert.match(block, /tính nhịp/);
     assert.match(outlineBlock(o, slots.filter((s) => s.key === 'DS1')), /NLC2: Cam cơ khí khó đổi sản phẩm\n/);
   },
   'câu viết ra bỏ mất số liệu đã chốt thì bị bắt'() {

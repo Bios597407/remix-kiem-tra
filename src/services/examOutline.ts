@@ -5,7 +5,7 @@
 import type { QuestionItem } from '../types/exam';
 import { slotLabel, type ExamSlot } from '../utils/examPlan';
 
-export interface OutlineItem { focus: string; context: string; data: string; figure: string; parts: Record<string, string>; quotes?: Record<string, string> }
+export interface OutlineItem { focus: string; context: string; data: string; figure: string; parts: Record<string, string>; quotes?: Record<string, string>; use?: string }
 export type Outline = Map<string, OutlineItem>;
 
 const WEIGHT = { NLC: 1, DS: 2, TLN: 1, TL: 2 } as const;
@@ -71,7 +71,7 @@ export function outlineBlock(plan: Outline, writing: ExamSlot[]): string {
   const others = [...plan].filter(([key]) => !writing.some((s) => s.key === key));
   return `
 === DÀN Ý ĐÃ CHỐT CHO CÁC CÂU CẦN VIẾT ===
-${mine.map((s) => { const o = plan.get(s.key)!; return `- ${s.key}: trọng tâm: ${o.focus || parts(o)}${o.focus && Object.keys(o.parts).length ? `. Các ý: ${parts(o)}` : ''}${o.context ? `. Bối cảnh: ${o.context}` : ''}${o.data ? `. Dữ liệu phải đưa vào câu: ${o.data}` : ''}${o.figure ? `. Dùng hình figureId "${o.figure}"` : ''}${basis(o) ? `. Căn cứ trong tài liệu: ${basis(o)}` : ''}`; }).join('\n')}
+${mine.map((s) => { const o = plan.get(s.key)!; return `- ${s.key}: trọng tâm: ${o.focus || parts(o)}${o.focus && Object.keys(o.parts).length ? `. Các ý: ${parts(o)}` : ''}${o.context ? `. Bối cảnh: ${o.context}` : ''}${o.data ? `. Dữ liệu phải đưa vào câu: ${o.data}${o.use ? ` (học sinh dùng để ${o.use})` : ''}` : ''}${o.figure ? `. Dùng hình figureId "${o.figure}"` : ''}${basis(o) ? `. Căn cứ trong tài liệu: ${basis(o)}` : ''}`; }).join('\n')}
 ${locked ? `Các ý trên đã được giáo viên duyệt. Mỗi câu, mỗi ý a) b) c) d) CHỈ hỏi đúng ý được giao: học sinh phải biết chính ý đó mới trả lời đúng. Không thay bằng ý quen thuộc hơn, không ghép thêm ý của câu khác. Ý được giao là điều học sinh phải tự nhớ ra hoặc suy ra, nên KHÔNG viết sẵn ý đó trong lời dẫn. Với Đúng – Sai, nhận định sai là nói ngược hoặc nói nhầm chính ý được giao.
 ` : ''}Viết đúng dàn ý trên. Dữ liệu ghi trong dàn ý phải xuất hiện trong lời dẫn và phải cần dùng tới mới trả lời được.
 ${others.length ? `
