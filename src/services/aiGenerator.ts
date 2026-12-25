@@ -1,9 +1,11 @@
 import { QuestionItem, ExamConfig, CauItem, ChuDeItem, LuatConfig, SgkFigure } from '../types/exam';
-import { fetchGeminiWithFallback, extractTextFromGeminiResponse, DEFAULT_MODEL, safeJsonParse } from '../utils/geminiModels';
+import { fetchGeminiWithFallback, extractTextFromGeminiResponse, DRAFT_MODELS, safeJsonParse } from '../utils/geminiModels';
 import { normalizeExamQuestions, safeString } from '../utils/dataNormalizer';
 import { getCachedFileAsBase64 } from '../utils/memoryManager';
 import { applyEssayPlan, balanceRubric, essayReleaseError, groupedEssayPositions } from '../utils/essayAssessment';
 import { LEVEL_NAMES, LEVELS, TYPE_NAMES, TYPES, bindToSlot, examPlanError, examSlots, planPrompt, slotLabel, type ExamSlot } from '../utils/examPlan';
+import { isTechnology, spreadAnswers, styleFaults } from '../utils/examQuality';
+import { batchSlots, outlineBlock, outlinePrompt, readOutline, type Outline } from './examOutline';
 
 export interface GenerationProgressCallback {
   (step: number, message: string): void;
@@ -56,7 +58,7 @@ export async function generateExamQuestions(
   onProgress?.(3, 'Đang lập bản đặc tả cấu hình đề thi GDPT 2018...');
   await delay(150);
 
-  onProgress?.(4, `Đang gọi Gemini AI (${DEFAULT_MODEL}) để biên soạn đề thi thực tế...`);
+  onProgress?.(4, 'Đang gọi Gemini để biên soạn đề...');
 
   const activeApiKey = resolveApiKey(apiKey);
 
@@ -72,7 +74,7 @@ export async function generateExamQuestions(
       onProgress?.(6, 'Đề đã khớp ma trận. Đang hoàn tất hướng dẫn chấm...');
       return planned;
     }
-    const generated = await callGeminiAPI(config, activeApiKey, isEquivalentMode, cauList, chuDeList, luat);
+    const { questions: generated } = await callGeminiAPI(config, activeApiKey, isEquivalentMode, cauList, chuDeList, luat);
     const partOf = (q: QuestionItem) =>
       q.part && ['part1', 'part2', 'part3', 'part4'].includes(q.part) ? q.part
         : q.type === 'true_false_group' || q.subItems?.length ? 'part2'
@@ -108,37 +110,108 @@ export async function generateExamQuestions(
   }
 }
 
+/** Việc của môn: Công nghệ theo đủ 6 nguyên tắc của giáo viên, môn khác chỉ nhắc trong lời dặn. */
+const subjectOf = (config: ExamConfig) => config.customSubject || config.subject || 'Môn học';
+const technologyOf = (config: ExamConfig) => isTechnology(subjectOf(config)) && config.gradeLevel !== 'primary' && Number(config.grade) > 5;
+
+/** Nội dung câu kèm đáp án, để cụm sau không hỏi lại và không nói lộ. */
+const digest = (q: QuestionItem) => {
+  const key = q.type === 'mcq_single' ? q.options?.['ABCD'.indexOf(String(q.correctAnswer).trim().toUpperCase())]
+    : q.type === 'true_false_group' ? (q.subItems ?? []).map((s) => `${s.label}) ${s.statement}`).join(' ') : undefined;
+  return `${q.question}${key ? ` [${q.type === 'mcq_single' ? 'đáp án: ' : ''}${key}]` : ''}`.replace(/\s+/g, ' ');
+};
+
+const figureLine = (f: SgkFigure) => `figureId "${f.id}"${f.label ? `: ${f.label}` : ''}${f.caption ? ` – ${f.caption}` : ''}`;
+const figureParts = (f: SgkFigure) => [{ text: `HÌNH figureId "${f.id}"` }, { inlineData: { mimeType: 'image/jpeg', data: f.dataUrl.split(',')[1] } }];
+
+/** Lập dàn ý cho cả đề. Không lập được thì vẫn soạn tiếp, chỉ kém phần chống trùng ý. */
+async function makeOutline(config: ExamConfig, apiKey: string, slots: ExamSlot[], cauList: CauItem[], chuDeList: ChuDeItem[]): Promise<Outline> {
+  try {
+    const { text, parts } = await referenceOf(config);
+    const technology = technologyOf(config), figures = config.figures ?? [];
+    const prompt = outlinePrompt({
+      subject: subjectOf(config), grade: String(config.grade), textbook: config.textbook, minutes: config.durationMinutes, reference: text,
+      positions: planPrompt(slots, cauList, chuDeList), slots, setting: settingOf(subjectOf(config), String(config.grade)), technology, figures: figures.map(figureLine),
+    });
+    const { data } = await fetchGeminiWithFallback({ contents: [{ parts: [{ text: prompt }, ...parts, ...figures.flatMap(figureParts)] }] }, apiKey,
+      { responseMimeType: 'application/json', maxOutputTokens: 65536, models: DRAFT_MODELS });
+    return readOutline(safeJsonParse(extractTextFromGeminiResponse(data)), slots, figures.map((f) => f.id));
+  } catch (error) {
+    if (/API key not valid/i.test(error instanceof Error ? error.message : '')) throw error;
+    console.warn('Chưa lập được dàn ý, soạn thẳng từ ma trận:', error);
+    return new Map();
+  }
+}
+
 /**
- * Soạn đề theo từng vị trí của ma trận. Câu nào AI bỏ sót hoặc viết chưa dùng được thì chỉ yêu cầu viết lại
- * đúng câu đó (tối đa 2 lượt bổ sung). Vẫn thiếu thì báo lỗi, không tự điền câu giả.
+ * Soạn đề theo từng vị trí của ma trận: lập dàn ý cả đề, rồi viết từng cụm nhỏ. Câu nào AI bỏ sót hoặc viết chưa dùng được
+ * thì chỉ yêu cầu viết lại đúng câu đó (tối đa 2 lượt bổ sung). Vẫn thiếu thì báo lỗi, không tự điền câu giả.
+ * Câu dùng được nhưng cách viết còn kém thì được viết lại một lượt; vẫn kém thì giữ, phần Kiểm đề sẽ nêu ra.
  */
 async function generateByPlan(
   config: ExamConfig, apiKey: string, isEquivalent: boolean, cauList: CauItem[], chuDeList: ChuDeItem[],
   luat?: LuatConfig, onProgress?: GenerationProgressCallback,
 ): Promise<QuestionItem[]> {
   const slots = examSlots(cauList);
-  const done = new Map<string, QuestionItem>();
-  let problems: string[] = [];
+  const done = new Map<string, QuestionItem>(), weak = new Map<string, QuestionItem>();
+  let problems: string[] = [], failure: unknown;
   const figures = config.figures ?? [];
-  for (let round = 0; round < 3 && done.size < slots.length; round++) {
-    const missing = slots.filter((slot) => !done.has(slot.key));
-    if (round) onProgress?.(5, `Đang soạn bổ sung ${missing.length} câu để đủ ma trận (lượt ${round})...`);
-    const raw = await callGeminiAPI(config, apiKey, isEquivalent, missing.flatMap((slot) => slot.items), chuDeList, luat, {
-      fullPlan: cauList, figures: figures.filter((f) => ![...done.values()].some((q) => q.figure?.id === f.id)), written: [...done.values()].map((q) => q.question), problems,
-    });
+  const technology = technologyOf(config);
+  onProgress?.(3, `Đang lập dàn ý cho ${slots.length} câu để không hỏi trùng...`);
+  const outline = await makeOutline(config, apiKey, slots, cauList, chuDeList);
+
+  for (let round = 0; round < 3; round++) {
+    const missing = slots.filter((slot) => !done.has(slot.key) && !(round > 1 && weak.has(slot.key)));
+    if (!missing.length || /API key not valid/i.test(failure instanceof Error ? failure.message : '')) break;
+    if (round) onProgress?.(5, `Đang viết lại ${missing.length} câu chưa đạt (lượt ${round})...`);
+    else onProgress?.(4, `Đang soạn ${slots.length} câu theo từng cụm nhỏ...`);
+    const faults = problems;
     problems = [];
-    for (const [slot, question] of matchToSlots(raw, missing)) {
-      if (!question) { problems.push(`${slotLabel(slot)}: chưa có trong đề`); continue; }
-      try {
-        done.set(slot.key, acceptDraft(question, slot, chuDeList, figures, [...done.values()]));
-      } catch (error) {
-        problems.push(error instanceof Error ? error.message : String(error));
+    const queue = batchSlots(missing);
+    let finished = 0;
+    const work = async () => {
+      for (let batch = queue.shift(); batch; batch = queue.shift()) {
+        const free = figures.filter((f) => ![...done.values(), ...weak.values()].some((q) => q.figure?.id === f.id));
+        // Lượt đầu: hình nào đã giao trong dàn ý thì chỉ cụm chứa câu đó được dùng
+        const given = batch.map((s) => outline.get(s.key)?.figure).filter(Boolean);
+        let answer: Awaited<ReturnType<typeof callGeminiAPI>>;
+        try {
+          answer = await callGeminiAPI(config, apiKey, isEquivalent, batch.flatMap((slot) => slot.items), chuDeList, luat, {
+            fullPlan: cauList, figures: !round && outline.size ? free.filter((f) => given.includes(f.id)) : free,
+            written: [...done.values(), ...weak.values()].filter((q) => !batch!.some((s) => s.key === q.planId)).map(digest),
+            problems: faults.filter((x) => batch!.some((s) => x.startsWith(`${slotLabel(s)}:`))), outline,
+          });
+        } catch (error) {
+          failure = error;          // cụm này để lượt sau viết lại; các cụm khác vẫn giữ
+          if (/API key not valid/i.test(error instanceof Error ? error.message : '')) queue.length = 0;
+          continue;
+        }
+        const { questions: raw, model } = answer;
+        for (const [slot, question] of matchToSlots(raw, batch)) {
+          if (!question) { problems.push(`${slotLabel(slot)}: chưa có trong đề`); continue; }
+          try {
+            const others = [...done, ...weak].filter(([key]) => key !== slot.key).map(([, q]) => q);
+            const accepted = { ...acceptDraft(question, slot, chuDeList, figures, others), draftedBy: model };
+            const style = styleFaults(accepted, { technology });
+            if (style.length) { weak.set(slot.key, accepted); problems.push(`${slotLabel(slot)}: ${style.join('; ')}`); } else { done.set(slot.key, accepted); weak.delete(slot.key); }
+          } catch (error) {
+            const why = error instanceof Error ? error.message : String(error);
+            problems.push(why.startsWith(slotLabel(slot)) ? why : `${slotLabel(slot)}: ${why}`);
+          }
+        }
+        finished += batch.length;
+        if (!round) onProgress?.(4, `Đã soạn ${finished} / ${slots.length} câu...`);
       }
-    }
+    };
+    // Lượt đầu chạy hai cụm một lúc cho nhanh; các cụm đã có dàn ý riêng nên không hỏi trùng
+    await Promise.all(round || !outline.size ? [work()] : [work(), work()]);
   }
-  const questions = slots.map((slot) => done.get(slot.key)).filter((q): q is QuestionItem => !!q)
+  const drafts = slots.map((slot) => done.get(slot.key) ?? weak.get(slot.key));
+  const questions = spreadAnswers(drafts.filter((q): q is QuestionItem => !!q))
     .map((q, i) => ({ ...q, id: `${q.planId}_${Date.now()}_${i}` }));
-  const error = problems.length ? `Đề chưa đúng cấu trúc ma trận: ${problems.slice(0, 4).join('; ')}. Hãy bấm tạo lại.`
+  if (questions.length < slots.length && failure) throw failure;
+  const missing = problems.filter((x) => slots.some((s, i) => !drafts[i] && x.startsWith(slotLabel(s))));
+  const error = questions.length < slots.length ? `Đề chưa đúng cấu trúc ma trận: ${missing.slice(0, 4).join('; ')}. Hãy bấm tạo lại.`
     : examPlanError(questions, cauList, chuDeList) ?? essayReleaseError(questions, cauList);
   if (error) throw new Error(error);
   return questions;
@@ -155,37 +228,64 @@ function acceptDraft(question: QuestionItem, slot: ExamSlot, chuDeList: ChuDeIte
   return bound;
 }
 
-/** Viết lại đúng một câu: giữ nguyên vị trí, bài, mức và điểm trong ma trận; biết lỗi của câu cũ; không lặp câu nào đang có. */
+/**
+ * Viết lại một hoặc nhiều câu: giữ nguyên vị trí, bài, mức và điểm trong ma trận; biết lỗi của câu cũ; không lặp câu nào đang có.
+ * Trả về các câu viết được; câu nào không viết được thì ghi lý do vào `failed`.
+ */
+export async function rewriteQuestions(
+  config: ExamConfig, apiKey: string, planIds: string[], questions: QuestionItem[],
+  cauList: CauItem[], chuDeList: ChuDeItem[], luat: LuatConfig, faults: Record<string, string[]> = {}, rounds = 3,
+): Promise<{ rewritten: Map<string, QuestionItem>; failed: string[] }> {
+  const slots = examSlots(cauList).filter((s) => planIds.includes(s.key));
+  if (!slots.length) throw new Error('Không tìm thấy vị trí của câu này trong ma trận.');
+  const key = resolveApiKey(apiKey);
+  if (!key) throw new Error('Cần mã Gemini để đổi câu. Bấm "Cấu hình AI" ở góc trên để nhập mã.');
+  // Câu cũ vẫn nằm trong danh sách để không viết lại y như cũ, nhưng nhường lại hình của nó
+  const others = questions.map((q) => (planIds.includes(q.planId ?? '') ? { ...q, figure: undefined } : q));
+  const technology = technologyOf(config);
+  const rewritten = new Map<string, QuestionItem>(), weak = new Map<string, QuestionItem>();
+  const problem = new Map<string, string>();
+  try {
+    for (let round = 0; round < rounds; round++) {
+      const left = slots.filter((s) => !rewritten.has(s.key) && !(round > 1 && weak.has(s.key)));
+      if (!left.length) break;
+      for (const batch of batchSlots(left)) {
+        const now = [...others, ...rewritten.values()];
+        const { questions: raw, model } = await callGeminiAPI(config, key, false, batch.flatMap((s) => s.items), chuDeList, luat, {
+          fullPlan: cauList, figures: (config.figures ?? []).filter((f) => !now.some((q) => q.figure?.id === f.id)), written: now.map(digest),
+          problems: batch.flatMap((s) => [...(faults[s.key] ?? []).map((x) => `${slotLabel(s)}, câu cũ bị lỗi: ${x}`), ...(problem.has(s.key) ? [problem.get(s.key)!] : [])]),
+          rewriting: true,
+        });
+        for (const [slot, question] of matchToSlots(raw, batch)) {
+          try {
+            if (!question) throw new Error(`${slotLabel(slot)}: AI chưa trả về câu này`);
+            const next = { ...acceptDraft(question, slot, chuDeList, config.figures ?? [], now), id: `${slot.key}_${Date.now()}`, draftedBy: model };
+            const style = styleFaults(next, { technology });
+            if (style.length) { weak.set(slot.key, next); throw new Error(`${slotLabel(slot)}: ${style.join('; ')}`); }
+            rewritten.set(slot.key, next);
+          } catch (error) {
+            problem.set(slot.key, error instanceof Error ? error.message : String(error));
+          }
+        }
+      }
+    }
+  } catch (error) {
+    if (!rewritten.size && !weak.size) throw new Error(translateErrorToVietnamese(error instanceof Error ? error.message : String(error)));
+    console.warn('Dừng viết lại giữa chừng:', error);
+  }
+  weak.forEach((q, k) => { if (!rewritten.has(k)) rewritten.set(k, q); });
+  return { rewritten, failed: slots.filter((s) => !rewritten.has(s.key)).map((s) => problem.get(s.key) ?? `${slotLabel(s)}: chưa viết lại được`) };
+}
+
+/** Viết lại đúng một câu. */
 export async function rewriteQuestion(
   config: ExamConfig, apiKey: string, planId: string, questions: QuestionItem[],
   cauList: CauItem[], chuDeList: ChuDeItem[], luat: LuatConfig, faults: string[] = [],
 ): Promise<QuestionItem> {
-  const slot = examSlots(cauList).find((s) => s.key === planId);
-  if (!slot) throw new Error('Không tìm thấy vị trí của câu này trong ma trận.');
-  const key = resolveApiKey(apiKey);
-  if (!key) throw new Error('Cần mã Gemini để đổi câu. Bấm "Cấu hình AI" ở góc trên để nhập mã.');
-  // Câu cũ vẫn nằm trong danh sách để không viết lại y như cũ, nhưng nhường lại hình của nó
-  const others = questions.map((q) => (q.planId === planId ? { ...q, figure: undefined } : q));
-  const figures = (config.figures ?? []).filter((f) => !others.some((q) => q.figure?.id === f.id));
-  const old = faults.map((x) => `${slotLabel(slot)}, câu cũ bị lỗi: ${x}`);
-  let problem = '';
-  try {
-    for (let round = 0; round < 3; round++) {
-      const raw = await callGeminiAPI(config, key, false, slot.items, chuDeList, luat, {
-        fullPlan: cauList, figures, written: questions.map((q) => q.question), problems: problem ? [...old, problem] : old,
-      });
-      const [[, question]] = matchToSlots(raw, [slot]);
-      try {
-        if (!question) throw new Error(`${slotLabel(slot)}: AI chưa trả về câu này`);
-        return { ...acceptDraft(question, slot, chuDeList, figures, others), id: `${planId}_${Date.now()}` };
-      } catch (error) {
-        problem = error instanceof Error ? error.message : String(error);
-      }
-    }
-  } catch (error) {
-    throw new Error(translateErrorToVietnamese(error instanceof Error ? error.message : String(error)));
-  }
-  throw new Error(`${problem}. Câu cũ vẫn giữ nguyên.`);
+  const { rewritten, failed } = await rewriteQuestions(config, apiKey, [planId], questions, cauList, chuDeList, luat, { [planId]: faults });
+  const next = rewritten.get(planId);
+  if (!next) throw new Error(`${failed[0]}. Câu cũ vẫn giữ nguyên.`);
+  return next;
 }
 
 /** Lỗi máy nhận ra được theo nguyên tắc 3 và 6: nhắc tới hình không có trong đề, hoặc trùng câu đã soạn. */
@@ -235,6 +335,9 @@ export function translateErrorToVietnamese(errorText: string): string {
   ) {
     return 'Mã Gemini API Key không hợp lệ hoặc đã bị khóa. Bấm “Cấu hình AI” ở đầu trang để dán mã khác.';
   }
+  if (/per_?day/.test(lower) || lower.includes('hết lượt trong ngày')) {
+    return 'Mã Gemini này đã hết lượt miễn phí trong ngày. Hãy chờ sang ngày mai hoặc dùng mã khác trong “Cấu hình AI”.';
+  }
   if (
     lower.includes('resource_exhausted') ||
     lower.includes('quota') ||
@@ -264,11 +367,15 @@ export function translateErrorToVietnamese(errorText: string): string {
   return `Lỗi kết nối AI: ${errorText}`;
 }
 
+const settingOf = (subject: string, grade: string) => {
+  const technology = isTechnology(subject);
+  return technology && grade === '11' ? 'sản xuất cơ khí thực tế (xưởng, máy, phôi, chi tiết, bản vẽ, an toàn lao động)'
+    : technology ? 'sản xuất, kĩ thuật thực tế đúng với nội dung bài' : 'thực tế đúng với nội dung bài';
+};
+
 /** 6 nguyên tắc ra đề của giáo viên. Bắt buộc với mọi lượt soạn, kể cả lượt viết bổ sung. */
 export function examPrinciples(subject: string, grade: string, hasFigures = false): string {
-  const technology = /công nghệ/i.test(subject);
-  const context = technology && grade === '11' ? 'sản xuất cơ khí thực tế (xưởng, máy, phôi, chi tiết, bản vẽ, an toàn lao động)'
-    : technology ? 'sản xuất, kĩ thuật thực tế đúng với nội dung bài' : 'thực tế đúng với nội dung bài';
+  const context = settingOf(subject, grade);
   return `
 === 6 NGUYÊN TẮC RA ĐỀ CỦA GIÁO VIÊN (LUẬT CỨNG, KHÔNG ĐƯỢC BỎ SÓT) ===
 1. BÁM SÁCH VÀ CÓ MỞ RỘNG: bám sát kiến thức, hình ảnh, hoạt động trong SGK và tài liệu giáo viên cung cấp. Đồng thời BẮT BUỘC có nội dung mở rộng ngoài SGK: dùng tình huống, sản phẩm, số liệu mới nhưng vẫn đo đúng YCCĐ của vị trí câu và giải được bằng kiến thức đã học.
@@ -283,26 +390,26 @@ Các nguyên tắc này quyết định CÁCH VIẾT câu; số câu, dạng, n�
 `;
 }
 
-async function callGeminiAPI(
-  config: ExamConfig,
-  apiKey: string,
-  isEquivalent: boolean,
-  cauList?: CauItem[],
-  chuDeList?: ChuDeItem[],
-  luat?: LuatConfig,
-  progress?: { fullPlan: CauItem[]; figures: SgkFigure[]; written: string[]; problems: string[] },
-): Promise<QuestionItem[]> {
-  const p1 = cauList && cauList.length > 0 ? cauList.filter(c => c.dang === 'NLC').length : (luat?.nlcCount ?? config.sectionCounts.part1 ?? 12);
-  const p2 = cauList && cauList.length > 0 ? new Set(cauList.filter(c => c.dang === 'DS').map(c => c.cauSo || 1)).size : (luat?.dsCount ?? config.sectionCounts.part2 ?? 4);
-  const p3 = cauList && cauList.length > 0 ? cauList.filter(c => c.dang === 'TLN').length : (luat?.tlnCount ?? config.sectionCounts.part3 ?? 0);
-  const p4 = cauList && cauList.length > 0 ? new Set(cauList.filter(c => c.dang === 'TL').map(c => c.cauSo || 1)).size : (luat?.tlCount ?? config.sectionCounts.part4 ?? 3);
+/** Cách viết từng dạng câu, kèm ví dụ về ĐỘ SÂU (lấy bối cảnh ngoài bài để AI không chép lại). */
+function writingRules(technology: boolean, skip: boolean): string {
+  if (skip) return '';
+  return `
+=== CÁCH VIẾT TỪNG DẠNG CÂU ===
+- Nhiều lựa chọn: lời dẫn dưới 60 từ. Bốn phương án cùng kiểu, dài gần bằng nhau, phương án đúng KHÔNG được dài hay chi tiết hơn hẳn. Mỗi phương án sai là một nhầm lẫn thật của học sinh, không đưa phương án vô lí cho đủ số.
+- Đúng – Sai: ${technology ? 'lời dẫn 30 đến 90 từ, kể một tình huống có dữ kiện (sản phẩm, số lượng, thông số, kết quả đo...). ' : 'lời dẫn đưa đủ dữ kiện chung. '}Các nhận định phải dựa vào dữ kiện đó, không phải bốn câu lí thuyết rời. Có cả ý đúng và ý sai. Ý sai phải sai vì hiểu nhầm bản chất; CẤM các từ lộ đáp án như "duy nhất", "không bao giờ", "luôn luôn", "chỉ có thể", "hoàn toàn không".
+- Không viết nhận định hay phương án mà đúng sai còn tuỳ điều kiện, tuỳ doanh nghiệp, hoặc tài liệu và kiến thức đã học không đủ để kết luận.
+- Tự luận: đề nêu điều kiện nào thì phải cần tới điều kiện đó khi trả lời, và hướng dẫn chấm phải xử lí ĐỦ mọi điều kiện đã nêu. "rubric" chia thành các mốc 0,25 điểm, mỗi mốc một ý chấm được. Với "essayParts", trong "answer" ghi rõ từng mốc và số điểm, ví dụ "… (0,25 điểm)".
+- Số liệu nhiều thì mỗi dòng một thông số, xuống dòng bằng \\n, không vẽ bảng bằng kí tự.
+- Lời văn trong sáng, câu ngắn, đúng thuật ngữ của tài liệu. Không dùng "tối ưu nhất", "cực cao", "mạnh mẽ" hay lời mở đầu chung chung.${technology ? `
 
-  const subject = config.customSubject || config.subject || 'Môn học';
-  const cognitiveList =
-    config.gradeLevel === 'primary'
-      ? 'Mức 1, Mức 2, Mức 3'
-      : 'Biết, Hiểu, Vận dụng';
+VÍ DỤ VỀ ĐỘ SÂU (chỉ học cách viết, KHÔNG dùng lại nội dung, sản phẩm hay số liệu):
+· Nhiều lựa chọn, mức Hiểu: "Một mẻ 200 bánh răng sau khi tôi có độ cứng đạt yêu cầu nhưng 18 chiếc bị nứt ở chân răng khi va đập nhẹ. Khâu nào nhiều khả năng đã bị bỏ qua?" Phương án: "Ram sau khi tôi" / "Mài mặt đầu" / "Sơn chống gỉ" / "Đo độ nhám".
+· Đúng – Sai: lời dẫn "Xưởng so sánh hai cách khoan 6 lỗ trên mặt bích. Cách 1: khoan tay theo vạch dấu, 9 phút một chiếc, sai lệch vị trí lỗ đến 0,4 mm. Cách 2: khoan có đồ gá, 4 phút một chiếc, sai lệch đến 0,1 mm, làm đồ gá mất 10 giờ. Bản vẽ cho phép sai lệch 0,2 mm. Đơn hàng 300 chiếc." Nhận định vận dụng: "Tính cả thời gian làm đồ gá, cách 2 vẫn xong đơn hàng sớm hơn cách 1." Học sinh phải tính rồi mới kết luận được.` : ''}
+`;
+}
 
+/** Tài liệu và phạm vi giáo viên đưa, dùng chung cho dàn ý và cho lượt viết câu. */
+async function referenceOf(config: ExamConfig) {
   let referenceContext = '';
   const requestParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
 
@@ -357,6 +464,31 @@ async function callGeminiAPI(
     referenceContext += teacherScope.map(([label, value]) => `${label}: ${value?.trim()}`).join('\n');
   }
 
+  return { text: referenceContext, parts: requestParts };
+}
+
+async function callGeminiAPI(
+  config: ExamConfig,
+  apiKey: string,
+  isEquivalent: boolean,
+  cauList?: CauItem[],
+  chuDeList?: ChuDeItem[],
+  luat?: LuatConfig,
+  progress?: { fullPlan: CauItem[]; figures: SgkFigure[]; written: string[]; problems: string[]; outline?: Outline; rewriting?: boolean },
+): Promise<{ questions: QuestionItem[]; model: string }> {
+  const p1 = cauList && cauList.length > 0 ? cauList.filter(c => c.dang === 'NLC').length : (luat?.nlcCount ?? config.sectionCounts.part1 ?? 12);
+  const p2 = cauList && cauList.length > 0 ? new Set(cauList.filter(c => c.dang === 'DS').map(c => c.cauSo || 1)).size : (luat?.dsCount ?? config.sectionCounts.part2 ?? 4);
+  const p3 = cauList && cauList.length > 0 ? cauList.filter(c => c.dang === 'TLN').length : (luat?.tlnCount ?? config.sectionCounts.part3 ?? 0);
+  const p4 = cauList && cauList.length > 0 ? new Set(cauList.filter(c => c.dang === 'TL').map(c => c.cauSo || 1)).size : (luat?.tlCount ?? config.sectionCounts.part4 ?? 3);
+
+  const subject = config.customSubject || config.subject || 'Môn học';
+  const cognitiveList =
+    config.gradeLevel === 'primary'
+      ? 'Mức 1, Mức 2, Mức 3'
+      : 'Biết, Hiểu, Vận dụng';
+
+  const { text: referenceContext, parts: requestParts } = await referenceOf(config);
+
   // Question Blueprint from cauList if provided
   let questionBlueprint = '';
   const slots = examSlots(cauList);
@@ -369,7 +501,7 @@ ${planPrompt(slots, progress?.fullPlan ?? cauList, chuDeList || [])}
 - Câu hỏi phải đo đúng nội dung, đúng mức độ và đúng yêu cầu cần đạt ghi ở vị trí đó. Với Đúng – Sai, từng ý theo đúng mức của ý.
 - Không lặp lại kiến thức hoặc số liệu giữa các câu; không để câu này lộ đáp án câu khác.
 - Nếu quy chuẩn chung ở trên khác danh sách này thì làm theo danh sách này.
-${progress?.written.length ? `\nCÁC CÂU ĐÃ SOẠN (chỉ viết các vị trí còn thiếu ở trên, không lặp lại các câu này):\n${progress.written.map((q) => `- ${q}`).join('\n')}\n` : ''}${progress?.problems.length ? `\nLỖI CỦA LƯỢT TRƯỚC PHẢI SỬA:\n${progress.problems.map((x) => `- ${x}`).join('\n')}\n` : ''}`;
+${outlineBlock(progress?.outline ?? new Map(), slots)}${progress?.written.length ? `\nCÁC CÂU ĐÃ SOẠN (chỉ viết các vị trí ở trên, không hỏi lại ý nào dưới đây, không nói sẵn đáp án của câu nào):\n${progress.written.map((q) => `- ${q}`).join('\n')}\n` : ''}${progress?.problems.length ? `\nLỖI CỦA LƯỢT TRƯỚC PHẢI SỬA:\n${progress.problems.map((x) => `- ${x}`).join('\n')}\n${progress.rewriting ? 'Câu bị báo trùng ý hoặc lộ đáp án thì phải hỏi sang một ý KHÁC của cùng yêu cầu cần đạt, không chỉ đổi lời văn hay bối cảnh.\n' : ''}` : ''}`;
   }
 
   const noDocumentInstruction = !referenceContext.trim()
@@ -444,18 +576,18 @@ ${essayGroups.map(group => group.map(position => `${position.y}) ${position.id}`
   const figures = progress?.figures ?? [];
   const figureRules = figures.length ? `
 === DANH SÁCH HÌNH SGK ĐÃ DUYỆT (ảnh gửi kèm, trước mỗi ảnh có nhãn mã hình) ===
-${figures.map((f) => `- figureId "${f.id}"${f.label ? `: ${f.label}` : ''}${f.caption ? ` – ${f.caption}` : ''}`).join('\n')}
+${figures.map((f) => `- ${figureLine(f)}`).join('\n')}
 - Câu dùng hình phải ghi "figureId" đúng mã trên. Hệ thống in hình đó NGAY DƯỚI câu dẫn, KHÔNG in số hiệu và chú thích của sách; trong câu gọi là "hình dưới đây".
 - Mỗi hình dùng cho nhiều nhất MỘT câu. Cố gắng dùng hết các hình, mỗi hình đặt vào vị trí có nội dung và YCCĐ phù hợp; hình không phù hợp với vị trí nào thì bỏ qua.
 - Câu phải cần QUAN SÁT hình mới trả lời được. Chỉ hỏi điều nhìn rõ trong ảnh gửi kèm; kích thước, chữ mờ không đọc chắc thì không hỏi.
 - Nếu chữ trong hình đã ghi sẵn đáp án thì hỏi điều khác.
 ` : '';
 
-  // Master Prompt
+  const whole = !progress || !slots.length || slots.length === examSlots(plan).length;
   const prompt = `Bạn là Chuyên gia Khảo thí và Đo lường Giáo dục hàng đầu của Bộ Giáo dục & Đào tạo Việt Nam.
 ${referenceContext}
 
-Nhiệm vụ: Hãy biên soạn DUY NHẤT MỘT (01) BỘ ĐỀ KIỂM TRA GỐC (Master Exam) chuẩn mực tuân thủ tuyệt đối quy định Bộ GD&ĐT cho:
+Nhiệm vụ: ${whole ? 'Biên soạn một bộ đề kiểm tra gốc' : `Viết ${slots.length} câu thuộc các vị trí nêu bên dưới của một đề kiểm tra`}, tuân thủ quy định của Bộ GD&ĐT, cho:
 - Cấp học: ${isPrimary ? 'Tiểu học (Thông tư 27/2020)' : Number(config.grade) <= 9 ? 'THCS (Công văn 7991)' : 'THPT (Công văn 7991 & Cấu trúc 2025)'}
 - Khối lớp: Lớp ${config.grade} | Môn học: ${subject}
 - Bộ sách: ${config.textbook} | Thời gian: ${config.durationMinutes} phút
@@ -466,6 +598,7 @@ ${noDocumentInstruction}
 ${tierPromptRules}
 
 ${examPrinciples(subject, String(config.grade), figures.length > 0)}
+${writingRules(technologyOf(config), isPrimary || isVan)}
 ${figureRules}
 ${questionBlueprint}
 ${essayJsonInstruction}
@@ -483,7 +616,7 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
     "question": "Nội dung câu hỏi rõ ràng, sư phạm, chuẩn mực...",
     "options": ["A. ...", "B. ...", "C. ...", "D. ..."],
     "correctAnswer": "A",
-    "explanation": "Lời giải chi tiết và căn cứ khoa học...",
+    "explanation": "Lời giải ngắn, nêu căn cứ; nói bằng nội dung phương án, KHÔNG gọi tên A, B, C, D",
     "level": "${isPrimary ? 'Mức 1' : 'Biết'}" hoặc "${isPrimary ? 'Mức 2' : 'Hiểu'}" hoặc "${isPrimary ? 'Mức 3' : 'Vận dụng'}",
     "part": "part1" hoặc "part2" hoặc "part3" hoặc "part4",
     "type": "mcq_single" hoặc "true_false_group" hoặc "short_answer" hoặc "essay",
@@ -504,13 +637,14 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
 `;
 
   requestParts.unshift({ text: prompt });
-  figures.forEach((f) => requestParts.push({ text: `HÌNH figureId "${f.id}"` }, { inlineData: { mimeType: 'image/jpeg', data: f.dataUrl.split(',')[1] } }));
+  requestParts.push(...figures.flatMap(figureParts));
 
-  const { data } = await fetchGeminiWithFallback(
+  const { data, usedModel } = await fetchGeminiWithFallback(
     { contents: [{ parts: requestParts }] },
     apiKey,
     {
       temperature: 0.4,
+      models: DRAFT_MODELS,
       responseMimeType: 'application/json',
       maxOutputTokens: 65536, // Maximum output to prevent truncation
     }
@@ -523,7 +657,7 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
   const questionsList = extractQuestionArray(parsed);
 
   if (questionsList && questionsList.length > 0) {
-    return normalizeExamQuestions(questionsList);
+    return { questions: normalizeExamQuestions(questionsList), model: usedModel };
   }
 
   throw new Error('Không bóc tách được mảng câu hỏi từ phản hồi AI.');

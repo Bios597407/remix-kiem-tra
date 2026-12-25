@@ -5,19 +5,20 @@
 
 export const DEFAULT_MODEL = 'gemini-3-flash-preview';
 
-/**
- * List of fallback models in priority order.
- * If the primary model returns 404, we immediately try these.
- */
+/** Các mô hình dự phòng, thử lần lượt khi mô hình trước không dùng được. */
 export const FALLBACK_MODELS = [
   'gemini-3-flash-preview',
-  'gemini-2.5-pro',
   'gemini-3.8-flash',
-  'gemini-3.1-flash-lite',
+  'gemini-3.6-flash',
+  'gemini-2.5-pro',
 ];
+/** Mô hình nhẹ: chỉ dùng khi mọi mô hình khác đều không được, vì câu hỏi viết ra kém hơn hẳn. */
+export const LIGHT_MODELS = ['gemini-3.5-flash-lite', 'gemini-3.1-flash-lite'];
 
-/** Thẩm định đề: ưu tiên mô hình suy luận mạnh và khác mô hình soạn đề; tài khoản không dùng được thì lùi dần. */
-export const REVIEW_MODELS = ['gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-2.5-pro'];
+/** Soạn đề: ưu tiên bản Flash mạnh nhất. */
+export const DRAFT_MODELS = ['gemini-3.8-flash', 'gemini-3-flash-preview', 'gemini-3.6-flash'];
+/** Thẩm định đề: ưu tiên mô hình suy luận mạnh; tài khoản không dùng được thì lùi dần. */
+export const REVIEW_MODELS = ['gemini-3.1-pro-preview', 'gemini-3.8-flash', 'gemini-3.6-flash', 'gemini-3-flash-preview'];
 
 /**
  * Checks localStorage for deprecated models and overrides them with the new default.
@@ -66,9 +67,27 @@ export function initializeAndClearModelCache(): void {
   }
 }
 
-/**
- * Generic Fetch Wrapper with Automatic Fallback for 404 / Unavailable Models
- */
+export interface SkippedModel { model: string; why: string }
+/** Mô hình tài khoản này không dùng được (chưa mở quyền, hết lượt trong ngày): nhớ lại để lượt sau khỏi thử lại. */
+const unusable = new Map<string, string>();
+export const resetModelMemory = () => unusable.clear();
+
+interface Refusal { why: string; lasting?: boolean; wait?: number }
+function refusal(status: number, body: string): Refusal {
+  const t = body.toLowerCase();
+  if (status === 404 || t.includes('not found') || t.includes('not_found') || t.includes('no longer available')) return { why: 'không có hoặc đã ngừng', lasting: true };
+  if (status === 429) {
+    if (/limit:\s*0(?!\d)/.test(t)) return { why: 'tài khoản miễn phí không dùng được', lasting: true };
+    if (/per_?day/.test(t)) return { why: 'đã hết lượt trong ngày', lasting: true };
+    const seconds = Number(/"retrydelay"\s*:\s*"([\d.]+)s"/.exec(t)?.[1] ?? 20);
+    return { why: 'quá nhiều lượt trong một phút', wait: Math.min(seconds, 45) * 1000 };
+  }
+  if (status === 403) return { why: 'tài khoản không có quyền' };
+  if (status >= 500) return { why: 'máy chủ Google đang bận', wait: 3000 };
+  return { why: `lỗi HTTP ${status}` };
+}
+
+/** Gọi Gemini, lần lượt qua các mô hình. Chỉ lùi về mô hình nhẹ sau khi đã đợi và thử lại các mô hình mạnh đang bận. */
 export async function fetchGeminiWithFallback(
   requestBody: any,
   apiKey: string,
@@ -78,61 +97,73 @@ export async function fetchGeminiWithFallback(
     maxOutputTokens?: number;
     onModelTry?: (modelName: string) => void;
     models?: string[];        // mô hình muốn thử trước
+    avoid?: string;           // mô hình chỉ dùng khi không còn cái nào khác (người kiểm nên khác người soạn)
   }
-): Promise<{ data: any; usedModel: string }> {
+): Promise<{ data: any; usedModel: string; skipped: SkippedModel[] }> {
   let lastError = '';
-  
-  const candidates = Array.from(new Set([...(options?.models ?? []), DEFAULT_MODEL, ...FALLBACK_MODELS]));
+  const skipped: SkippedModel[] = [];
+  const busy: Array<{ model: string; wait: number }> = [];
 
-  for (const modelName of candidates) {
-    if (options?.onModelTry) options.onModelTry(modelName);
-    
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`;
-    
+  const attempt = async (modelName: string): Promise<any> => {
+    options?.onModelTry?.(modelName);
     try {
-      const response = await fetch(url, {
+      const response = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${modelName}:generateContent?key=${apiKey}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({
           ...requestBody,
           generationConfig: {
-            temperature: options?.temperature ?? 0.7,
+            // Google khuyên giữ nhiệt độ mặc định cho dòng Gemini 3 trở lên; ép thấp làm suy luận kém đi
+            ...(/^gemini-[3-9]/.test(modelName) ? {} : { temperature: options?.temperature ?? 0.7 }),
             responseMimeType: options?.responseMimeType ?? 'application/json',
             maxOutputTokens: options?.maxOutputTokens ?? 8192,
           },
         }),
       });
-
       if (!response.ok) {
-        const errorText = await response.text();
-        const lowerError = errorText.toLowerCase();
-        
-        if (
-          response.status === 404 || 
-          lowerError.includes('not found') || 
-          lowerError.includes('no longer available') ||
-          lowerError.includes('not_found')
-        ) {
-          console.warn(`[AI System] Model "${modelName}" is unavailable (HTTP ${response.status}). Trying next candidate...`);
-          lastError = `[${modelName}] 404 Not Found`;
-          continue;
-        }
-        
-        lastError = `[${modelName}] HTTP ${response.status}: ${errorText}`;
-        continue;
+        const body = await response.text();
+        if (/api[ _]key[ _](?:not[ _]valid|invalid)/i.test(body)) throw new Error('API key not valid');      // mã sai thì đổi mô hình cũng vô ích
+        const no = refusal(response.status, body);
+        lastError = `[${modelName}] HTTP ${response.status}: ${body}`;
+        if (no.lasting) unusable.set(`${apiKey}|${modelName}`, no.why);
+        if (no.wait) busy.push({ model: modelName, wait: no.wait });
+        if (!skipped.some((s) => s.model === modelName)) skipped.push({ model: modelName, why: no.why });
+        console.warn(`[AI] ${modelName}: ${no.why}`);
+        return undefined;
       }
-
       const data = await response.json();
       localStorage.setItem('exam_ai_gemini_model', modelName);
-      return { data, usedModel: modelName };
-
+      return data;
     } catch (err: any) {
-      console.error(`[AI System] Critical error with model "${modelName}":`, err);
-      lastError = err.message || String(err);
-      continue;
+      if (err?.message === 'API key not valid') throw err;
+      console.error(`[AI] ${modelName}:`, err);
+      lastError = err?.message || String(err);
+      if (!skipped.some((s) => s.model === modelName)) skipped.push({ model: modelName, why: 'lỗi kết nối' });
+      return undefined;
     }
-  }
+  };
+  const run = async (names: string[]) => {
+    for (const name of names) {
+      const known = unusable.get(`${apiKey}|${name}`);
+      if (known) { lastError ||= `[${name}] 429 ${known}`; skipped.push({ model: name, why: known }); continue; }
+      const data = await attempt(name);
+      if (data) return { data, usedModel: name, skipped: skipped.filter((s) => s.model !== name) };
+    }
+    return undefined;
+  };
 
+  const strong = [...new Set([...(options?.models ?? []), DEFAULT_MODEL, ...FALLBACK_MODELS])];
+  const ordered = strong.filter((m) => m !== options?.avoid).concat(options?.avoid ? [options.avoid] : []);
+  const first = await run(ordered);
+  if (first) return first;
+  if (busy.length) {
+    const waiting = [...busy].sort((a, b) => a.wait - b.wait);
+    await new Promise((done) => setTimeout(done, waiting[0].wait));
+    const second = await run(ordered.filter((m) => waiting.some((w) => w.model === m)));
+    if (second) return second;
+  }
+  const last = await run(LIGHT_MODELS);
+  if (last) return last;
   throw new Error(`Tất cả mô hình AI đều không khả dụng. Lỗi cuối cùng: ${lastError}`);
 }
 

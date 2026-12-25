@@ -162,7 +162,10 @@ export function buildDeDocument(config: ExamConfig, questions: QuestionItem[], e
         picture(q, pQ, false);
       });
     }
-    out.push(all[iEnd - 1], all[iEnd], all[iEnd + 1]);
+    // Chữ HẾT đi cùng câu cuối, không nằm trơ một mình ở trang sau
+    const tail = out[out.length - 1];
+    if (tail && !child(child(tail, 'pPr'), 'keepNext') && child(tail, 'pPr')) keep(tail);
+    out.push(keep(all[iEnd - 1]), keep(all[iEnd]), all[iEnd + 1]);
   };
 
   /* ===== PHẦN 2: ĐÁP ÁN – HƯỚNG DẪN CHẤM ===== */

@@ -32,8 +32,8 @@ import {
   DonVi,
 } from './types/exam';
 
-import { draftFlaw, generateExamQuestions, rewriteQuestion } from './services/aiGenerator';
-import { fingerprint, openReview, reviewExam, type QuestionReview } from './services/examReview';
+import { draftFlaw, generateExamQuestions, rewriteQuestion, rewriteQuestions } from './services/aiGenerator';
+import { badness, fingerprint, openReview, repairKeys, reviewExam, type QuestionReview } from './services/examReview';
 import { bindToSlot, examPlanError, examSlots, slotLabel } from './utils/examPlan';
 import { essayReleaseError, essayStem } from './utils/essayAssessment';
 import { generateCauAllocation } from './utils/cv7991Engine';
@@ -770,17 +770,47 @@ export default function App({ draft }: { draft?: Draft }) {
     }));
     return found;
   };
-  const runReview = async (questions: QuestionItem[]) => {
+  const runReview = async (questions: QuestionItem[], autoFix = false) => {
     setReviewBusy({ message: 'Đang chuẩn bị kiểm đề...' });
     try {
-      const all = Object.values(await reviewInto(questions));
+      let found = await reviewInto(questions), fixed = 0;
+      if (autoFix) ({ found, fixed } = await repairWeak(questions, found));
+      const all = Object.values(found);
       const errors = all.filter((r) => r.issues.some((i) => i.severity === 'error')).length;
       const notes = all.filter((r) => r.issues.length).length - errors;
-      if (errors) toast.error(`Kiểm đề xong: ${errors} câu có lỗi, ${notes} câu cần xem. Chi tiết ở mục Kiểm đề.`);
-      else toast.success(`Kiểm đề xong: không thấy câu lỗi${notes ? `, ${notes} câu cần xem` : ''}.`);
+      const did = fixed ? ` App đã tự viết lại ${fixed} câu chưa đạt.` : '';
+      if (errors) toast.error(`Kiểm đề xong: ${errors} câu có lỗi, ${notes} câu cần xem.${did} Chi tiết ở mục Kiểm đề.`);
+      else toast.success(`Kiểm đề xong: không thấy câu lỗi${notes ? `, ${notes} câu cần xem` : ''}.${did}`);
     } catch (error) {
       fail(new Error(`Chưa kiểm được đề: ${(error instanceof Error ? error.message : String(error)).replace(/\.$/, '')}. Đề vẫn giữ nguyên, có thể bấm kiểm lại.`));
     } finally { setReviewBusy(undefined); }
+  };
+
+  /** Ngay sau khi tạo đề: viết lại một lượt các câu chưa đạt rồi kiểm lại. Chỉ nhận câu mới khi nó tốt hơn câu cũ. */
+  const repairWeak = async (questions: QuestionItem[], found: Record<string, QuestionReview>) => {
+    const keys = repairKeys(found).slice(0, 8);
+    const { examRevision, cauList, chuDeList, luat } = latestTabs.current[activeGrade] ?? currentTabState;
+    if (!keys.length) return { found, fixed: 0 };
+    try {
+      setReviewBusy({ message: `Đang tự viết lại ${keys.length} câu chưa đạt...` });
+      const faults = Object.fromEntries(keys.map((k) => [k, found[k].issues.filter((i) => i.kind !== 'evidence').map((i) => i.text)]));
+      const { rewritten } = await rewriteQuestions(config, apiKey, keys, questions, cauList, chuDeList, luat, faults, 1);      // một lượt thôi, để không tốn thêm lượt gọi
+      if (!rewritten.size) return { found, fixed: 0 };
+      const trial = questions.map((q) => rewritten.get(q.planId ?? '') ?? q);
+      const again = await reviewExam({ config, apiKey, questions: trial, cauList, only: [...rewritten.keys()], onProgress: () => setReviewBusy({ message: `Đang kiểm lại ${rewritten.size} câu vừa viết...` }) });
+      const better = [...rewritten.keys()].filter((k) => again[k] && badness(again[k]) < badness(found[k]));
+      const tab = latestTabs.current[activeGrade];
+      const taken = better.filter((k) => tab?.examRevision === examRevision && tab.generatedQuestions.some((q) => q.id === questions.find((x) => x.planId === k)!.id));      // Thầy đã sửa câu nào trong lúc chờ thì không đè lên
+      taken.forEach((k) => {
+        const old = questions.find((q) => q.planId === k)!;
+        setUndo((prev) => ({ ...prev, [undoId(k)]: { question: old, review: found[k] } }));
+        replaceQuestion(activeGrade, examRevision, k, rewritten.get(k)!, again[k]);
+      });
+      return { found: { ...found, ...Object.fromEntries(taken.map((k) => [k, again[k]])) }, fixed: taken.length };
+    } catch (error) {
+      console.warn('Chưa tự viết lại được:', error);
+      return { found, fixed: 0 };
+    }
   };
 
   /** Thay một câu trong đề gốc rồi dựng lại mọi mã đề theo đúng cách trộn đang dùng. */
@@ -943,7 +973,7 @@ export default function App({ draft }: { draft?: Draft }) {
       });
 
       setUndo({});
-      void runReview(generated);
+      void runReview(generated, true);
       if (latestGrade.current === activeGrade) setWorkspaceTab('exam');
       toast.success(`🎉 Đã sinh thành công ${generated.length} câu hỏi và tự động tạo 4 mã đề (101, 102, 103, 104) chuẩn CV 7991!`);
       const unused = (config.figures ?? []).filter((f) => !generated.some((q) => q.figure?.id === f.id));

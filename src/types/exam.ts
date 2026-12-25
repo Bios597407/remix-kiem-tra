@@ -160,6 +160,7 @@ export interface QuestionItem {
   yccdCode?: string;
   sourceDoc?: string;
   needsReview?: boolean;
+  draftedBy?: string;        // mô hình AI đã viết câu này; người kiểm nên là mô hình khác
 }
 
 export interface ExamHistoryItem {

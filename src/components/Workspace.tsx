@@ -1,3 +1,5 @@
+import { sourceDocs } from '../services/examReview';
+import { isTechnology } from '../utils/examQuality';
 import React, { useState, useMemo, useEffect } from 'react';
 import {
   FileText,
@@ -575,7 +577,7 @@ export const Workspace: React.FC<WorkspaceProps> = ({
             </div>
           </div>
 
-          <ExamReviewPanel questions={questions} cauList={cauList} reviews={reviews} docs={config.uploadedDocs ?? []} {...reviewActions} />
+          <ExamReviewPanel questions={questions} cauList={cauList} reviews={reviews} docs={sourceDocs(config)} technology={isTechnology(config.customSubject || config.subject)} {...reviewActions} />
 
           {/* If Sub-Tab is Master Comparison Matrix */}
           {selectedSubTab === 'matrix_comparison' ? (

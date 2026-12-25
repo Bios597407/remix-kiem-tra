@@ -1,0 +1,90 @@
+/*
+ * Dàn ý của đề: trước khi viết câu, giao cho mỗi vị trí trong ma trận một ý kiến thức, một bối cảnh và dữ liệu riêng.
+ * Nhờ vậy các cụm câu viết riêng vẫn không hỏi trùng ý và không nói sẵn đáp án của nhau.
+ */
+import { slotLabel, type ExamSlot } from '../utils/examPlan';
+
+export interface OutlineItem { focus: string; context: string; data: string; figure: string; parts: Record<string, string> }
+export type Outline = Map<string, OutlineItem>;
+
+const WEIGHT = { NLC: 1, DS: 2, TLN: 1, TL: 2 } as const;
+const CAPACITY = 7;            // đủ nhỏ để AI chăm từng câu, đủ lớn để không tốn nhiều lượt gọi
+
+export function batchSlots(slots: ExamSlot[]): ExamSlot[][] {
+  const groups: ExamSlot[][] = [];
+  let load = Infinity;
+  for (const slot of slots) {
+    const weight = WEIGHT[slot.type];
+    if (load + weight > CAPACITY) { groups.push([]); load = 0; }
+    groups[groups.length - 1].push(slot);
+    load += weight;
+  }
+  return groups;
+}
+
+const text = (v: unknown) => (typeof v === 'string' ? v : v === null || v === undefined ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v)).trim();
+
+export function readOutline(raw: unknown, slots: ExamSlot[], figureIds: string[] = []): Outline {
+  const list = Array.isArray(raw) ? raw : raw && typeof raw === 'object' ? Object.values(raw).find(Array.isArray) ?? [] : [];
+  const plan: Outline = new Map();
+  for (const row of list as unknown[]) {
+    if (!row || typeof row !== 'object') continue;
+    const o = row as Record<string, unknown>;
+    const id = text(o.id ?? o.positionId).replace(/[[\]]/g, '').toUpperCase();
+    if (!slots.some((s) => s.key === id) || plan.has(id)) continue;
+    const y = o.y && typeof o.y === 'object' ? o.y as Record<string, unknown> : {};
+    const wanted = text(o.hinh);
+    const figure = figureIds.includes(wanted) && ![...plan.values()].some((x) => x.figure === wanted) ? wanted : '';     // mỗi hình cho một câu
+    const item = { figure, focus: text(o.trong_tam), context: text(o.boi_canh), data: text(o.du_lieu), parts: Object.fromEntries(Object.entries(y).map(([k, v]) => [k.trim().toLowerCase().charAt(0), text(v)]).filter(([, v]) => v)) };
+    if (item.focus || Object.keys(item.parts).length) plan.set(id, item);
+  }
+  return plan;
+}
+
+/** Phần dàn ý gửi kèm khi viết một cụm: chi tiết cho câu cần viết, và danh sách ý đã giao cho các câu khác. */
+export function outlineBlock(plan: Outline, writing: ExamSlot[]): string {
+  const mine = writing.filter((s) => plan.has(s.key));
+  if (!mine.length) return '';
+  const parts = (item: OutlineItem) => Object.entries(item.parts).map(([k, v]) => `${k}) ${v}`).join('; ');
+  const others = [...plan].filter(([key]) => !writing.some((s) => s.key === key));
+  return `
+=== DÀN Ý ĐÃ CHỐT CHO CÁC CÂU CẦN VIẾT ===
+${mine.map((s) => { const o = plan.get(s.key)!; return `- ${s.key}: trọng tâm: ${o.focus || parts(o)}${o.focus && Object.keys(o.parts).length ? `. Các ý: ${parts(o)}` : ''}${o.context ? `. Bối cảnh: ${o.context}` : ''}${o.data ? `. Dữ liệu phải đưa vào câu: ${o.data}` : ''}${o.figure ? `. Dùng hình figureId "${o.figure}"` : ''}`; }).join('\n')}
+Viết đúng dàn ý trên. Dữ liệu ghi trong dàn ý phải xuất hiện trong lời dẫn và phải cần dùng tới mới trả lời được.
+${others.length ? `
+=== Ý ĐÃ GIAO CHO CÁC CÂU KHÁC TRONG ĐỀ (không hỏi lại, không nói sẵn trong câu dẫn, phương án hay nhận định) ===
+${others.map(([key, o]) => `- ${key}: ${[o.focus, parts(o)].filter(Boolean).join('; ')}`).join('\n')}
+` : ''}`;
+}
+
+export function outlinePrompt({ subject, grade, textbook, minutes, reference, positions, slots, setting, technology, figures }: {
+  subject: string; grade: string; textbook: string; minutes: number; reference: string; positions: string; slots: ExamSlot[]; setting: string; technology: boolean; figures: string[];
+}): string {
+  const count = (type: ExamSlot['type']) => slots.filter((s) => s.type === type).length;
+  const hard = slots.filter((s) => s.items.some((c) => c.muc === 'VanDung')).map(slotLabel);
+  const dataMin = technology ? Math.max(2, Math.ceil(slots.length / 4)) : 0;
+  return `Bạn là tổ trưởng chuyên môn môn ${subject} lớp ${grade}, bộ sách ${textbook}, đang lập DÀN Ý cho một đề kiểm tra ${minutes} phút. Chưa viết câu hỏi, chỉ giao việc cho từng vị trí.
+${reference}
+
+=== CÁC VỊ TRÍ CÂU TRONG MA TRẬN (${slots.length} câu) ===
+${positions}
+
+=== CÁCH GIAO Ý ===
+1. Mỗi vị trí, và mỗi ý a) b) c) d) của câu Đúng – Sai, nhận MỘT ý kiến thức riêng. Không có hai chỗ nào hỏi cùng một ý, kể cả khi khác dạng câu.
+2. Nhiều vị trí cùng một yêu cầu cần đạt thì chia thành các khía cạnh khác hẳn nhau của yêu cầu đó, trải đều các mục trong tài liệu, không dồn vào vài ý quen thuộc.
+3. Câu tự luận yêu cầu nêu, kể tên thì các tên đó không được là trọng tâm của câu nào khác. Nếu khó tránh, đổi câu tự luận sang phân tích, xử lí một tình huống cụ thể.
+4. Mỗi ý phải kết luận được chắc chắn từ tài liệu hoặc kiến thức phổ thông đã học. Bỏ các ý mà đúng hay sai còn tuỳ điều kiện, tuỳ doanh nghiệp, tuỳ quan điểm.
+5. Bối cảnh: ${setting}. Mỗi câu một sản phẩm hoặc nơi làm việc khác nhau, cụ thể, hợp lí về kĩ thuật.${technology ? ' Mọi câu Đúng – Sai, mọi câu mức Hiểu và Vận dụng đều phải có bối cảnh; câu mức Biết nên có bối cảnh ngắn.' : ' Môn có tính toán thì dữ kiện của bài toán được coi là bối cảnh.'}
+${technology ? `6. Dữ liệu: ít nhất ${dataMin} câu (trong đó có ít nhất ${Math.min(2, count('DS'))} câu Đúng – Sai) phải có số liệu, thông số hoặc bảng nhỏ 2 đến 4 dòng để học sinh đọc, so sánh, tính đơn giản rồi mới trả lời được. Đây là số liệu giả định của tình huống, phải hợp lí với thực tế sản xuất. Ghi luôn các con số vào "du_lieu".
+7. ` : '6. '}Mức độ theo đúng ma trận: Biết là nhận ra điều đã học; Hiểu là giải thích, phân biệt; Vận dụng là xử lí tình huống mới qua ít nhất hai bước suy luận.${hard.length ? ` Trong các câu có mức Vận dụng (${hard.join(', ')}), mỗi dạng câu chọn 1 đến 2 chỗ khó hơn hẳn để phân hoá học sinh giỏi; khó ở lập luận, không đánh đố câu chữ.` : ''}
+${figures.length ? `
+- Hình SGK đã duyệt (ảnh gửi kèm theo nhãn):
+${figures.map((f) => `  ${f}`).join('\n')}
+  Giao mỗi hình cho nhiều nhất MỘT vị trí có nội dung hợp với hình, ghi mã vào "hinh"; cố gắng dùng hết, hình không hợp vị trí nào thì bỏ. Câu có hình phải hỏi điều cần quan sát hình mới trả lời được.` : ''}
+
+Trả về JSON, đủ ${slots.length} vị trí theo đúng thứ tự, mỗi mục ngắn gọn:
+{"dan_y": [
+ {"id": "NLC1", "trong_tam": "một ý kiến thức, dưới 25 từ", "boi_canh": "dưới 20 từ", "du_lieu": "các con số nếu có, không thì để trống"${figures.length ? ', "hinh": "mã hình nếu có"' : ''}},
+ {"id": "DS1", "trong_tam": "chủ đề chung", "boi_canh": "...", "du_lieu": "...", "y": {"a": "ý riêng", "b": "ý riêng", "c": "ý riêng", "d": "ý riêng"}}
+]}`;
+}

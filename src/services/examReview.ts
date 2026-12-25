@@ -6,12 +6,13 @@
  */
 import type { CauItem, ExamConfig, QuestionItem, UploadedDocItem } from '../types/exam';
 import { LEVELS, LEVEL_NAMES, examSlots, slotLabel, type ExamSlot, TYPE_NAMES } from '../utils/examPlan';
-import { REVIEW_MODELS, extractTextFromGeminiResponse, fetchGeminiWithFallback, safeJsonParse } from '../utils/geminiModels';
+import { REVIEW_MODELS, extractTextFromGeminiResponse, fetchGeminiWithFallback, safeJsonParse, type SkippedModel } from '../utils/geminiModels';
+import { isTechnology, styleFaults } from '../utils/examQuality';
 import { resolveApiKey, translateErrorToVietnamese } from './aiGenerator';
 import { docParts, jpegPart, type Part } from './docParts';
 import { canReadPages, pageCount, renderPage, validBox, type Box } from './sgkFigures';
 
-export type IssueKind = 'answer' | 'multi' | 'none' | 'data' | 'level' | 'essay' | 'duplicate' | 'leak' | 'unsolved' | 'evidence' | 'doubt';
+export type IssueKind = 'answer' | 'multi' | 'none' | 'data' | 'level' | 'essay' | 'duplicate' | 'leak' | 'unsolved' | 'evidence' | 'doubt' | 'contested' | 'style';
 export interface ReviewIssue { kind: IssueKind; severity: 'error' | 'warn'; text: string }
 export interface Evidence {
   docId: string; docName: string;
@@ -27,12 +28,14 @@ export interface QuestionReview {
   evidence?: Evidence;
   accepted?: boolean;                          // giáo viên đã xem và giữ nguyên
   model?: string;
+  skipped?: SkippedModel[];                    // mô hình định dùng để kiểm mà tài khoản không dùng được
 }
 
 export interface Solved {
   dung?: string[]; y?: Record<string, boolean>; dapAn?: string; loiGiai: string;
   duDuKien: boolean; thieu: string; muc?: number; mucY: Record<string, number>;
   taiLieu: number; trang: number; trich: string;
+  tranhCai: Array<[string, string]>;           // [ý hoặc rỗng nếu cả câu, lí do]
 }
 
 const text = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 'string' ? v : typeof v === 'object' ? JSON.stringify(v) : String(v)).trim();
@@ -59,6 +62,9 @@ export function readSolved(raw: unknown): Solved | undefined {
     taiLieu: Math.round(Number(o.tai_lieu)) || 0,
     trang: Math.round(Number(o.trang)) || 0,
     trich: text(o.trich),
+    tranhCai: (o.tranh_cai && typeof o.tranh_cai === 'object' && !Array.isArray(o.tranh_cai)
+      ? Object.entries(o.tranh_cai as Record<string, unknown>).map(([k, v]): [string, string] => [/^[a-d]$/i.test(k.trim()) ? k.trim().toLowerCase() : '', text(v)])
+      : [['', text(Array.isArray(o.tranh_cai) ? o.tranh_cai.join('; ') : o.tranh_cai)] as [string, string]]).filter(([, v]) => v && !/^(không|không có|false|none|null)\.?$/i.test(v)),
   };
 }
 
@@ -117,6 +123,7 @@ export function judge(q: QuestionItem, slot: ExamSlot, s: Solved | undefined): {
     if (!s.loiGiai && !s.dapAn) return unsolved();
     solved = 'đã giải lại';
   }
+  s.tranhCai.forEach(([y, reason]) => add('contested', 'warn', `${y ? `Ý ${y}: đ` : 'Đ'}úng hay sai còn tuỳ điều kiện, dễ bị khiếu nại: ${reason.replace(/\.$/, '')}.`));
   if (!s.duDuKien) add('data', 'error', `Thiếu dữ kiện để trả lời${s.thieu ? `: ${s.thieu}` : ''}.`);
 
   const off = (planned: number, real: number | undefined, where: string) => {
@@ -136,18 +143,23 @@ const keyLabel = (key: string) => { const m = /^(NLC|DS|TLN|TL)(\d+)$/.exec(key)
 export function pairIssues(raw: unknown, keys: string[], targets = keys): Record<string, ReviewIssue[]> {
   const found: Record<string, ReviewIssue[]> = {};
   const o = (raw ?? {}) as Record<string, unknown>;
-  const each = (list: unknown, run: (a: string, b: string, reason: string) => void) => (Array.isArray(list) ? list : []).forEach((x) => {
+  // Mã có thể kèm ý: "DS2c" là ý c của câu DS2
+  const split = (v: unknown) => { const m = /^\[?((?:NLC|DS|TLN|TL)\d+)\]?[\s._-]*(?:Ý\s*)?([A-D])?\)?$/.exec(text(v).toUpperCase()); return m ? { key: m[1], part: m[2]?.toLowerCase() ?? '' } : undefined; };
+  type End = { key: string; part: string };
+  const each = (list: unknown, run: (a: End, b: End, reason: string) => void) => (Array.isArray(list) ? list : []).forEach((x) => {
     if (!Array.isArray(x)) return;
-    const [a, b, reason] = [text(x[0]).toUpperCase(), text(x[1]).toUpperCase(), text(x[2])];
-    if (a !== b && keys.includes(a) && keys.includes(b)) run(a, b, reason);
+    const [a, b] = [split(x[0]), split(x[1])];
+    if (a && b && a.key !== b.key && keys.includes(a.key) && keys.includes(b.key)) run(a, b, text(x[2]).replace(/\.+$/, ''));
   });
+  const mine = (e: End) => (e.part ? `Ý ${e.part}: ` : '');
+  const name = (e: End) => `${e.part ? `ý ${e.part} của ` : ''}${keyLabel(e.key)}`;
   const add = (key: string, issue: ReviewIssue) => (found[key] ??= []).push(issue);
   each(o.trung, (a, b, reason) => {
-    const [early, late] = keys.indexOf(a) < keys.indexOf(b) ? [a, b] : [b, a];
-    const [first, second] = targets.includes(late) ? [early, late] : [late, early];
-    add(second, { kind: 'duplicate', severity: 'error', text: `Trùng ý với ${keyLabel(first)}${reason ? `: ${reason}` : ''}.` });
+    const [early, late] = keys.indexOf(a.key) < keys.indexOf(b.key) ? [a, b] : [b, a];
+    const [first, second] = targets.includes(late.key) ? [early, late] : [late, early];
+    add(second.key, { kind: 'duplicate', severity: 'error', text: `${mine(second)}${second.part ? 't' : 'T'}rùng ý với ${name(first)}${reason ? `: ${reason}` : ''}.` });
   });
-  each(o.lo, (a, b, reason) => add(a, { kind: 'leak', severity: 'warn', text: `Làm lộ đáp án ${keyLabel(b)}${reason ? `: ${reason}` : ''}.` }));
+  each(o.lo, (a, b, reason) => add(a.key, { kind: 'leak', severity: 'warn', text: `${mine(a)}${a.part ? 'l' : 'L'}àm lộ đáp án ${name(b)}${reason ? `: ${reason}` : ''}.` }));
   return found;
 }
 
@@ -189,12 +201,13 @@ ${others.length ? `\n=== CÁC CÂU KHÁC TRONG ĐỀ (chỉ để xét trùng ý
 === KẾT QUẢ (một đối tượng JSON) ===
 {"cau": [ ... ], "trung": [["NLC1", "DS2", "lí do"]], "lo": [["TL1", "NLC3", "lí do"]]}
 ${ANSWER_FORMAT}
+ "tranh_cai": {"d": "lí do"},          // ý (hoặc "cau" cho cả câu) mà đúng sai còn tuỳ điều kiện, hay tài liệu và kiến thức phổ thông không đủ để kết luận chắc chắn; không có thì {}
  "muc": "Biết" | "Hiểu" | "Vận dụng", // mức THỰC TẾ học sinh phải dùng để trả lời
  "muc_y": {"a": "Biết", "b": "Biết", "c": "Hiểu", "d": "Vận dụng"},   // chỉ câu xét đúng sai
  "tai_lieu": 1, "trang": 3, "trich": "nguyên văn 8–25 từ trong tài liệu làm căn cứ cho đáp án"}
 - Mức: Biết là nhớ lại, nhận ra điều sách nêu sẵn. Hiểu là giải thích, phân biệt, so sánh, đọc ra ý nghĩa. Vận dụng là dùng kiến thức xử lí tình huống mới qua nhiều bước lập luận.
-- "trung": hai câu hỏi cùng một ý kiến thức theo cùng một cách, biết câu này là làm được câu kia. Cùng bài nhưng hỏi ý khác thì KHÔNG phải trùng.
-- "lo": câu thứ nhất nói sẵn đáp án của câu thứ hai.
+- "trung": hai chỗ hỏi cùng một ý kiến thức, biết chỗ này là làm được chỗ kia. Xét chéo giữa mọi dạng, kể cả TỪNG Ý a) b) c) d) (ghi mã kèm ý, ví dụ "DS2c") với câu nhiều lựa chọn và câu tự luận. Cùng bài nhưng hỏi ý khác thì KHÔNG phải trùng.
+- "lo": chỗ thứ nhất nói sẵn đáp án của chỗ thứ hai. Đặc biệt soát câu tự luận yêu cầu kể tên hoặc nêu: các tên đó có xuất hiện ở câu khác để học sinh chép lại không.
 - ${hasDocs ? 'Căn cứ: "tai_lieu" và "trang" theo nhãn của tài liệu gửi kèm; "trich" chép đúng từng chữ. Tài liệu không có đoạn nào làm căn cứ thì ghi "trang": 0, "trich": "". KHÔNG bịa trang hay câu trích.' : 'Không có tài liệu kèm theo: ghi "trang": 0, "trich": "".'}`;
 }
 
@@ -207,7 +220,7 @@ Tự giải lại từ đầu, cân nhắc các ý kiến nhưng không mặc đ
 ${items.map(({ q, claims }) => `${blindSheet([q])}\nÝ kiến: ${claims.join(' | ')}`).join('\n\n')}
 ` : ''}${essays.length ? `
 === PHẦN 2: HƯỚNG DẪN CHẤM TỰ LUẬN CẦN THẨM ĐỊNH ===
-Hướng dẫn chấm có đúng kiến thức, đúng phép tính, trả lời đủ câu hỏi không? Diễn đạt khác nhau thì không phải lỗi.
+Hướng dẫn chấm có đúng kiến thức, đúng phép tính, trả lời đủ câu hỏi không? Đề nêu điều kiện nào (độ chính xác, số lượng, thời gian...) thì hướng dẫn chấm có xử lí điều kiện đó không? Thiếu một điều kiện là lỗi. Diễn đạt khác nhau thì không phải lỗi.
 ${essays.map(({ q, solution }) => `${blindSheet([q])}\nHướng dẫn chấm: ${guide(q)}\nLời giải độc lập để đối chiếu: ${solution}`).join('\n\n')}
 ` : ''}
 === KẾT QUẢ (một đối tượng JSON) ===
@@ -215,12 +228,12 @@ ${essays.map(({ q, solution }) => `${blindSheet([q])}\nHướng dẫn chấm: ${
 ${ANSWER_FORMAT}}`;
 }
 
-async function ask(parts: Part[], key: string): Promise<{ json: Record<string, unknown>; model: string }> {
-  const { data, usedModel } = await fetchGeminiWithFallback({ contents: [{ parts }] }, key,
-    { temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 65536, models: REVIEW_MODELS });
+async function ask(parts: Part[], key: string, avoid?: string): Promise<{ json: Record<string, unknown>; model: string; skipped: SkippedModel[] }> {
+  const { data, usedModel, skipped } = await fetchGeminiWithFallback({ contents: [{ parts }] }, key,
+    { temperature: 0.1, responseMimeType: 'application/json', maxOutputTokens: 65536, models: REVIEW_MODELS, avoid });
   const parsed = safeJsonParse(extractTextFromGeminiResponse(data));
   if (!parsed || typeof parsed !== 'object') throw new Error('AI trả về kết quả không đọc được');
-  return { json: (Array.isArray(parsed) ? { cau: parsed } : parsed) as Record<string, unknown>, model: usedModel };
+  return { json: (Array.isArray(parsed) ? { cau: parsed } : parsed) as Record<string, unknown>, model: usedModel, skipped };
 }
 const rows = (v: unknown) => new Map((Array.isArray(v) ? v : []).filter((x) => x?.id).map((x) => [text(x.id).replace(/[[\]]/g, '').toUpperCase(), x as Record<string, unknown>]));
 const figureParts = (questions: QuestionItem[]): Part[] => questions.filter((q) => q.figure).flatMap((q) => [
@@ -265,6 +278,23 @@ Trả về JSON: {"cau": [{"id": "NLC1", "co": true, "box_2d": [ymin, xmin, ymax
   return result;
 }
 
+/** Tài liệu làm căn cứ. Không tải tệp nào thì lấy phần nội dung bài học giáo viên dán vào. */
+export function sourceDocs(config: Pick<ExamConfig, 'uploadedDocs' | 'readingPassage'>): UploadedDocItem[] {
+  if (config.uploadedDocs?.length) return config.uploadedDocs;
+  const pasted = { id: 'noi-dung-dan', name: 'Nội dung bài học Thầy đã dán', content: config.readingPassage ?? '' } as UploadedDocItem;
+  return hasText(pasted) ? [pasted] : [];
+}
+
+/** Các câu nên tự viết lại sau khi kiểm: câu lỗi trước, rồi câu hỏi dưới mức, lộ đáp án, gây tranh cãi, cách viết kém. */
+export function repairKeys(found: Record<string, QuestionReview>): string[] {
+  const soft = (i: ReviewIssue) => ['leak', 'contested', 'style'].includes(i.kind) || (i.kind === 'level' && /chỉ hỏi ở mức/.test(i.text));
+  const error = Object.keys(found).filter((k) => found[k].issues.some((i) => i.severity === 'error'));
+  return [...error, ...Object.keys(found).filter((k) => !error.includes(k) && found[k].issues.some(soft))];
+}
+/** Điểm xấu của một câu, để so câu viết lại với câu cũ. Thiếu căn cứ trong sách không tính, vì đề cần có phần mở rộng. */
+export const badness = (review?: QuestionReview) => (review?.issues ?? []).reduce((sum, i) =>
+  sum + (i.severity === 'error' ? 4 : i.kind === 'evidence' ? 0 : i.kind === 'unsolved' ? 3 : 1), 0);
+
 export interface ReviewInput {
   config: ExamConfig; apiKey?: string; questions: QuestionItem[]; cauList: CauItem[];
   only?: string[]; onProgress?: (message: string) => void;
@@ -279,19 +309,23 @@ export async function reviewExam({ config, apiKey, questions, cauList, only, onP
     const q = questions.find((x) => x.planId === slot.key);
     return q ? [{ slot, q }] : [];
   });
-  const docs = config.uploadedDocs ?? [];
+  const docs = sourceDocs(config);
+  const technology = isTechnology(config.customSubject || config.subject) && Number(config.grade) > 5;
+  // Người kiểm nên khác mô hình đã viết phần lớn đề
+  const writers = targets.map(({ q }) => q.draftedBy).filter((m): m is string => !!m);
+  const avoid = writers.sort((a, b) => writers.filter((x) => x === b).length - writers.filter((x) => x === a).length)[0];
   try {
     onProgress?.(`Đang giải lại ${targets.length} câu mà không xem đáp án...`);
     const source = await docParts(docs);
-    let model = '';
+    let model = '', skipped: SkippedModel[] = [];
     const solved = new Map<string, Solved>();
     let pairs: Record<string, ReviewIssue[]> = {};
     for (let round = 0; round < 2; round++) {
       const left = targets.filter(({ q, slot }) => judge(q, slot, solved.get(slot.key)).issues.some((i) => i.kind === 'unsolved')).map(({ q }) => q);
       if (!left.length) break;
       const others = questions.filter((q) => !left.includes(q));
-      const answer = await ask([{ text: solvePrompt(config, left, round ? [] : others, docs.length > 0) }, ...figureParts(left), ...source], key);
-      model ||= answer.model;
+      const answer = await ask([{ text: solvePrompt(config, left, round ? [] : others, docs.length > 0) }, ...figureParts(left), ...source], key, avoid);
+      if (!model) { model = answer.model; skipped = answer.skipped; }
       rows(answer.json.cau).forEach((row, id) => { const s = readSolved(row); if (s && left.some((q) => q.planId === id)) solved.set(id, s); });
       if (!round) pairs = pairIssues(answer.json, slots.map((s) => s.key), targets.map(({ slot }) => slot.key));
     }
@@ -311,7 +345,7 @@ export async function reviewExam({ config, apiKey, questions, cauList, only, onP
     const [second, evidence] = await Promise.all([
       disputed.length || essays.length
         ? ask([{ text: secondPrompt(config, disputed.map((t) => ({ q: t.q, claims: claims(t) })), essays.map(({ q, slot }) => ({ q, solution: solved.get(slot.key)!.loiGiai || solved.get(slot.key)!.dapAn || '' }))) },
-          ...figureParts([...new Set([...disputed, ...essays].map(({ q }) => q))]), ...source], key).catch((error) => { console.warn('Lượt phân xử lỗi:', error); return undefined; })
+          ...figureParts([...new Set([...disputed, ...essays].map(({ q }) => q))]), ...source], key, avoid).catch((error) => { console.warn('Lượt phân xử lỗi:', error); return undefined; })
         : undefined,
       checkEvidence(docs, solved, key),
     ]);
@@ -337,13 +371,13 @@ export async function reviewExam({ config, apiKey, questions, cauList, only, onP
         if (ok === undefined) issues = [...issues, { kind: 'unsolved', severity: 'warn', text: 'Chưa thẩm định được hướng dẫn chấm câu này.' }];
         else if (!ok) issues = [...issues, { kind: 'essay', severity: 'error', text: `Hướng dẫn chấm có lỗi: ${text(row?.loi) || 'AI không nêu rõ chỗ sai'}.` }];
       }
-      issues = [...issues, ...(pairs[slot.key] ?? [])];
+      issues = [...issues, ...(pairs[slot.key] ?? []), ...styleFaults(q, { technology }).map((x): ReviewIssue => ({ kind: 'style', severity: 'warn', text: `${x}.` }))];
       const e = evidence.get(slot.key);
       if (docs.length && solved.has(slot.key)) {
         if (!e) issues = [...issues, { kind: 'evidence', severity: 'warn', text: 'Chưa có căn cứ trong tài liệu. Nếu là phần mở rộng ngoài SGK thì Thầy xem có hợp lí không.' }];
         else if (e.checked === 'không thấy') issues = [...issues, { kind: 'evidence', severity: 'warn', text: `Căn cứ AI dẫn không có trong tài liệu${e.page ? ` (trang ${e.page})` : ''}: "${e.quote}".` }];
       }
-      return [slot.key, { print: fingerprint(q), issues, solved: base.solved, evidence: e, model }];
+      return [slot.key, { print: fingerprint(q), issues, solved: base.solved, evidence: e, model, skipped }];
     }));
   } catch (error) {
     throw new Error(translateErrorToVietnamese(error instanceof Error ? error.message : String(error)));

@@ -1,0 +1,137 @@
+/* Chất lượng câu hỏi và cách soạn theo cụm. Dữ liệu lấy từ đề Gemini thật ra ngày 25/12/2026, các lỗi đã đọc thấy phải bị bắt. */
+import assert from 'node:assert/strict';
+import { countOutcomes, examProfile, spreadAnswers, styleFaults } from '../utils/examQuality';
+import { batchSlots, outlineBlock, readOutline } from '../services/examOutline';
+import { fetchGeminiWithFallback, resetModelMemory } from '../utils/geminiModels';
+import { pairIssues, readSolved, judge, repairKeys, sourceDocs } from '../services/examReview';
+import type { ExamSlot } from '../utils/examPlan';
+import type { QuestionItem } from '../types/exam';
+
+const TECH = { technology: true };
+const slot = (key: string, levels: string[]): ExamSlot => ({ key, type: key.replace(/\d+/, ''), number: Number(key.replace(/\D+/, '')), score: 1, items: levels.map((muc, i) => ({ id: `${key}_${'abcd'[i]}`, muc, diem: 0.25, dang: key.replace(/\d+/, ''), noiDungId: 'ND1', maYCCD: [], y: levels.length > 1 ? 'abcd'[i] : undefined })) }) as any;
+const nlc = (question: string, options: string[], correctAnswer: string, more: object = {}) => ({ planId: 'NLC1', part: 'part1', type: 'mcq_single', level: 'Hiểu', question, options, correctAnswer, explanation: '', score: 0.25, ...more }) as any as QuestionItem;
+const ds = (question: string, items: Array<[string, boolean]>, more: object = {}) => ({ planId: 'DS1', part: 'part2', type: 'true_false_group', level: 'Vận dụng', question, correctAnswer: '', explanation: '', score: 1, subItems: items.map(([statement, isCorrect], i) => ({ id: 'abcd'[i], label: 'abcd'[i], statement, isCorrect })), ...more }) as any as QuestionItem;
+const GOOD = 'Một xưởng nhận đặt 5 000 nắp bơm bằng gang mỗi tháng. Bản vẽ yêu cầu mặt lắp ghép phẳng, bốn lỗ bu lông cùng kích thước và nắp phải lắp được vào bất kì thân bơm nào trong lô.';
+
+const tests: Record<string, () => void | Promise<void>> = {
+  'lời dẫn Đúng – Sai chỉ là câu giới thiệu thì bị bắt, có tình huống thì không'() {
+    const items: Array<[string, boolean]> = [['Chế tạo phôi đứng trước gia công.', true], ['Lắp chọn là sửa kích thước chi tiết.', false], ['Cần đo mặt lắp ghép.', true], ['Nên rèn.', false]];
+    assert.match(styleFaults(ds('Sự kết hợp giữa quy trình cơ khí truyền thống và công nghệ hiện đại.', items), TECH).join(), /tình huống/);
+    assert.deepEqual(styleFaults(ds(GOOD, items), TECH), []);
+    assert.deepEqual(styleFaults(ds('Cho hàm số y = x^2.', items), { technology: false }), []);
+  },
+  'ý sai dùng từ tuyệt đối làm lộ đáp án'() {
+    const q = ds(GOOD, [['Sản phẩm của quá trình này không bao giờ là phôi của quá trình khác.', false], ['Kiểm tra ngoại quan là phương pháp duy nhất để đánh giá phôi.', false], ['Đúc phù hợp.', true], ['Cần đo.', true]]);
+    assert.match(styleFaults(q, TECH).join(), /ý a.*ý b/is);
+  },
+  'bốn ý cùng đúng hoặc cùng sai'() {
+    assert.match(styleFaults(ds(GOOD, [['A', true], ['B', true], ['C', true], ['D', true]]), TECH).join(), /cả 4 ý/i);
+  },
+  'phương án đúng dài hơn hẳn'() {
+    const q = nlc('Chọn?', ['Dùng dây chuyền tự động mềm, điều khiển bằng kĩ thuật số, kết hợp robot chức năng để lắp ráp', 'Dùng dây chuyền cứng', 'Lắp thủ công', 'Dùng máy vạn năng'], 'A');
+    assert.match(styleFaults(q, { technology: false }).join(), /dài hơn hẳn/);
+    assert.deepEqual(styleFaults(nlc('Chọn?', ['Đúc', 'Rèn', 'Hàn', 'Tiện'], 'A'), TECH), []);
+  },
+  'câu Vận dụng không có tình huống'() {
+    const short = nlc('Phương pháp nào phù hợp nhất?', ['Đúc', 'Rèn', 'Hàn', 'Tiện'], 'A', { level: 'Vận dụng' });
+    assert.match(styleFaults(short, TECH).join(), /Vận dụng/);
+    assert.deepEqual(styleFaults({ ...short, question: `${GOOD} Phương pháp tạo phôi nào hợp lí nhất?` }, TECH), []);
+  },
+  'trải đáp án đều A, B, C, D mà không đổi nội dung đúng'() {
+    const before = 'ACBCBBCBBABB'.split('').map((c, i) => nlc(`Câu ${i}`, [`mục a${i}`, `mục b${i}`, `mục c${i}`, `mục d${i}`], c, { id: String(i), explanation: `Chọn phương án ${c} vì đúng.` }));
+    const after = spreadAnswers(before);
+    const keys = after.map((q) => String(q.correctAnswer));
+    assert.deepEqual('ABCD'.split('').map((c) => keys.filter((k) => k === c).length), [3, 3, 3, 3]);
+    after.forEach((q, i) => {
+      assert.equal(q.options!['ABCD'.indexOf(String(q.correctAnswer))], before[i].options!['ABCD'.indexOf(String(before[i].correctAnswer))]);
+      assert.equal(q.explanation, `Chọn phương án ${q.correctAnswer} vì đúng.`);
+      assert.deepEqual([...q.options!].sort(), [...before[i].options!].sort());
+    });
+  },
+  'không đảo phương án có thứ tự, có neo, hoặc lời giải nhắc chữ cái theo cách khác'() {
+    const keep = [
+      nlc('x', ['10 mm', '20 mm', '30 mm', '40 mm'], 'B'), nlc('x', ['Đúc', 'Rèn', 'Cả A và B', 'Hàn'], 'B'),
+      nlc('x', ['Đúc', 'Rèn', 'Tiện', 'Hàn'], 'B', { explanation: 'A, C sai vì không tạo phoi.' }),
+    ];
+    assert.deepEqual(spreadAnswers([...keep, ...keep]), [...keep, ...keep]);
+  },
+  'thống kê đề: tình huống, số liệu, đáp án'() {
+    const p = examProfile([nlc('Phôi là gì?', ['a', 'b', 'c', 'd'], 'B'), ds(`${GOOD} Độ cứng đo được 52, 54, 61 HRC.`, [['x', true]])]);
+    assert.deepEqual([p.total, p.context, p.data, p.figures, p.answers], [2, 1, 1, 0, { A: 0, B: 1, C: 0, D: 0 }]);
+  },
+  'đếm đúng số yêu cầu cần đạt, bỏ dòng tên bài và dòng mức'() {
+    assert.equal(countOutcomes('[Bài 11. Quá trình]\nBiết:\n- Nêu được khái niệm.\n- Kể tên được.\nHiểu:\n- Giải thích được.\n\nVận dụng:\n- Phân tích được.'), 4);
+    assert.equal(countOutcomes('Nêu được A\nGiải thích được B'), 2);
+    assert.equal(countOutcomes(''), 0);
+  },
+  'chia cụm: đủ mọi vị trí, không cụm nào quá nặng'() {
+    const slots = [...Array.from({ length: 12 }, (_, i) => slot(`NLC${i + 1}`, ['Biet'])), ...[1, 2, 3, 4].map((n) => slot(`DS${n}`, ['Biet', 'Biet', 'Hieu', 'VanDung'])), ...[1, 2, 3].map((n) => slot(`TL${n}`, ['Hieu']))];
+    const groups = batchSlots(slots);
+    assert.deepEqual(groups.flat().map((s) => s.key), slots.map((s) => s.key));
+    assert.ok(groups.length >= 3 && groups.length <= 5, String(groups.length));
+  },
+  'dàn ý: đọc được, câu này thấy ý đã giao cho câu khác'() {
+    const slots = [slot('NLC1', ['Biet']), slot('DS1', ['Biet', 'Biet', 'Hieu', 'VanDung'])];
+    const plan = readOutline({ dan_y: [{ id: 'NLC1', trong_tam: 'phôi có tính tương đối', boi_canh: 'xưởng trục' }, { id: '[DS1]', trong_tam: 'robot', y: { a: 'ý một', b: 'ý hai', c: 'ý ba', d: 'ý bốn' }, du_lieu: 'nhịp 42 giây' }, { id: 'XX', trong_tam: 'lạc' }] }, slots);
+    assert.deepEqual([...plan.keys()], ['NLC1', 'DS1']);
+    const block = outlineBlock(plan, [slots[0]]);
+    assert.ok(block.includes('xưởng trục') && block.includes('ý ba') && block.indexOf('xưởng trục') < block.indexOf('ý ba'));
+    assert.equal(outlineBlock(new Map(), slots), '');
+    assert.equal(readOutline('hỏng', slots).size, 0);
+  },
+  'trùng ý và lộ đáp án ở từng ý Đúng – Sai cũng nhận'() {
+    const r = pairIssues({ trung: [['NLC7', 'DS2c', 'cùng ý mềm linh hoạt']], lo: [['DS3a', 'TL3', 'nêu sẵn Big Data']] }, ['NLC7', 'DS2', 'DS3', 'TL3']);
+    assert.match(r.DS2[0].text, /ý c.*Câu 7/is);
+    assert.match(r.DS3[0].text, /ý a.*tự luận/is);
+  },
+  'ý gây tranh cãi bị nêu'() {
+    const q = ds(GOOD, [['x', true], ['y', false], ['z', true], ['Tự động hoá làm tăng chi phí vận hành.', false]]);
+    const s = readSolved({ y: { a: true, b: false, c: true, d: false }, muc_y: {}, tranh_cai: { d: 'tuỳ doanh nghiệp, tài liệu không nói' } });
+    const r = judge(q, slot('DS1', ['Biet', 'Biet', 'Hieu', 'VanDung']), s);
+    assert.deepEqual(r.issues.map((i) => i.kind), ['contested']);
+    assert.match(r.issues[0].text, /Ý d.*tuỳ doanh nghiệp/s);
+  },
+  'chọn câu cần tự viết lại: lỗi trước, bỏ qua căn cứ và câu khó hơn dự kiến'() {
+    const v = (...issues: Array<[string, string, string?]>) => ({ print: '', issues: issues.map(([kind, severity, text = '']) => ({ kind, severity, text })) }) as any;
+    assert.deepEqual(repairKeys({ NLC1: v(['evidence', 'warn']), NLC2: v(['level', 'warn', 'thực tế chỉ hỏi ở mức Biết']), NLC3: v(['level', 'warn', 'thực tế khó hơn, ở mức Hiểu']), NLC4: v(['answer', 'error']), NLC5: v(['unsolved', 'warn']), TL1: v(['leak', 'warn']) }), ['NLC4', 'NLC2', 'TL1']);
+  },
+  'không có tệp thì phần nội dung bài học Thầy dán là căn cứ'() {
+    const long = Array(100).fill('chữ').join(' ');
+    assert.equal(sourceDocs({ uploadedDocs: [], readingPassage: long } as any)[0].content, long);
+    assert.equal(sourceDocs({ uploadedDocs: [], readingPassage: 'ngắn' } as any).length, 0);
+    assert.equal(sourceDocs({ uploadedDocs: [{ id: 'x' }], readingPassage: long } as any).length, 1);
+  },
+  async 'gọi mô hình: ghi lý do bỏ qua, đợi khi quá lượt trong phút, không ép nhiệt độ với Gemini 3'() {
+    const real = globalThis.fetch, store: any = { setItem() {}, getItem: () => null };
+    (globalThis as any).localStorage ??= store;
+    const calls: string[] = [], bodies: any[] = [];
+    let minute = 0;
+    globalThis.fetch = (async (url: string, init: any) => {
+      const model = /models\/([^:]+)/.exec(url)![1];
+      calls.push(model); bodies.push(JSON.parse(init.body));
+      const no = (status: number, text: string) => ({ ok: false, status, text: async () => text });
+      if (model === 'pro') return no(429, 'Quota exceeded, limit: 0');
+      if (model === 'gone') return no(404, 'not found');
+      if (model === 'gemini-3.8-flash' && !minute++) return no(429, '{"quotaId":"GenerateRequestsPerMinutePerProject","retryDelay":"0.01s"}');
+      if (model === 'gemini-3.8-flash') return { ok: true, json: async () => ({ ok: 1 }) };
+      return no(503, 'overloaded');
+    }) as any;
+    try {
+      resetModelMemory();
+      const r = await fetchGeminiWithFallback({ contents: [] }, 'k', { temperature: 0.1, models: ['pro', 'gone', 'gemini-3.8-flash'] });
+      assert.equal(r.usedModel, 'gemini-3.8-flash');
+      assert.match(r.skipped.find((s) => s.model === 'pro')!.why, /miễn phí/);
+      assert.ok(!('temperature' in bodies[calls.indexOf('gemini-3.8-flash')].generationConfig));
+      assert.equal(bodies[0].generationConfig.temperature, 0.1);
+      assert.ok(!calls.includes('gemini-3.1-flash-lite'), 'chưa đợi đã lùi về mô hình yếu');
+      calls.length = 0;
+      await fetchGeminiWithFallback({ contents: [] }, 'k', { models: ['pro', 'gone', 'gemini-3.8-flash'] });
+      assert.deepEqual(calls, ['gemini-3.8-flash']);
+    } finally { globalThis.fetch = real; resetModelMemory(); }
+  },
+};
+let bad = 0;
+for (const [name, run] of Object.entries(tests)) {
+  try { await run(); console.log('ĐẠT ', name); } catch (e: any) { bad++; console.log('HỎNG', name, '\n    ', e.message); }
+}
+if (bad) process.exit(1);

@@ -3,6 +3,7 @@ import { AlertTriangle, BookOpen, Database, DraftingCompass, CheckCircle, HelpCi
 import type { CauItem, QuestionItem, UploadedDocItem } from '../types/exam';
 import { openReview, type QuestionReview } from '../services/examReview';
 import { examSlots, slotLabel } from '../utils/examPlan';
+import { examProfile } from '../utils/examQuality';
 import { formatAnswerToString } from '../utils/examShuffler';
 import MathRenderer from '../utils/mathRenderer';
 import EvidenceModal from './EvidenceModal';
@@ -31,6 +32,7 @@ interface Props extends ReviewActions {
   cauList: CauItem[];
   reviews?: Record<string, QuestionReview>;
   docs: UploadedDocItem[];
+  technology?: boolean;
 }
 
 const LOOK: Record<Verdict, { name: string; chip: string; icon: typeof CheckCircle }> = {
@@ -43,7 +45,7 @@ const LOOK: Record<Verdict, { name: string; chip: string; icon: typeof CheckCirc
 const HOW = { 'chữ': 'đã dò thấy trong tệp', 'ảnh': 'AI đã xem lại trang', 'không thấy': 'không thấy trong tệp', 'chưa dò': 'chưa dò lại' };
 
 /** Kết quả thẩm định từng câu, căn cứ SGK, và các nút sửa, đổi câu. */
-export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, docs, busy, undoable, onReview, onRewrite, onEdit, onKeep, onUndo, onBank, onDraw }) => {
+export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, docs, technology, busy, undoable, onReview, onRewrite, onEdit, onKeep, onUndo, onBank, onDraw }) => {
   const [onlyBad, setOnlyBad] = useState(false);
   const [showing, setShowing] = useState('');
   const rows = examSlots(cauList).flatMap((slot) => {
@@ -57,6 +59,10 @@ export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, 
   const visible = onlyBad ? rows.filter((r) => r.verdict !== 'ok' && r.verdict !== 'kept') : rows;
   const opened = rows.find((r) => r.slot.key === showing);
   const model = rows.find((r) => r.review?.model)?.review?.model;
+  const skipped = rows.find((r) => r.review?.model)?.review?.skipped ?? [];
+  const writers = [...new Set(rows.map((r) => r.q.draftedBy).filter(Boolean))].join(', ');
+  const profile = examProfile(rows.map((r) => r.q));
+  const { A, B, C, D } = profile.answers;
   const small = 'inline-flex items-center gap-1 rounded-lg border px-2 py-1 text-[11px] font-bold transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed';
 
   return (
@@ -90,7 +96,12 @@ export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, 
       </div>
       {busy && <p role="status" className="mt-2 flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900"><RotateCw className="h-3.5 w-3.5 animate-spin" />{busy.message}</p>}
       <p className="mt-2 text-[11px] text-slate-600">
-        AI giải lại từng câu khi không được xem đáp án, rồi app so với đề. Số câu theo mã gốc.{model ? ` Mô hình kiểm: ${model}.` : ''} AI vẫn có thể sai, Thầy quyết định cuối cùng.
+        AI giải lại từng câu khi không được xem đáp án, rồi app so với đề. Số câu theo mã gốc.{writers ? ` Mô hình soạn: ${writers}.` : ''}{model ? ` Mô hình kiểm: ${model}${writers === model ? ' (trùng mô hình soạn nên kém khách quan hơn)' : ''}.` : ''} AI vẫn có thể sai, Thầy quyết định cuối cùng.
+      </p>
+      {model && skipped.length > 0 && <p data-testid="skipped-models" className="mt-1 text-[11px] text-slate-600">Mô hình không dùng được với mã này: {skipped.map((s) => `${s.model} (${s.why})`).join(', ')}.</p>}
+      <p data-testid="exam-profile" className="mt-1 text-[11px] font-semibold text-slate-700">
+        {technology ? `${profile.context}/${profile.total} câu có bối cảnh, ${profile.data} câu có số liệu, ${profile.figures} câu có hình.` : ''}
+        {A + B + C + D > 0 ? ` Đáp án phần nhiều lựa chọn: A ${A}, B ${B}, C ${C}, D ${D}.` : ''}
       </p>
 
       <ul className="mt-2 max-h-[560px] divide-y divide-slate-100 overflow-y-auto">

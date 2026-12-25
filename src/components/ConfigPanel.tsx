@@ -1,3 +1,4 @@
+import { countOutcomes } from '../utils/examQuality';
 import { DraftingCompass } from 'lucide-react';
 import React, { useMemo, useState, useRef } from 'react';
 import {
@@ -952,7 +953,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                 )}
                 {config.learningOutcomes && (
                   <span className="px-2 py-0.5 bg-purple-50 text-purple-700 rounded-full text-[10px] font-bold border border-purple-200">
-                    {config.learningOutcomes.split('\n').filter(Boolean).length} YCCĐ
+                    {countOutcomes(config.learningOutcomes)} YCCĐ
                   </span>
                 )}
               </div>
@@ -1028,7 +1029,7 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                   {config.learningOutcomes && (
                     <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-purple-700 bg-purple-50 px-2 py-0.5 rounded-full border border-purple-200">
                       <Sparkles className="w-2.5 h-2.5" />
-                      {config.learningOutcomes.split('\n').filter(Boolean).length} YCCĐ
+                      {countOutcomes(config.learningOutcomes)} YCCĐ
                     </span>
                   )}
                 </div>
