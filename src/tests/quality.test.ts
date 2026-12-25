@@ -24,6 +24,7 @@ const tests: Record<string, () => void | Promise<void>> = {
   'ý sai dùng từ tuyệt đối làm lộ đáp án'() {
     const q = ds(GOOD, [['Sản phẩm của quá trình này không bao giờ là phôi của quá trình khác.', false], ['Kiểm tra ngoại quan là phương pháp duy nhất để đánh giá phôi.', false], ['Đúc phù hợp.', true], ['Cần đo.', true]]);
     assert.match(styleFaults(q, TECH).join(), /ý a.*ý b/is);
+    assert.match(styleFaults(ds(GOOD, [['Dây chuyền mềm luôn có độ ổn định cao hơn.', false], ['Đúc phù hợp.', true]]), TECH).join(), /luôn/);
   },
   'bốn ý cùng đúng hoặc cùng sai'() {
     assert.match(styleFaults(ds(GOOD, [['A', true], ['B', true], ['C', true], ['D', true]]), TECH).join(), /cả 4 ý/i);

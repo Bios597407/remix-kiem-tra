@@ -101,6 +101,9 @@ export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, 
         AI giải lại từng câu khi không được xem đáp án, rồi app so với đề. Số câu theo mã gốc.{writers ? ` Mô hình soạn: ${writers}.` : ''}{model ? ` Mô hình kiểm: ${model}${writers === model ? ' (trùng mô hình soạn nên kém khách quan hơn)' : ''}.` : ''} AI vẫn có thể sai, Thầy quyết định cuối cùng.
       </p>
       {model && skipped.length > 0 && <p data-testid="skipped-models" className="mt-1 text-[11px] text-slate-600">Mô hình không dùng được với mã này: {skipped.map((s) => `${s.model} (${s.why})`).join(', ')}.</p>}
+      {LIGHT_MODELS.includes(model ?? '') && <p data-testid="light-checker" role="alert" className="mt-1 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-900">
+        Lượt kiểm này do mô hình nhẹ làm nên CHƯA đáng tin: câu ghi "Đạt" vẫn có thể sai đáp án, trùng ý hoặc lộ đáp án. Thầy tự đọc lại cả đề, hoặc bấm Kiểm lại cả đề khi mô hình tốt dùng lại được.
+      </p>}
       {light > 0 && <p data-testid="light-model" className="mt-1 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 text-xs font-semibold text-amber-900">
         {light} câu trong đề này do mô hình nhẹ viết vì các mô hình tốt đang không dùng được, chất lượng thường kém hơn. Nếu do hết lượt miễn phí trong ngày thì lượt mới có lại vào khoảng 14 đến 15 giờ chiều (giờ Việt Nam); lúc đó nên bấm Đổi câu hoặc tạo lại đề.
       </p>}

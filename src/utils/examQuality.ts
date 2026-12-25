@@ -8,7 +8,7 @@ const words = (s: string) => s.match(/[\p{L}\d]+/gu)?.length ?? 0;
 const stemOf = (q: QuestionItem) => [q.passage, q.question].filter(Boolean).join('\n');
 const bare = (o: string) => o.replace(/^\s*(?:[A-D][.:)]\s*)+/u, '').trim();
 /** Từ tuyệt đối trong một ý SAI khiến học sinh đoán được mà không cần hiểu bài. */
-const ABSOLUTE = /(?<!\p{L})(?:chỉ có thể|chỉ dùng được|duy nhất|không bao giờ|luôn luôn|trong mọi trường hợp|hoàn toàn không|không hề)(?!\p{L})/iu;
+const ABSOLUTE = /(?<!\p{L})(?:chỉ có thể|chỉ dùng được|duy nhất|không bao giờ|luôn luôn|luôn|trong mọi trường hợp|hoàn toàn không|không hề)(?!\p{L})/iu;
 
 const syllables = (s: string) => (s.normalize('NFC').toLocaleLowerCase('vi-VN').replace(/kĩ(?!\p{L})/gu, 'kỹ').match(/[\p{L}\d]+/gu) ?? []);
 const FILLER = new Set(['là', 'sử', 'dụng', 'dùng', 'công', 'nghệ', 'phương', 'pháp', 'các', 'những', 'một']);
