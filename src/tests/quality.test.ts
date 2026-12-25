@@ -4,7 +4,7 @@ import { countOutcomes, examProfile, spreadAnswers, styleFaults } from '../utils
 import { batchSlots, outlineBlock, readOutline, sharedOutcomes } from '../services/examOutline';
 import { applyEssayPlan } from '../utils/essayAssessment';
 import { fetchGeminiWithFallback, modelTrouble, resetModelMemory } from '../utils/geminiModels';
-import { pairIssues, readSolved, judge, repairKeys, sourceDocs } from '../services/examReview';
+import { expertIssues, expertPrompt, pairIssues, readSolved, judge, repairKeys, sourceDocs } from '../services/examReview';
 import type { ExamSlot } from '../utils/examPlan';
 import type { QuestionItem } from '../types/exam';
 
@@ -130,6 +130,22 @@ const tests: Record<string, () => void | Promise<void>> = {
       await fetchGeminiWithFallback({ contents: [] }, 'k', { models: ['pro', 'gone', 'gemini-3.8-flash'] });
       assert.deepEqual(calls, ['gemini-3.8-flash']);
     } finally { globalThis.fetch = real; resetModelMemory(); }
+  },
+  'soát chuyên môn: chỉ nhận lỗi có trích đúng chữ trong câu, ghi rõ loại lỗi và cách sửa'() {
+    const q = { ...ds('Chi tiết đạt dung sai cổ trục 0,015 mm. Sau đó đem tôi và ram.', [['Robot hỗ trợ trực tiếp gia công.', true], ['y', false]]), planId: 'DS1' };
+    const tl = { planId: 'TL3', type: 'essay', part: 'part4', question: 'Nêu tên công nghệ cốt lõi.', explanation: '', correctAnswer: '', rubric: [{ step: '1', point: 0.25, detail: 'Dữ liệu lớn' }] } as any;
+    const r = expertIssues({ loi: [
+      { id: 'DS1', loai: 'trinh_tu', trich: 'đạt dung sai cổ trục 0,015 mm. Sau đó đem tôi', vi_sao: 'nhiệt luyện làm biến dạng', sua: 'mài sau nhiệt luyện.' },
+      { id: '[tl3]', loai: 'ten_goi', trich: 'công nghệ cốt lõi', vi_sao: 'bài gọi kĩ thuật số là công nghệ cốt lõi' },
+      { id: 'DS1', loai: 'mau_thuan', trich: 'một câu không hề có trong đề', vi_sao: 'bịa' }, { id: 'NLC9', trich: 'x' }, { id: 'DS1', loai: 'trinh_tu', trich: 'Sau đó đem tôi và ram', vi_sao: '' }, 'hỏng'] }, [q, tl]);
+    assert.deepEqual(Object.entries(r).map(([k, v]) => [k, v.length]), [['DS1', 1], ['TL3', 1]]);
+    assert.match(r.DS1[0].text, /Sai trình tự công nghệ.*0,015 mm.*biến dạng.*Nên sửa: mài sau nhiệt luyện\.$/);
+    assert.match(r.TL3[0].text, /Gọi sai tên so với bài/);
+    assert.equal(r.DS1[0].severity, 'error');
+    assert.deepEqual(repairKeys({ DS1: { print: '', issues: r.DS1 } }), ['DS1']);
+    assert.deepEqual(expertIssues('hỏng', [q]), {});
+    const sheet = expertPrompt({ subject: 'Công nghệ', grade: '11', textbook: 'KNTT' } as any, [q, tl], true);
+    assert.ok(sheet.includes('[DS1]') && sheet.includes('Dữ liệu lớn') && sheet.includes('Robot hỗ trợ trực tiếp gia công. (đề ghi: đúng)'));
   },
   'câu dẫn nói sẵn đáp án thì bị bắt'() {
     const leak = nlc('Công nghệ nào sau đây là công nghệ cốt lõi trong dây chuyền sản xuất tự động thuộc lĩnh vực kĩ thuật số của Cách mạng công nghiệp lần thứ 4?',

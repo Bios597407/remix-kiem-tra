@@ -98,7 +98,7 @@ export const ExamReviewPanel: React.FC<Props> = ({ questions, cauList, reviews, 
       </div>
       {busy && <p role="status" className="mt-2 flex items-center gap-2 rounded-lg border border-blue-200 bg-blue-50 px-3 py-2 text-xs font-semibold text-blue-900"><RotateCw className="h-3.5 w-3.5 animate-spin" />{busy.message}</p>}
       <p className="mt-2 text-[11px] text-slate-600">
-        AI giải lại từng câu khi không được xem đáp án, rồi app so với đề. Số câu theo mã gốc.{writers ? ` Mô hình soạn: ${writers}.` : ''}{model ? ` Mô hình kiểm: ${model}${writers === model ? ' (trùng mô hình soạn nên kém khách quan hơn)' : ''}.` : ''} AI vẫn có thể sai, Thầy quyết định cuối cùng.
+        AI giải lại từng câu khi không được xem đáp án, rồi app so với đề; một lượt riêng soát lỗi chuyên môn (trình tự công nghệ, tên gọi, mâu thuẫn với bài). Số câu theo mã gốc.{writers ? ` Mô hình soạn: ${writers}.` : ''}{model ? ` Mô hình kiểm: ${model}${writers === model ? ' (trùng mô hình soạn nên kém khách quan hơn)' : ''}.` : ''} AI vẫn có thể sai, Thầy quyết định cuối cùng.
       </p>
       {model && skipped.length > 0 && <p data-testid="skipped-models" className="mt-1 text-[11px] text-slate-600">Mô hình không dùng được với mã này: {skipped.map((s) => `${s.model} (${s.why})`).join(', ')}.</p>}
       {LIGHT_MODELS.includes(model ?? '') && <p data-testid="light-checker" role="alert" className="mt-1 rounded-lg border border-rose-300 bg-rose-50 px-3 py-2 text-xs font-bold text-rose-900">
