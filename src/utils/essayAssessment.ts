@@ -1,4 +1,4 @@
-import { CauItem, QuestionItem } from '../types/exam';
+import type { CauItem, QuestionItem } from '../types/exam';
 
 export function groupedEssayPositions(plan: CauItem[] = []): CauItem[][] {
   const essays = plan.filter((position) => position.dang === 'TL');
@@ -32,6 +32,38 @@ export function balanceRubric(question: QuestionItem): void {
 
 /** Bỏ nhãn "a)" mà AI tự ghi ở đầu ý, vì app đã in nhãn. Chỉ bỏ đúng nhãn của ý đó. */
 const unlabel = (text: string, y: string) => text.trim().replace(new RegExp(`^(?:(?:ý|câu)?\\s*\\(?${y}\\s*[).:]\\s*)+`, 'iu'), '').trim() || text.trim();
+
+const MARK = /\s*(?:[([]\s*\d+(?:[.,]\d+)?\s*(?:điểm|đ)\s*[)\]]|[:–-]\s*\d+[.,]\d+\s*(?:điểm|đ)(?=\s*[.;]?\s*$))/gimu;
+const tidy = (s: string) => s.replace(/^[\s\-•*;.,]+/u, '').replace(/[\s;.,]+$/u, '').trim();
+/** Tách một đoạn hướng dẫn chấm thành từng ý chấm: theo các mốc điểm AI ghi, không có thì theo dòng. */
+const stepsIn = (s: string) => (s.match(MARK)?.length ? s.split('\n').flatMap((line) => line.split(MARK)) : s.split('\n')).map(tidy).filter(Boolean);
+/** Gộp các ý chấm cạnh nhau cho vừa số mốc 0,25 điểm. Ít ý hơn số mốc thì chia điểm cho các ý đang có, không bịa thêm ý. */
+function fitSteps(steps: string[], marks: number): Array<{ text: string; marks: number }> {
+  const n = Math.min(steps.length, marks);
+  return Array.from({ length: n }, (_, i) => ({
+    text: steps.slice(Math.floor(i * steps.length / n), Math.floor((i + 1) * steps.length / n)).join('; '),
+    marks: Math.floor((i + 1) * marks / n) - Math.floor(i * marks / n),
+  }));
+}
+const points = (n: number) => String(n).replace('.', ',');
+
+/** App tự chia điểm hướng dẫn chấm theo mốc 0,25, bỏ mọi con số điểm AI tự ghi. Chỉ dùng cho câu AI vừa viết, không đụng câu giáo viên sửa tay. */
+export function allotMarks(question: QuestionItem, slot: { items: CauItem[]; score: number }): void {
+  const quarter = (point: number) => (cents(point) % 25 ? 0 : cents(point) / 25);
+  if (question.essayParts?.length) {
+    question.essayParts = question.essayParts.map((part) => {
+      const { steps: listed, ...rest } = part as typeof part & { steps?: unknown };
+      const marks = quarter(slot.items.find((c) => c.id === part.positionId)?.diem ?? 0);
+      const own = Array.isArray(listed) ? listed.filter((s): s is string => typeof s === 'string').flatMap(stepsIn) : [];
+      const steps = own.length ? own : stepsIn(String(part.answer ?? ''));
+      if (!marks || !steps.length) return rest;
+      return { ...rest, answer: fitSteps(steps, marks).map((s) => `- ${s.text} (${points(s.marks / 4)} điểm)`).join('\n') };
+    });
+    return;
+  }
+  const marks = quarter(slot.score), steps = (question.rubric ?? []).flatMap((r) => stepsIn(r.detail ?? ''));
+  if (marks && steps.length) question.rubric = fitSteps(steps, marks).map((s, i) => ({ step: String(i + 1), point: s.marks / 4, detail: s.text }));
+}
 
 export function applyEssayPlan(questions: QuestionItem[], groups: CauItem[][]): void {
   const essays = questions.filter((question) => question.part === 'part4');

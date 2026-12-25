@@ -2,10 +2,10 @@ import { QuestionItem, ExamConfig, CauItem, ChuDeItem, LuatConfig, SgkFigure } f
 import { fetchGeminiWithFallback, extractTextFromGeminiResponse, DRAFT_MODELS, safeJsonParse } from '../utils/geminiModels';
 import { normalizeExamQuestions, safeString } from '../utils/dataNormalizer';
 import { getCachedFileAsBase64 } from '../utils/memoryManager';
-import { applyEssayPlan, balanceRubric, essayReleaseError, groupedEssayPositions } from '../utils/essayAssessment';
+import { allotMarks, applyEssayPlan, balanceRubric, essayReleaseError, groupedEssayPositions } from '../utils/essayAssessment';
 import { LEVEL_NAMES, LEVELS, TYPE_NAMES, TYPES, bindToSlot, examPlanError, examSlots, planPrompt, slotLabel, type ExamSlot } from '../utils/examPlan';
 import { isTechnology, spreadAnswers, styleFaults } from '../utils/examQuality';
-import { batchSlots, outlineBlock, outlinePrompt, readOutline, type Outline } from './examOutline';
+import { batchSlots, missingData, outlineBlock, outlinePrompt, readOutline, type Outline } from './examOutline';
 
 export interface GenerationProgressCallback {
   (step: number, message: string): void;
@@ -42,7 +42,8 @@ export async function generateExamQuestions(
   isEquivalentMode = false,
   cauList?: CauItem[],
   chuDeList?: ChuDeItem[],
-  luat?: LuatConfig
+  luat?: LuatConfig,
+  approved?: Outline          // dàn ý lập từ bảng ý giáo viên đã duyệt
 ): Promise<QuestionItem[]> {
   onProgress?.(1, 'Đang phân tích cấu hình, môn học, lớp và bộ sách giáo khoa...');
   await delay(150);
@@ -70,7 +71,7 @@ export async function generateExamQuestions(
 
   try {
     if (cauList?.length) {
-      const planned = await generateByPlan(config, activeApiKey, isEquivalentMode, cauList, chuDeList ?? [], luat, onProgress);
+      const planned = await generateByPlan(config, activeApiKey, isEquivalentMode, cauList, chuDeList ?? [], luat, onProgress, approved);
       onProgress?.(6, 'Đề đã khớp ma trận. Đang hoàn tất hướng dẫn chấm...');
       return planned;
     }
@@ -111,8 +112,8 @@ export async function generateExamQuestions(
 }
 
 /** Việc của môn: Công nghệ theo đủ 6 nguyên tắc của giáo viên, môn khác chỉ nhắc trong lời dặn. */
-const subjectOf = (config: ExamConfig) => config.customSubject || config.subject || 'Môn học';
-const technologyOf = (config: ExamConfig) => isTechnology(subjectOf(config)) && config.gradeLevel !== 'primary' && Number(config.grade) > 5;
+export const subjectOf = (config: ExamConfig) => config.customSubject || config.subject || 'Môn học';
+export const technologyOf = (config: ExamConfig) => isTechnology(subjectOf(config)) && config.gradeLevel !== 'primary' && Number(config.grade) > 5;
 
 /** Nội dung câu kèm đáp án, để cụm sau không hỏi lại và không nói lộ. */
 const digest = (q: QuestionItem) => {
@@ -121,8 +122,8 @@ const digest = (q: QuestionItem) => {
   return `${q.question}${key ? ` [${q.type === 'mcq_single' ? 'đáp án: ' : ''}${key}]` : ''}`.replace(/\s+/g, ' ');
 };
 
-const figureLine = (f: SgkFigure) => `figureId "${f.id}"${f.label ? `: ${f.label}` : ''}${f.caption ? ` – ${f.caption}` : ''}`;
-const figureParts = (f: SgkFigure) => [{ text: `HÌNH figureId "${f.id}"` }, { inlineData: { mimeType: 'image/jpeg', data: f.dataUrl.split(',')[1] } }];
+export const figureLine = (f: SgkFigure) => `figureId "${f.id}"${f.label ? `: ${f.label}` : ''}${f.caption ? ` – ${f.caption}` : ''}`;
+export const figureParts = (f: SgkFigure) => [{ text: `HÌNH figureId "${f.id}"` }, { inlineData: { mimeType: 'image/jpeg', data: f.dataUrl.split(',')[1] } }];
 
 /** Lập dàn ý cho cả đề. Không lập được thì vẫn soạn tiếp, chỉ kém phần chống trùng ý. */
 async function makeOutline(config: ExamConfig, apiKey: string, slots: ExamSlot[], cauList: CauItem[], chuDeList: ChuDeItem[]): Promise<Outline> {
@@ -150,15 +151,15 @@ async function makeOutline(config: ExamConfig, apiKey: string, slots: ExamSlot[]
  */
 async function generateByPlan(
   config: ExamConfig, apiKey: string, isEquivalent: boolean, cauList: CauItem[], chuDeList: ChuDeItem[],
-  luat?: LuatConfig, onProgress?: GenerationProgressCallback,
+  luat?: LuatConfig, onProgress?: GenerationProgressCallback, approved?: Outline,
 ): Promise<QuestionItem[]> {
   const slots = examSlots(cauList);
   const done = new Map<string, QuestionItem>(), weak = new Map<string, QuestionItem>();
   let problems: string[] = [], failure: unknown;
   const figures = config.figures ?? [];
   const technology = technologyOf(config);
-  onProgress?.(3, `Đang lập dàn ý cho ${slots.length} câu để không hỏi trùng...`);
-  const outline = await makeOutline(config, apiKey, slots, cauList, chuDeList);
+  if (!approved) onProgress?.(3, `Đang lập dàn ý cho ${slots.length} câu để không hỏi trùng...`);
+  const outline = approved ?? await makeOutline(config, apiKey, slots, cauList, chuDeList);
 
   for (let round = 0; round < 3; round++) {
     const missing = slots.filter((slot) => !done.has(slot.key) && !(round > 1 && weak.has(slot.key)));
@@ -192,7 +193,7 @@ async function generateByPlan(
           try {
             const others = [...done, ...weak].filter(([key]) => key !== slot.key).map(([, q]) => q);
             const accepted = { ...acceptDraft(question, slot, chuDeList, figures, others), draftedBy: model };
-            const style = styleFaults(accepted, { technology });
+            const style = [...styleFaults(accepted, { technology }), missingData(outline.get(slot.key), accepted)].filter(Boolean);
             if (style.length) { weak.set(slot.key, accepted); problems.push(`${slotLabel(slot)}: ${style.join('; ')}`); } else { done.set(slot.key, accepted); weak.delete(slot.key); }
           } catch (error) {
             const why = error instanceof Error ? error.message : String(error);
@@ -219,6 +220,7 @@ async function generateByPlan(
 
 /** Nhận một câu AI vừa viết: gắn vào vị trí ma trận, gắn hình, soi lỗi. Ném lỗi nếu chưa dùng được. */
 function acceptDraft(question: QuestionItem, slot: ExamSlot, chuDeList: ChuDeItem[], figures: SgkFigure[], others: QuestionItem[]): QuestionItem {
+  if (slot.type === 'TL') allotMarks(question, slot);
   const bound = bindToSlot(question, slot, chuDeList);
   const figureId = String((question as QuestionItem & { figureId?: string }).figureId ?? '').trim();
   bound.figure = figures.find((f) => f.id === figureId);
@@ -234,7 +236,7 @@ function acceptDraft(question: QuestionItem, slot: ExamSlot, chuDeList: ChuDeIte
  */
 export async function rewriteQuestions(
   config: ExamConfig, apiKey: string, planIds: string[], questions: QuestionItem[],
-  cauList: CauItem[], chuDeList: ChuDeItem[], luat: LuatConfig, faults: Record<string, string[]> = {}, rounds = 3,
+  cauList: CauItem[], chuDeList: ChuDeItem[], luat: LuatConfig, faults: Record<string, string[]> = {}, rounds = 3, outline?: Outline,
 ): Promise<{ rewritten: Map<string, QuestionItem>; failed: string[] }> {
   const slots = examSlots(cauList).filter((s) => planIds.includes(s.key));
   if (!slots.length) throw new Error('Không tìm thấy vị trí của câu này trong ma trận.');
@@ -254,13 +256,13 @@ export async function rewriteQuestions(
         const { questions: raw, model } = await callGeminiAPI(config, key, false, batch.flatMap((s) => s.items), chuDeList, luat, {
           fullPlan: cauList, figures: (config.figures ?? []).filter((f) => !now.some((q) => q.figure?.id === f.id)), written: now.map(digest),
           problems: batch.flatMap((s) => [...(faults[s.key] ?? []).map((x) => `${slotLabel(s)}, câu cũ bị lỗi: ${x}`), ...(problem.has(s.key) ? [problem.get(s.key)!] : [])]),
-          rewriting: true,
+          rewriting: true, outline,
         });
         for (const [slot, question] of matchToSlots(raw, batch)) {
           try {
             if (!question) throw new Error(`${slotLabel(slot)}: AI chưa trả về câu này`);
             const next = { ...acceptDraft(question, slot, chuDeList, config.figures ?? [], now), id: `${slot.key}_${Date.now()}`, draftedBy: model };
-            const style = styleFaults(next, { technology });
+            const style = [...styleFaults(next, { technology }), missingData(outline?.get(slot.key), next)].filter(Boolean);
             if (style.length) { weak.set(slot.key, next); throw new Error(`${slotLabel(slot)}: ${style.join('; ')}`); }
             rewritten.set(slot.key, next);
           } catch (error) {
@@ -280,9 +282,9 @@ export async function rewriteQuestions(
 /** Viết lại đúng một câu. */
 export async function rewriteQuestion(
   config: ExamConfig, apiKey: string, planId: string, questions: QuestionItem[],
-  cauList: CauItem[], chuDeList: ChuDeItem[], luat: LuatConfig, faults: string[] = [],
+  cauList: CauItem[], chuDeList: ChuDeItem[], luat: LuatConfig, faults: string[] = [], outline?: Outline,
 ): Promise<QuestionItem> {
-  const { rewritten, failed } = await rewriteQuestions(config, apiKey, [planId], questions, cauList, chuDeList, luat, { [planId]: faults });
+  const { rewritten, failed } = await rewriteQuestions(config, apiKey, [planId], questions, cauList, chuDeList, luat, { [planId]: faults }, 3, outline);
   const next = rewritten.get(planId);
   if (!next) throw new Error(`${failed[0]}. Câu cũ vẫn giữ nguyên.`);
   return next;
@@ -367,7 +369,7 @@ export function translateErrorToVietnamese(errorText: string): string {
   return `Lỗi kết nối AI: ${errorText}`;
 }
 
-const settingOf = (subject: string, grade: string) => {
+export const settingOf = (subject: string, grade: string) => {
   const technology = isTechnology(subject);
   return technology && grade === '11' ? 'sản xuất cơ khí thực tế (xưởng, máy, phôi, chi tiết, bản vẽ, an toàn lao động)'
     : technology ? 'sản xuất, kĩ thuật thực tế đúng với nội dung bài' : 'thực tế đúng với nội dung bài';
@@ -395,11 +397,12 @@ function writingRules(technology: boolean, skip: boolean): string {
   if (skip) return '';
   return `
 === CÁCH VIẾT TỪNG DẠNG CÂU ===
-- Nhiều lựa chọn: lời dẫn dưới 60 từ. Bốn phương án cùng kiểu, dài gần bằng nhau, phương án đúng KHÔNG được dài hay chi tiết hơn hẳn. Câu dẫn không chứa sẵn cụm từ của phương án đúng. Mỗi phương án sai là một nhầm lẫn thật của học sinh, không đưa phương án vô lí cho đủ số.
+- Nhiều lựa chọn: lời dẫn dưới 60 từ. Bốn phương án cùng kiểu, dài gần bằng nhau, phương án đúng KHÔNG được dài hay chi tiết hơn hẳn. Câu dẫn không chứa sẵn cụm từ của phương án đúng. Không thêm chú thích trong ngoặc vào phương án ("… (sản xuất đơn chiếc)") vì làm lộ đáp án. Mỗi phương án sai là một nhầm lẫn thật của học sinh, không đưa phương án vô lí cho đủ số.
 - Đúng – Sai: ${technology ? 'lời dẫn 30 đến 90 từ, kể một tình huống có dữ kiện (sản phẩm, số lượng, thông số, kết quả đo...). ' : 'lời dẫn đưa đủ dữ kiện chung. '}Các nhận định phải dựa vào dữ kiện đó, không phải bốn câu lí thuyết rời. Lời dẫn CHỈ nêu sự việc và số liệu, không giải thích, không kết luận thay học sinh: điều gì lời dẫn đã nói thì không được hỏi lại trong nhận định. Mỗi con số trong lời dẫn phải được dùng ở ít nhất một nhận định; số liệu chỉ để trang trí thì bỏ. Có cả ý đúng và ý sai. Ý sai phải sai vì hiểu nhầm bản chất; CẤM các từ lộ đáp án như "duy nhất", "không bao giờ", "luôn luôn", "chỉ có thể", "hoàn toàn không".
 - Không viết nhận định hay phương án mà đúng sai còn tuỳ điều kiện, tuỳ doanh nghiệp, hoặc tài liệu và kiến thức đã học không đủ để kết luận.
-- Tự luận: đề nêu điều kiện nào thì phải cần tới điều kiện đó khi trả lời, và hướng dẫn chấm phải xử lí ĐỦ mọi điều kiện đã nêu. "rubric" chia thành các mốc 0,25 điểm, mỗi mốc một ý chấm được. Với "essayParts", trong "answer" ghi rõ từng mốc và số điểm, ví dụ "… (0,25 điểm)".
+- Tự luận: đề nêu điều kiện nào thì phải cần tới điều kiện đó khi trả lời, và hướng dẫn chấm phải xử lí ĐỦ mọi điều kiện đã nêu. Hướng dẫn chấm chia thành từng ý chấm, hệ thống tự cho mỗi ý 0,25 điểm: câu 1 điểm viết đúng 4 phần tử "rubric", ý 0,5 điểm viết đúng 2 phần tử "steps". Mỗi ý chấm là một điều cụ thể học sinh phải viết ra; KHÔNG ghi con số điểm.
 - Số liệu nhiều thì mỗi dòng một thông số, xuống dòng bằng \\n, không vẽ bảng bằng kí tự.
+- Đúng kĩ thuật: vật liệu, máy, phương pháp gia công và trình tự nguyên công phải đúng với sản phẩm (răng của bánh răng tạo bằng phay lăn, xọc hoặc chuốt chứ không tiện; mài sau nhiệt luyện...). Không chắc thì chọn sản phẩm khác đơn giản hơn. Khẳng định "đầy đủ các bước", "đúng trình tự" thì phải đối chiếu từng bước với tài liệu.
 - Lời văn trong sáng, câu ngắn, đúng thuật ngữ của tài liệu. Không dùng "tối ưu nhất", "cực cao", "mạnh mẽ" hay lời mở đầu chung chung.${technology ? `
 
 VÍ DỤ VỀ ĐỘ SÂU (chỉ học cách viết, KHÔNG dùng lại nội dung, sản phẩm hay số liệu):
@@ -409,7 +412,7 @@ VÍ DỤ VỀ ĐỘ SÂU (chỉ học cách viết, KHÔNG dùng lại nội dun
 }
 
 /** Tài liệu và phạm vi giáo viên đưa, dùng chung cho dàn ý và cho lượt viết câu. */
-async function referenceOf(config: ExamConfig) {
+export async function referenceOf(config: ExamConfig) {
   let referenceContext = '';
   const requestParts: Array<{ text?: string; inlineData?: { mimeType: string; data: string } }> = [];
 
@@ -501,7 +504,7 @@ ${planPrompt(slots, progress?.fullPlan ?? cauList, chuDeList || [])}
 - Câu hỏi phải đo đúng nội dung, đúng mức độ và đúng yêu cầu cần đạt ghi ở vị trí đó. Với Đúng – Sai, từng ý theo đúng mức của ý.
 - Không lặp lại kiến thức hoặc số liệu giữa các câu; không để câu này lộ đáp án câu khác.
 - Nếu quy chuẩn chung ở trên khác danh sách này thì làm theo danh sách này.
-${outlineBlock(progress?.outline ?? new Map(), slots)}${progress?.written.length ? `\nCÁC CÂU ĐÃ SOẠN (chỉ viết các vị trí ở trên, không hỏi lại ý nào dưới đây, không nói sẵn đáp án của câu nào):\n${progress.written.map((q) => `- ${q}`).join('\n')}\n` : ''}${progress?.problems.length ? `\nLỖI CỦA LƯỢT TRƯỚC PHẢI SỬA:\n${progress.problems.map((x) => `- ${x}`).join('\n')}\n${progress.rewriting ? 'Câu bị báo trùng ý hoặc lộ đáp án thì phải hỏi sang một ý KHÁC của cùng yêu cầu cần đạt, không chỉ đổi lời văn hay bối cảnh.\n' : ''}` : ''}`;
+${outlineBlock(progress?.outline ?? new Map(), slots)}${progress?.written.length ? `\nCÁC CÂU ĐÃ SOẠN (chỉ viết các vị trí ở trên, không hỏi lại ý nào dưới đây, không nói sẵn đáp án của câu nào):\n${progress.written.map((q) => `- ${q}`).join('\n')}\n` : ''}${progress?.problems.length ? `\nLỖI CỦA LƯỢT TRƯỚC PHẢI SỬA:\n${progress.problems.map((x) => `- ${x}`).join('\n')}\n${progress.rewriting && progress.outline?.size ? 'Câu bị báo trùng ý hoặc lệch ý thì viết lại cho đúng ý được giao trong dàn ý, không chỉ đổi lời văn hay bối cảnh.\n' : progress.rewriting ? 'Câu bị báo trùng ý hoặc lộ đáp án thì phải hỏi sang một ý KHÁC của cùng yêu cầu cần đạt, không chỉ đổi lời văn hay bối cảnh.\n' : ''}` : ''}`;
   }
 
   const noDocumentInstruction = !referenceContext.trim()
@@ -568,9 +571,9 @@ ${structure}
 TỰ LUẬN THEO TỪNG Ý (chỉ áp dụng part4):
 - Mỗi câu lớn là một đối tượng JSON. Trường "question" chỉ ghi dữ kiện chung hoặc để trống.
 - Câu tự luận KHÔNG có mã trong danh sách dưới đây là câu nguyên: dùng "rubric" như bình thường, không dùng "essayParts".
-- Câu có mã trong danh sách bắt buộc dùng "essayParts": [{"positionId": "mã vị trí trong bảng", "question": "câu hỏi riêng của ý", "answer": "đáp án và hướng dẫn chấm riêng của ý"}].
-- Dùng chính xác các mã sau, theo đúng thứ tự câu; mỗi mã đúng một lần. Giáo viên đã chốt điểm cho từng mã, hệ thống tự gán điểm.
-${essayGroups.map(group => group.map(position => `${position.y}) ${position.id}`).join(', ')).join('\n')}
+- Câu có mã trong danh sách bắt buộc dùng "essayParts": [{"positionId": "mã vị trí trong bảng", "question": "câu hỏi riêng của ý", "steps": ["ý chấm 1", "ý chấm 2"]}].
+- Dùng chính xác các mã sau, theo đúng thứ tự câu; mỗi mã đúng một lần. Giáo viên đã chốt điểm cho từng mã, hệ thống tự gán điểm: mỗi phần tử của "steps" được đúng 0,25 điểm, nên viết ĐÚNG số ý chấm ghi cạnh mã. Không ghi con số điểm nào.
+${essayGroups.map(group => group.map(position => `${position.y}) ${position.id}: ${Math.max(1, Math.round(position.diem * 4))} ý chấm`).join(', ')).join('\n')}
 ` : '';
 
   const figures = progress?.figures ?? [];
@@ -628,9 +631,8 @@ YÊU CẦU ĐỊNH DẠNG JSON (Mảng các đối tượng QuestionItem):
       {"id": "d", "label": "d", "statement": "...", "isCorrect": false, "explanation": "..."}
     ],
     "rubric": [
-      {"step": "Bước 1", "point": 1.0, "detail": "..."},
-      {"step": "Bước 2", "point": 1.0, "detail": "..."},
-      {"step": "Bước 3", "point": 1.0, "detail": "..."}
+      {"step": "1", "detail": "một ý chấm"},
+      {"step": "2", "detail": "một ý chấm"}
     ]
   }
 ]

@@ -10,10 +10,11 @@ import { REVIEW_MODELS, extractTextFromGeminiResponse, fetchGeminiWithFallback, 
 import { isTechnology, styleFaults } from '../utils/examQuality';
 import { resolveApiKey, translateErrorToVietnamese } from './aiGenerator';
 import { docParts, jpegPart, type Part } from './docParts';
+import { driftPrompt, ideaDrift, type IdeaTable } from './ideaTable';
 import { canReadPages, pageCount, renderPage, validBox, type Box } from './sgkFigures';
 
 export type IssueKind = 'answer' | 'multi' | 'none' | 'data' | 'level' | 'essay' | 'duplicate' | 'leak' | 'unsolved' | 'evidence' | 'doubt' | 'contested' | 'style';
-export interface ReviewIssue { kind: IssueKind; severity: 'error' | 'warn'; text: string }
+export interface ReviewIssue { kind: IssueKind; severity: 'error' | 'warn'; text: string; part?: string; drift?: boolean }
 export interface Evidence {
   docId: string; docName: string;
   page: number;                                // 0: tệp Word/văn bản, không chia trang
@@ -36,6 +37,7 @@ export interface Solved {
   duDuKien: boolean; thieu: string; muc?: number; mucY: Record<string, number>;
   taiLieu: number; trang: number; trich: string;
   tranhCai: Array<[string, string]>;           // [ý hoặc rỗng nếu cả câu, lí do]
+  saiKiThuat: string;                          // chi tiết trong đề không đúng thực tế kĩ thuật
 }
 
 const text = (v: unknown) => (v === null || v === undefined ? '' : typeof v === 'string' ? v : typeof v === 'object' ? JSON.stringify(v) : String(v)).trim();
@@ -62,6 +64,7 @@ export function readSolved(raw: unknown): Solved | undefined {
     taiLieu: Math.round(Number(o.tai_lieu)) || 0,
     trang: Math.round(Number(o.trang)) || 0,
     trich: text(o.trich),
+    saiKiThuat: /^(không|không có|false|none|null)?\.?$/i.test(text(o.sai_ki_thuat)) ? '' : text(o.sai_ki_thuat),
     tranhCai: (o.tranh_cai && typeof o.tranh_cai === 'object' && !Array.isArray(o.tranh_cai)
       ? Object.entries(o.tranh_cai as Record<string, unknown>).map(([k, v]): [string, string] => [/^[a-d]$/i.test(k.trim()) ? k.trim().toLowerCase() : '', text(v)])
       : [['', text(Array.isArray(o.tranh_cai) ? o.tranh_cai.join('; ') : o.tranh_cai)] as [string, string]]).filter(([, v]) => v && !/^(không|không có|false|none|null)\.?$/i.test(v)),
@@ -124,6 +127,7 @@ export function judge(q: QuestionItem, slot: ExamSlot, s: Solved | undefined): {
     solved = 'đã giải lại';
   }
   s.tranhCai.forEach(([y, reason]) => add('contested', 'warn', `${y ? `Ý ${y}: đ` : 'Đ'}úng hay sai còn tuỳ điều kiện, dễ bị khiếu nại: ${reason.replace(/\.$/, '')}.`));
+  if (s.saiKiThuat) add('contested', 'warn', `Có chi tiết sai thực tế kĩ thuật: ${s.saiKiThuat.replace(/\.$/, '')}.`);
   if (!s.duDuKien) add('data', 'error', `Thiếu dữ kiện để trả lời${s.thieu ? `: ${s.thieu}` : ''}.`);
 
   const off = (planned: number, real: number | undefined, where: string) => {
@@ -137,7 +141,7 @@ export function judge(q: QuestionItem, slot: ExamSlot, s: Solved | undefined): {
   return { issues, solved };
 }
 
-const keyLabel = (key: string) => { const m = /^(NLC|DS|TLN|TL)(\d+)$/.exec(key)!; return `Câu ${m[2]} phần ${TYPE_NAMES[m[1] as ExamSlot['type']]}`; };
+export const keyLabel = (key: string) => { const m = /^(NLC|DS|TLN|TL)(\d+)$/.exec(key)!; return `Câu ${m[2]} phần ${TYPE_NAMES[m[1] as ExamSlot['type']]}`; };
 
 /** Cặp câu trùng ý (ghi vào câu đứng sau, hoặc câu đang kiểm lại), câu làm lộ đáp án câu khác. */
 export function pairIssues(raw: unknown, keys: string[], targets = keys): Record<string, ReviewIssue[]> {
@@ -157,7 +161,7 @@ export function pairIssues(raw: unknown, keys: string[], targets = keys): Record
   each(o.trung, (a, b, reason) => {
     const [early, late] = keys.indexOf(a.key) < keys.indexOf(b.key) ? [a, b] : [b, a];
     const [first, second] = targets.includes(late.key) ? [early, late] : [late, early];
-    add(second.key, { kind: 'duplicate', severity: 'error', text: `${mine(second)}${second.part ? 't' : 'T'}rùng ý với ${name(first)}${reason ? `: ${reason}` : ''}.` });
+    add(second.key, { kind: 'duplicate', severity: 'error', part: second.part, text: `${mine(second)}${second.part ? 't' : 'T'}rùng ý với ${name(first)}${reason ? `: ${reason}` : ''}.` });
   });
   // Chỗ mà chính lời dẫn của câu đã nói sẵn đáp án
   (Array.isArray(o.san) ? o.san : []).forEach((x) => {
@@ -207,6 +211,7 @@ ${others.length ? `\n=== CÁC CÂU KHÁC TRONG ĐỀ (chỉ để xét trùng ý
 {"cau": [ ... ], "trung": [["NLC1", "DS2", "lí do"]], "lo": [["TL1", "NLC3", "lí do"]], "san": [["DS3a", "lí do"]]}
 ${ANSWER_FORMAT}
  "tranh_cai": {"d": "lí do"},          // ý (hoặc "cau" cho cả câu) mà đúng sai còn tuỳ điều kiện, hay tài liệu và kiến thức phổ thông không đủ để kết luận chắc chắn; không có thì {}
+ "sai_ki_thuat": "",                   // chi tiết trong lời dẫn, phương án hay nhận định ĐÚNG mà sai thực tế nghề nghiệp (sai máy, sai vật liệu, sai trình tự, số liệu vô lí); không có thì để trống
  "muc": "Biết" | "Hiểu" | "Vận dụng", // mức THỰC TẾ học sinh phải dùng để trả lời
  "muc_y": {"a": "Biết", "b": "Biết", "c": "Hiểu", "d": "Vận dụng"},   // chỉ câu xét đúng sai
  "tai_lieu": 1, "trang": 3, "trich": "nguyên văn 8–25 từ trong tài liệu làm căn cứ cho đáp án"}
@@ -304,10 +309,11 @@ export const badness = (review?: QuestionReview) => (review?.issues ?? []).reduc
 export interface ReviewInput {
   config: ExamConfig; apiKey?: string; questions: QuestionItem[]; cauList: CauItem[];
   only?: string[]; onProgress?: (message: string) => void;
+  table?: IdeaTable;                           // bảng ý đã duyệt: soi thêm câu có hỏi lệch sang ý của câu khác không
 }
 
 /** Thẩm định cả đề, hoặc riêng các câu trong `only` (sau khi sửa, đổi câu). */
-export async function reviewExam({ config, apiKey, questions, cauList, only, onProgress }: ReviewInput): Promise<Record<string, QuestionReview>> {
+export async function reviewExam({ config, apiKey, questions, cauList, only, onProgress, table }: ReviewInput): Promise<Record<string, QuestionReview>> {
   const key = resolveApiKey(apiKey);
   if (!key) throw new Error('Cần mã Gemini để kiểm đề. Bấm "Cấu hình AI" ở góc trên để nhập mã.');
   const slots = examSlots(cauList);
@@ -348,12 +354,16 @@ export async function reviewExam({ config, apiKey, questions, cauList, only, onP
       // Xếp theo thứ tự chữ cái để không lộ đâu là đáp án của đề
       return [...new Set([mine, theirs, ...(s.duDuKien ? [] : [`đề thiếu dữ kiện: ${s.thieu}`])])].sort();
     };
-    const [second, evidence] = await Promise.all([
+    const [second, evidence, drift] = await Promise.all([
       disputed.length || essays.length
         ? ask([{ text: secondPrompt(config, disputed.map((t) => ({ q: t.q, claims: claims(t) })), essays.map(({ q, slot }) => ({ q, solution: solved.get(slot.key)!.loiGiai || solved.get(slot.key)!.dapAn || '' }))) },
           ...figureParts([...new Set([...disputed, ...essays].map(({ q }) => q))]), ...source], key, avoid).catch((error) => { console.warn('Lượt phân xử lỗi:', error); return undefined; })
         : undefined,
       checkEvidence(docs, solved, key),
+      table && Object.keys(table.units).length
+        ? ask([{ text: driftPrompt(table, questions, targets.map(({ slot }) => slot)) }], key, avoid).then(({ json }) => ideaDrift(json, table, slots, targets.map(({ slot }) => slot.key)))
+          .catch((error) => { console.warn('Chưa soi được câu lệch ý:', error); return {} as Record<string, ReviewIssue[]>; })
+        : {} as Record<string, ReviewIssue[]>,
     ]);
     const blocked = [...new Map([...skipped, ...modelTrouble()].filter((s) => s.model !== model).map((s) => [s.model, s])).values()];
     const again = rows(second?.json.cau), graded = rows(second?.json.tu_luan);
@@ -378,7 +388,7 @@ export async function reviewExam({ config, apiKey, questions, cauList, only, onP
         if (ok === undefined) issues = [...issues, { kind: 'unsolved', severity: 'warn', text: 'Chưa thẩm định được hướng dẫn chấm câu này.' }];
         else if (!ok) issues = [...issues, { kind: 'essay', severity: 'error', text: `Hướng dẫn chấm có lỗi: ${text(row?.loi) || 'AI không nêu rõ chỗ sai'}.` }];
       }
-      issues = [...issues, ...(pairs[slot.key] ?? []), ...styleFaults(q, { technology }).map((x): ReviewIssue => ({ kind: 'style', severity: 'warn', text: `${x}.` }))];
+      issues = [...issues, ...(pairs[slot.key] ?? []), ...(drift[slot.key] ?? []).filter((d) => !(pairs[slot.key] ?? []).some((p) => p.kind === 'duplicate' && p.part === d.part)), ...styleFaults(q, { technology }).map((x): ReviewIssue => ({ kind: 'style', severity: 'warn', text: `${x}.` }))];
       const e = evidence.get(slot.key);
       if (docs.length && solved.has(slot.key)) {
         if (!e) issues = [...issues, { kind: 'evidence', severity: 'warn', text: 'Chưa có căn cứ trong tài liệu. Nếu là phần mở rộng ngoài SGK thì Thầy xem có hợp lí không.' }];

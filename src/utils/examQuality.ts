@@ -43,7 +43,10 @@ export function styleFaults(q: QuestionItem, { technology }: { technology: boole
     // Chấm bài theo bước 0,25 điểm: mốc lẻ hơn thì không cộng được, gộp 0,5 điểm trở lên mà không chia mốc thì mỗi người chấm một kiểu
     const inner = q.rubric.map((r) => [...r.detail.matchAll(/(\d+(?:[.,]\d+)?)\s*(?:điểm|đ)(?!\p{L})/giu)].map((m) => Number(m[1].replace(',', '.'))));
     const odd = [...new Set([...inner.flat(), ...q.rubric.map((r) => r.point)].filter((x) => Math.abs(x * 4 - Math.round(x * 4)) > 1e-6))];
-    if (odd.length) faults.push(`Hướng dẫn chấm có mốc điểm lẻ (${odd.map((x) => String(x).replace('.', ',')).join('; ')}), phải chia theo mốc 0,25 điểm`);
+    const off = q.rubric.map((r, i) => ({ r, sum: Math.round(inner[i].reduce((a, b) => a + b, 0) * 100) / 100, n: inner[i].length })).filter((x) => x.n && Math.abs(x.sum - x.r.point) > 0.001);
+    const vn = (n: number) => String(n).replace('.', ',');
+    if (off.length && !odd.length) faults.push(`Hướng dẫn chấm có các mốc cộng lại ${vn(off[0].sum)} điểm, khác ${vn(off[0].r.point)} điểm của ý`);
+    else if (odd.length) faults.push(`Hướng dẫn chấm có mốc điểm lẻ (${odd.map((x) => String(x).replace('.', ',')).join('; ')}), phải chia theo mốc 0,25 điểm`);
     else if (q.rubric.some((r, i) => r.point >= 0.5 && inner[i].length < 2)) faults.push('Hướng dẫn chấm gộp từ 0,5 điểm trở lên vào một ý, chưa chia thành mốc 0,25 điểm');
   }
   if (q.type === 'mcq_single' && q.options?.length === 4) {
@@ -51,6 +54,7 @@ export function styleFaults(q: QuestionItem, { technology }: { technology: boole
     const size = q.options.map((o) => bare(o).length);
     const rest = Math.max(...size.filter((_, i) => i !== key));
     if (key >= 0 && size[key] > rest * 1.5 && size[key] - rest >= 20) faults.push('Phương án đúng dài hơn hẳn ba phương án còn lại nên dễ đoán');
+    if (q.options.filter((o) => /\([^)]*\p{L}+\s+\p{L}+[^)]*\)/u.test(o) && !/\([A-Z][\p{L}\s]*\)/u.test(o)).length >= 2) faults.push('Các phương án có lời chú thích trong ngoặc nên học sinh đoán được đáp án');
     const lead = key >= 0 ? givesAway(stemOf(q), q.options.map(bare), key) : '';
     if (lead) faults.push(`Câu dẫn đã nói sẵn đáp án ("${lead}")`);
   }

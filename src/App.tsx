@@ -4,6 +4,7 @@ import Header from './components/Header';
 import ConfigPanel from './components/ConfigPanel';
 import Workspace from './components/Workspace';
 import GenerationStepper from './components/GenerationStepper';
+import IdeaTablePanel from './components/IdeaTablePanel';
 import ApiKeyModal from './components/ApiKeyModal';
 import QuestionBankModal from './components/QuestionBankModal';
 import ExamHistoryModal from './components/ExamHistoryModal';
@@ -34,6 +35,7 @@ import {
 
 import { draftFlaw, generateExamQuestions, rewriteQuestion, rewriteQuestions } from './services/aiGenerator';
 import { badness, fingerprint, openReview, repairKeys, reviewExam, type QuestionReview } from './services/examReview';
+import { adoptSlot, buildIdeaTable, ideaGroups, retarget, swapIdea, tableOutline, unitsOf, usesIdeaTable, type IdeaTable } from './services/ideaTable';
 import { bindToSlot, examPlanError, examSlots, slotLabel } from './utils/examPlan';
 import { essayReleaseError, essayStem } from './utils/essayAssessment';
 import { generateCauAllocation } from './utils/cv7991Engine';
@@ -753,7 +755,7 @@ export default function App({ draft }: { draft?: Draft }) {
   const [reviewBusy, setReviewBusy] = useState<{ key?: string; message: string }>();
   const [editing, setEditing] = useState('');
   const [drawing, setDrawing] = useState<'' | 'rieng' | 'de'>('');
-  const [undo, setUndo] = useState<Record<string, { question: QuestionItem; review?: QuestionReview }>>({});
+  const [undo, setUndo] = useState<Record<string, { question: QuestionItem; review?: QuestionReview; ideas?: Record<string, string> }>>({});
   const undoId = (key: string) => `${activeGrade}/${key}`;
   const patchExam = (grade: string, revision: number, change: (tab: GradeTabState) => Partial<GradeTabState>) => setTabStates((prev) => {
     const tab = prev[grade];
@@ -761,20 +763,31 @@ export default function App({ draft }: { draft?: Draft }) {
   });
   const fail = (error: unknown) => { console.error(error); toast.error(error instanceof Error ? error.message : String(error)); };
 
-  const reviewInto = async (questions: QuestionItem[], only?: string[], key?: string) => {
+  /** Bảng ý mà đề đang có được viết theo (không tính bảng mới còn chờ duyệt). */
+  const tableInUse = (): IdeaTable | undefined => {
+    const tab = latestTabs.current[activeGrade];
+    return tab?.ideaTable?.used && tab.ideaTable.revision === tab.examRevision ? tab.ideaTable : undefined;
+  };
+  const changeTable = (grade: string, revision: number, change: (table: IdeaTable) => IdeaTable) => setTabStates((prev) => {
+    const tab = prev[grade];
+    return tab?.ideaTable && tab.examRevision === revision && tab.ideaTable.revision === revision ? { ...prev, [grade]: { ...tab, ideaTable: change(tab.ideaTable) } } : prev;
+  });
+  const ideasOf = (table: IdeaTable | undefined, slot: ReturnType<typeof examSlots>[number]) => table && Object.fromEntries(unitsOf([slot]).flatMap((u) => (table.units[u.key] ? [[u.key, table.units[u.key]]] : [])));
+
+  const reviewInto = async (questions: QuestionItem[], only?: string[], key?: string, table = tableInUse()) => {
     const { examRevision, cauList } = latestTabs.current[activeGrade] ?? currentTabState;
-    const found = await reviewExam({ config, apiKey, questions, cauList, only, onProgress: (message) => setReviewBusy({ key, message }) });
+    const found = await reviewExam({ config, apiKey, questions, cauList, only, table, onProgress: (message) => setReviewBusy({ key, message }) });
     // Câu đã đổi trong lúc đang kiểm thì bỏ kết quả của nội dung cũ
     patchExam(activeGrade, examRevision, (tab) => ({
       reviews: { ...tab.reviews, ...Object.fromEntries(Object.entries(found).filter(([k]) => tab.generatedQuestions.some((q) => q.planId === k && openReview(found, q)))) },
     }));
     return found;
   };
-  const runReview = async (questions: QuestionItem[], autoFix = false) => {
+  const runReview = async (questions: QuestionItem[], autoFix = false, table = tableInUse()) => {
     setReviewBusy({ message: 'Đang chuẩn bị kiểm đề...' });
     try {
-      let found = await reviewInto(questions), fixed = 0;
-      if (autoFix) ({ found, fixed } = await repairWeak(questions, found));
+      let found = await reviewInto(questions, undefined, undefined, table), fixed = 0;
+      if (autoFix) ({ found, fixed } = await repairWeak(questions, found, table));
       const all = Object.values(found);
       const errors = all.filter((r) => r.issues.some((i) => i.severity === 'error')).length;
       const notes = all.filter((r) => r.issues.length).length - errors;
@@ -787,24 +800,29 @@ export default function App({ draft }: { draft?: Draft }) {
   };
 
   /** Ngay sau khi tạo đề: viết lại một lượt các câu chưa đạt rồi kiểm lại. Chỉ nhận câu mới khi nó tốt hơn câu cũ. */
-  const repairWeak = async (questions: QuestionItem[], found: Record<string, QuestionReview>) => {
+  const repairWeak = async (questions: QuestionItem[], found: Record<string, QuestionReview>, table?: IdeaTable) => {
     const keys = repairKeys(found).slice(0, 8);
     const { examRevision, cauList, chuDeList, luat } = latestTabs.current[activeGrade] ?? currentTabState;
     if (!keys.length) return { found, fixed: 0 };
     try {
       setReviewBusy({ message: `Đang tự viết lại ${keys.length} câu chưa đạt...` });
       const faults = Object.fromEntries(keys.map((k) => [k, found[k].issues.filter((i) => i.kind !== 'evidence').map((i) => i.text)]));
-      const { rewritten } = await rewriteQuestions(config, apiKey, keys, questions, cauList, chuDeList, luat, faults, 1);      // một lượt thôi, để không tốn thêm lượt gọi
+      // Chỗ bị báo trùng thì giao cho nó một ý dự phòng rồi mới viết lại
+      const slots = examSlots(cauList), groups = ideaGroups(cauList, chuDeList);
+      const trialTable = table && keys.reduce((t, k) => retarget(t, slots.find((s) => s.key === k)!, found[k].issues, groups), table);
+      const { rewritten } = await rewriteQuestions(config, apiKey, keys, questions, cauList, chuDeList, luat, faults, 1, trialTable && tableOutline(trialTable, slots));      // một lượt thôi, để không tốn thêm lượt gọi
       if (!rewritten.size) return { found, fixed: 0 };
       const trial = questions.map((q) => rewritten.get(q.planId ?? '') ?? q);
-      const again = await reviewExam({ config, apiKey, questions: trial, cauList, only: [...rewritten.keys()], onProgress: () => setReviewBusy({ message: `Đang kiểm lại ${rewritten.size} câu vừa viết...` }) });
+      const again = await reviewExam({ config, apiKey, questions: trial, cauList, only: [...rewritten.keys()], table: trialTable, onProgress: () => setReviewBusy({ message: `Đang kiểm lại ${rewritten.size} câu vừa viết...` }) });
       const better = [...rewritten.keys()].filter((k) => again[k] && badness(again[k]) < badness(found[k]));
       const tab = latestTabs.current[activeGrade];
       const taken = better.filter((k) => tab?.examRevision === examRevision && tab.generatedQuestions.some((q) => q.id === questions.find((x) => x.planId === k)!.id));      // Thầy đã sửa câu nào trong lúc chờ thì không đè lên
       taken.forEach((k) => {
         const old = questions.find((q) => q.planId === k)!;
-        setUndo((prev) => ({ ...prev, [undoId(k)]: { question: old, review: found[k] } }));
+        const slot = slots.find((s) => s.key === k)!;
+        setUndo((prev) => ({ ...prev, [undoId(k)]: { question: old, review: found[k], ideas: ideasOf(table, slot) } }));
         replaceQuestion(activeGrade, examRevision, k, rewritten.get(k)!, again[k]);
+        if (trialTable) changeTable(activeGrade, examRevision, (t) => adoptSlot(t, trialTable, slot));
       });
       return { found: { ...found, ...Object.fromEntries(taken.map((k) => [k, again[k]])) }, fixed: taken.length };
     } catch (error) {
@@ -823,7 +841,8 @@ export default function App({ draft }: { draft?: Draft }) {
       return { generatedQuestions, reviews, shuffledCodes: generateShuffledCodes(generatedQuestions, options, grade) };
     });
   const remember = (question: QuestionItem) => setUndo((prev) => ({
-    ...prev, [undoId(question.planId!)]: { question, review: openReview(latestTabs.current[activeGrade]?.reviews, question) },
+    ...prev, [undoId(question.planId!)]: { question, review: openReview(latestTabs.current[activeGrade]?.reviews, question),
+      ideas: ideasOf(tableInUse(), examSlots(latestTabs.current[activeGrade]?.cauList).find((s) => s.key === question.planId)!) },
   }));
 
   /** Đổi câu theo yêu cầu. `fixing`: bấm Viết lại câu lỗi thì chỉ nhận câu mới khi nó ít lỗi hơn câu cũ. */
@@ -831,23 +850,27 @@ export default function App({ draft }: { draft?: Draft }) {
     const revision = currentTabState.examRevision;
     let questions = currentTabState.generatedQuestions;
     const changed: string[] = [];
+    const before = tableInUse(), groups = ideaGroups(currentTabState.cauList, currentTabState.chuDeList), allSlots = examSlots(currentTabState.cauList);
+    let table = before;
     try {
       for (const [i, key] of keys.entries()) {
         const old = questions.find((q) => q.planId === key)!;
         const slot = examSlots(currentTabState.cauList).find((s) => s.key === key)!;
         setReviewBusy({ key, message: `Đang viết lại ${slotLabel(slot)}${keys.length > 1 ? ` (${i + 1}/${keys.length})` : ''}...` });
-        const faults = openReview(currentTabState.reviews, old)?.issues.map((x) => x.text) ?? [];
+        const issues = openReview(currentTabState.reviews, old)?.issues ?? [], faults = issues.map((x) => x.text);
+        const trial = table && retarget(table, slot, issues, groups, !fixing);
         try {
-          const next = await rewriteQuestion(config, apiKey, key, questions, currentTabState.cauList, currentTabState.chuDeList, currentTabState.luat, faults);
+          const next = await rewriteQuestion(config, apiKey, key, questions, currentTabState.cauList, currentTabState.chuDeList, currentTabState.luat, faults, trial && tableOutline(trial, allSlots));
           if (latestTabs.current[activeGrade]?.examRevision !== revision) { toast.info('Ma trận đã thay đổi nên bỏ kết quả viết lại.'); return; }
           remember(old);
           questions = questions.map((q) => (q.planId === key ? next : q));
           replaceQuestion(activeGrade, revision, key, next);
+          if (trial) { table = trial; changeTable(activeGrade, revision, (t) => adoptSlot(t, trial, slot)); }
           changed.push(key);
         } catch (error) { fail(error); }
       }
       if (!changed.length) return;
-      const reviews = await reviewInto(questions, changed, changed.length === 1 ? changed[0] : undefined);
+      const reviews = await reviewInto(questions, changed, changed.length === 1 ? changed[0] : undefined, table);
       const kept = !fixing ? [] : changed.filter((key) => {
         const before = openReview(currentTabState.reviews, currentTabState.generatedQuestions.find((q) => q.planId === key)!);
         return before && reviews[key] && badness(reviews[key]) >= badness(before);
@@ -857,6 +880,7 @@ export default function App({ draft }: { draft?: Draft }) {
         const tab = latestTabs.current[activeGrade];
         if (tab?.examRevision !== revision || !tab.generatedQuestions.some((q) => q.id === next.id)) return;      // Thầy đã sửa câu này trong lúc chờ
         replaceQuestion(activeGrade, revision, key, old, openReview(currentTabState.reviews, old));
+        if (before) changeTable(activeGrade, revision, (t) => adoptSlot(t, before, allSlots.find((s) => s.key === key)!));
         setUndo(({ [undoId(key)]: _, ...rest }) => rest);
       });
       if (kept.length === changed.length) { toast.info(`AI viết lại ${changed.length} câu nhưng không khá hơn nên app giữ câu cũ. Thầy có thể bấm Sửa câu để tự chỉnh.`); return; }
@@ -927,11 +951,36 @@ export default function App({ draft }: { draft?: Draft }) {
     const saved = undo[undoId(key)];
     if (!saved) return;
     replaceQuestion(activeGrade, currentTabState.examRevision, key, saved.question, saved.review);
+    if (saved.ideas) changeTable(activeGrade, currentTabState.examRevision, (t) => Object.entries(saved.ideas!).reduce((x, [unit, id]) => (x.units[unit] === id ? x : swapIdea(x, unit, id)), t));
     setUndo(({ [undoId(key)]: _, ...rest }) => rest);
   };
 
+  const showTable = () => setTimeout(() => document.getElementById('idea-table')?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 100);
+  /** Bước 1 của tạo đề: tách bài thành các ý riêng, xếp mỗi ý một chỗ, đưa giáo viên duyệt. Đề đang có vẫn giữ cho tới khi đề mới viết xong. */
+  const handleBuildIdeas = async () => {
+    if (isGenerating) return;
+    const grade = activeGrade, revision = currentTabState.examRevision;
+    setIsGenerating(true);
+    setProgressStep(1);
+    setProgressMsg('Đang chuẩn bị lập bảng ý kiến thức...');
+    try {
+      const table = await buildIdeaTable(config, apiKey, currentTabState.cauList, currentTabState.chuDeList, revision, (step, msg) => { setProgressStep(step); setProgressMsg(msg); });
+      if (latestTabs.current[grade]?.examRevision !== revision) { toast.info('Cấu hình đã thay đổi trong lúc lập bảng ý. Hãy bấm tạo đề lại theo cấu hình mới.'); return; }
+      setTabStates((prev) => (prev[grade]?.examRevision === revision ? { ...prev, [grade]: { ...prev[grade], ideaTable: table } } : prev));
+      toast.success('Đã lập bảng ý kiến thức. Thầy xem, sửa nếu cần, rồi bấm “Duyệt bảng ý và viết đề”.');
+      if (latestGrade.current === grade) showTable();
+    } catch (err: any) {
+      console.error('Idea table error:', err);
+      toast.error(`Chưa lập được bảng ý: ${err.message}`);
+    } finally {
+      setIsGenerating(false);
+      setProgressStep(0);
+      setProgressMsg('');
+    }
+  };
+
   // Generate Questions with Gemini AI
-  const handleGenerateQuestions = async () => {
+  const handleGenerateQuestions = async (approved?: IdeaTable) => {
     if (isGenerating) return;
     if (!matrixApproved || !specApproved || !canApprovePlan) {
       toast.error('Duyệt ma trận A và đặc tả B theo cấu hình hiện tại trước khi tạo đề.');
@@ -939,6 +988,12 @@ export default function App({ draft }: { draft?: Draft }) {
     }
 
     const revision = currentTabState.examRevision;
+    if (!approved && usesIdeaTable(config)) {
+      const waiting = currentTabState.ideaTable;
+      if (waiting && waiting.revision === revision && !waiting.used) { toast.info('Bảng ý đang chờ Thầy duyệt. Duyệt xong AI mới viết đề.'); showTable(); return; }
+      await handleBuildIdeas();
+      return;
+    }
     setIsGenerating(true);
     setProgressStep(1);
     setProgressMsg('Đang khởi tạo tiến trình sinh đề thi AI...');
@@ -954,7 +1009,8 @@ export default function App({ draft }: { draft?: Draft }) {
         false,
         currentTabState.cauList,
         currentTabState.chuDeList,
-        currentTabState.luat
+        currentTabState.luat,
+        approved && tableOutline(approved, examSlots(currentTabState.cauList))
       );
 
       const autoCodes = generateShuffledCodes(
@@ -983,12 +1039,13 @@ export default function App({ draft }: { draft?: Draft }) {
             shuffleOptions: AUTO_SHUFFLE,
             reviews: undefined,
             activeExamCode: '101',
+            ideaTable: approved && { ...approved, used: true },
           },
         };
       });
 
       setUndo({});
-      void runReview(generated, true);
+      void runReview(generated, true, approved);
       if (latestGrade.current === activeGrade) setWorkspaceTab('exam');
       toast.success(`🎉 Đã sinh thành công ${generated.length} câu hỏi và tự động tạo 4 mã đề (101, 102, 103, 104) chuẩn CV 7991!`);
       const unused = (config.figures ?? []).filter((f) => !generated.some((q) => q.figure?.id === f.id));
@@ -1111,7 +1168,7 @@ export default function App({ draft }: { draft?: Draft }) {
               onSelectTab={handleSelectTab}
               onAddTab={handleAddTab}
               onRemoveTab={handleRemoveTab}
-              onGenerate={handleGenerateQuestions}
+              onGenerate={() => void handleGenerateQuestions()}
               onBuildMatrixOnly={handleBuildMatrix}
               onOpenDrawing={() => setDrawing('rieng')}
               isGenerating={isGenerating}
@@ -1123,6 +1180,19 @@ export default function App({ draft }: { draft?: Draft }) {
           {/* Stepper Progress */}
           {isGenerating && (
             <GenerationStepper currentStep={progressStep} message={progressMsg} />
+          )}
+
+          {currentTabState.ideaTable && currentTabState.ideaTable.revision === currentTabState.examRevision && currentTabState.cauList.length > 0 && (
+            <IdeaTablePanel
+              key={`${activeGrade}/${currentTabState.examRevision}`}
+              table={currentTabState.ideaTable}
+              cauList={currentTabState.cauList}
+              chuDeList={currentTabState.chuDeList}
+              busy={isGenerating || !!reviewBusy}
+              onChange={(change) => changeTable(activeGrade, currentTabState.examRevision, change)}
+              onApprove={() => void handleGenerateQuestions(latestTabs.current[activeGrade]?.ideaTable)}
+              onRebuild={() => void handleBuildIdeas()}
+            />
           )}
 
           {/* Bottom Section: Full-Width Workspace underneath */}

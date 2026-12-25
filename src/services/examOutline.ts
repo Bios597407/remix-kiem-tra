@@ -2,9 +2,10 @@
  * Dàn ý của đề: trước khi viết câu, giao cho mỗi vị trí trong ma trận một ý kiến thức, một bối cảnh và dữ liệu riêng.
  * Nhờ vậy các cụm câu viết riêng vẫn không hỏi trùng ý và không nói sẵn đáp án của nhau.
  */
+import type { QuestionItem } from '../types/exam';
 import { slotLabel, type ExamSlot } from '../utils/examPlan';
 
-export interface OutlineItem { focus: string; context: string; data: string; figure: string; parts: Record<string, string> }
+export interface OutlineItem { focus: string; context: string; data: string; figure: string; parts: Record<string, string>; quotes?: Record<string, string> }
 export type Outline = Map<string, OutlineItem>;
 
 const WEIGHT = { NLC: 1, DS: 2, TLN: 1, TL: 2 } as const;
@@ -41,6 +42,15 @@ export function readOutline(raw: unknown, slots: ExamSlot[], figureIds: string[]
   return plan;
 }
 
+const numbersIn = (s: string) => new Set((s.replace(/(\d)[\s.,\u00a0](?=\d{3}(?!\d))/g, '$1').match(/\d+(?:[.,]\d+)?/g) ?? []).map((n) => n.replace(',', '.')));
+/** Số liệu đã chốt trong bảng ý mà câu viết ra bỏ mất quá nửa: học sinh không có gì để đọc, để tính. */
+export function missingData(item: OutlineItem | undefined, q: QuestionItem): string | undefined {
+  const want = [...numbersIn(item?.data ?? '')];
+  if (want.length < 2) return undefined;
+  const have = numbersIn([q.passage, q.question, ...(q.options ?? []), ...(q.subItems ?? []).map((s) => s.statement), ...(q.essayParts ?? []).map((p) => p.question)].filter(Boolean).join('\n'));
+  return want.filter((n) => have.has(n)).length < want.length * 0.6 ? `Chưa đưa số liệu đã chốt vào câu (${item!.data})` : undefined;
+}
+
 /** Các vị trí cùng đo một yêu cầu cần đạt (từ hai vị trí trở lên): chỗ dễ hỏi trùng nhất, phải chia khía cạnh. */
 export function sharedOutcomes(slots: ExamSlot[]): string[] {
   const groups = new Map<string, string[]>();
@@ -55,12 +65,15 @@ export function sharedOutcomes(slots: ExamSlot[]): string[] {
 export function outlineBlock(plan: Outline, writing: ExamSlot[]): string {
   const mine = writing.filter((s) => plan.has(s.key));
   if (!mine.length) return '';
+  const locked = mine.some((s) => plan.get(s.key)!.quotes);          // dàn ý lập từ bảng ý giáo viên đã duyệt
+  const basis = (item: OutlineItem) => Object.entries(item.quotes ?? {}).map(([k, v]) => `${k ? `ý ${k}: ` : ''}"${v}"`).join('; ');
   const parts = (item: OutlineItem) => Object.entries(item.parts).map(([k, v]) => `${k}) ${v}`).join('; ');
   const others = [...plan].filter(([key]) => !writing.some((s) => s.key === key));
   return `
 === DÀN Ý ĐÃ CHỐT CHO CÁC CÂU CẦN VIẾT ===
-${mine.map((s) => { const o = plan.get(s.key)!; return `- ${s.key}: trọng tâm: ${o.focus || parts(o)}${o.focus && Object.keys(o.parts).length ? `. Các ý: ${parts(o)}` : ''}${o.context ? `. Bối cảnh: ${o.context}` : ''}${o.data ? `. Dữ liệu phải đưa vào câu: ${o.data}` : ''}${o.figure ? `. Dùng hình figureId "${o.figure}"` : ''}`; }).join('\n')}
-Viết đúng dàn ý trên. Dữ liệu ghi trong dàn ý phải xuất hiện trong lời dẫn và phải cần dùng tới mới trả lời được.
+${mine.map((s) => { const o = plan.get(s.key)!; return `- ${s.key}: trọng tâm: ${o.focus || parts(o)}${o.focus && Object.keys(o.parts).length ? `. Các ý: ${parts(o)}` : ''}${o.context ? `. Bối cảnh: ${o.context}` : ''}${o.data ? `. Dữ liệu phải đưa vào câu: ${o.data}` : ''}${o.figure ? `. Dùng hình figureId "${o.figure}"` : ''}${basis(o) ? `. Căn cứ trong tài liệu: ${basis(o)}` : ''}`; }).join('\n')}
+${locked ? `Các ý trên đã được giáo viên duyệt. Mỗi câu, mỗi ý a) b) c) d) CHỈ hỏi đúng ý được giao: học sinh phải biết chính ý đó mới trả lời đúng. Không thay bằng ý quen thuộc hơn, không ghép thêm ý của câu khác. Ý được giao là điều học sinh phải tự nhớ ra hoặc suy ra, nên KHÔNG viết sẵn ý đó trong lời dẫn. Với Đúng – Sai, nhận định sai là nói ngược hoặc nói nhầm chính ý được giao.
+` : ''}Viết đúng dàn ý trên. Dữ liệu ghi trong dàn ý phải xuất hiện trong lời dẫn và phải cần dùng tới mới trả lời được.
 ${others.length ? `
 === Ý ĐÃ GIAO CHO CÁC CÂU KHÁC TRONG ĐỀ (không hỏi lại, không nói sẵn trong câu dẫn, phương án hay nhận định) ===
 ${others.map(([key, o]) => `- ${key}: ${[o.focus, parts(o)].filter(Boolean).join('; ')}`).join('\n')}

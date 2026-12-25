@@ -10,7 +10,7 @@ export const GenerationStepper: React.FC<GenerationStepperProps> = ({ currentSte
   const steps = [
     { num: 1, label: 'Phân tích thiết lập' },
     { num: 2, label: 'Đọc tài liệu' },
-    { num: 3, label: 'Lập Ma trận & Đặc tả' },
+    { num: 3, label: 'Lập bảng ý kiến thức' },
     { num: 4, label: 'Biên soạn câu hỏi AI' },
     { num: 5, label: 'Tính biểu điểm & Thang' },
     { num: 6, label: 'HD chấm step-by-step' },
