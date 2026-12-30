@@ -188,6 +188,9 @@ function updateExamInputs(previous: GradeTabState, next: GradeTabState): GradeTa
   };
 }
 
+/** Đề của Thầy (không phải đề mẫu có sẵn). Đề của Thầy luôn có mã Lịch sử, hoặc null khi Thầy đã xóa nó khỏi Lịch sử. */
+const ownExam = (tab?: GradeTabState) => !!tab?.generatedQuestions.length && tab.historyId !== undefined;
+
 /** Đổi số lần sửa của một bài cất sẵn mà vẫn giữ dấu đã duyệt ma trận, đặc tả. */
 function atRevision(tab: GradeTabState, examRevision: number): GradeTabState {
   const keep = (approved?: number) => (approved === tab.examRevision ? examRevision : undefined);
@@ -332,11 +335,27 @@ export default function App({ draft }: { draft?: Draft }) {
     setActiveGrade(firstGrade);
   };
 
-  // Update current tab state
-  const updateCurrentTabState = (updater: (prev: GradeTabState) => GradeTabState) => {
-    setTabStates((prev) => {
-      const tab = prev[activeGrade] || createDefaultTabState(activeGrade);
-      return { ...prev, [activeGrade]: updateExamInputs(tab, updater(tab)) };
+  /** Sửa bài của khối đang mở. Việc nào làm mất đề của Thầy thì hỏi trước, đồng ý rồi mới sửa và cất bài cũ để Hoàn tác. `done` chỉ chạy khi việc sửa đã xảy ra. */
+  const updateCurrentTabState = (updater: (prev: GradeTabState) => GradeTabState, done?: () => void) => {
+    const grade = activeGrade;
+    const apply = () => {
+      setTabStates((prev) => {
+        const tab = prev[grade] || createDefaultTabState(grade);
+        return { ...prev, [grade]: updateExamInputs(tab, updater(tab)) };
+      });
+      done?.();
+    };
+    const now = latestTabs.current[grade];
+    if (!now || !ownExam(now) || updateExamInputs(now, updater(now)).generatedQuestions.length) { apply(); return; }
+    setAsking({
+      title: `Đổi chỗ này thì phải bỏ đề ${now.generatedQuestions.length} câu ở Lớp ${grade}`,
+      message: <><p>Đề đang có được viết theo tài liệu, yêu cầu cần đạt và ma trận hiện tại. Đổi rồi thì đề không còn khớp nên app sẽ bỏ đề và các mã đề đã trộn.</p><p>Bấm Giữ đề thì không có gì thay đổi. Lỡ đổi vẫn bấm Hoàn tác được, và đề còn trong Lịch sử.</p></>,
+      label: 'Đổi và bỏ đề', cancel: 'Giữ đề', danger: true,
+      run: () => {
+        const tab = latestTabs.current[grade];
+        if (tab) backupExam(grade, tab);
+        apply();
+      },
     });
   };
 
@@ -408,6 +427,7 @@ export default function App({ draft }: { draft?: Draft }) {
     const target = latestTabs.current[grade] ?? createDefaultTabState(grade);
     const docs = mergeDocs(target.uploadedDocs, added);
     if (!beforeUpload.current.has(grade)) beforeUpload.current.set(grade, target);
+    if (ownExam(target)) backupExam(grade, target);
     const hadDocs = target.uploadedDocs.length > 0;      // khối đã có tài liệu thì giữ môn và bộ sách của khối đó
     setTabStates((prev) => {
       const tab = prev[grade] ?? target;
@@ -457,6 +477,8 @@ export default function App({ draft }: { draft?: Draft }) {
     const target = tabs[named] ?? createDefaultTabState(named);
     const busy = target.uploadedDocs.length > 0 || !!target.learningOutcomes?.trim();
     putTab(home, withoutDocs(home, current, ids));
+    setBackup((kept) => (kept?.grade === home ? undefined : kept));      // Lớp này đã được trả lại nguyên vẹn, không còn gì để hoàn tác
+    if (ownExam(target)) backupExam(named, target);
     setTabStates((prev) => {
       const tab = prev[named] ?? target, all = mergeDocs(tab.uploadedDocs, docs);
       return { ...prev, [named]: busy ? updateExamInputs(tab, { ...tab, uploadedDocs: all }) : fill(tab, all) };
@@ -481,9 +503,7 @@ export default function App({ draft }: { draft?: Draft }) {
       readingPassage: prev.readingPassage
         ? `${prev.readingPassage}\n\n${sourceDocs.map((d) => d.content).join('\n\n')}`
         : sourceDocs.map((d) => d.content).join('\n\n'),
-    }));
-
-    toast.success(`Đã sao chép ${sourceDocs.length} tài liệu từ Khối ${fromGrade} sang Khối ${activeGrade}!`);
+    }), () => toast.success(`Đã sao chép ${sourceDocs.length} tài liệu từ Khối ${fromGrade} sang Khối ${activeGrade}!`));
   };
 
   // Dựng ma trận khi nội dung hoặc cấu trúc đổi; mở lại trang hay chuyển khối thì giữ nguyên ma trận đang có
@@ -562,13 +582,14 @@ export default function App({ draft }: { draft?: Draft }) {
   const library = useLibrary(tabStates, setTabStates, (message) => toast.error(message));
 
   // Bài vừa bị thay (xóa, khôi phục mặc định, mở đề cũ), giữ lại để hoàn tác cho tới khi có lần thay khác hoặc tải lại trang
-  const [asking, setAsking] = useState<{ title: string; message: React.ReactNode; label: string; danger?: boolean; run: () => void }>();
+  const [asking, setAsking] = useState<{ title: string; message: React.ReactNode; label: string; cancel?: string; danger?: boolean; run: () => void }>();
   const [backup, setBackup] = useState<{ grade: string; tab: GradeTabState; note: string; unit?: DonVi }>();
   const keepBackup = (next?: typeof backup) => {
     const inUse = new Set([...Object.values(latestTabs.current), ...(next ? [next.tab] : [])].flatMap((tab) => tab.uploadedDocs.map((d) => d.id)));
     backup?.tab.uploadedDocs.forEach((d) => { if (!inUse.has(d.id)) releaseCachedFile(d.id); });
     setBackup(next);
   };
+  const backupExam = (grade: string, tab: GradeTabState) => keepBackup({ grade, tab, note: `Đã bỏ đề ${tab.generatedQuestions.length} câu ở Lớp ${grade} vì nội dung hoặc ma trận thay đổi.` });
   const handleUndoReplace = () => {
     if (!backup) return;
     const { grade, tab } = backup, now = latestTabs.current[grade];
@@ -668,6 +689,7 @@ export default function App({ draft }: { draft?: Draft }) {
     if (replace && latestTabs.current[grade] && (tab.chuDeList.length || tab.uploadedDocs.length || !empty)) {
       keepBackup({ grade, tab, note: `Đã nạp ${subject} Lớp ${grade} từ Thư viện, thay cho bài ${tab.subject} đang có ở Lớp ${grade}.` });
     }
+    else if (ownExam(tab)) backupExam(grade, tab);
     const next = { ...tab, ...fields, subject, manualPlan: false, cauList: [], unsolvableReason: undefined, ...(replace ? { uploadedDocs: [], readingPassage: '' } : {}) };
     beforeUpload.current.delete(grade);
     allocated.current.delete(grade);
@@ -719,10 +741,9 @@ export default function App({ draft }: { draft?: Draft }) {
         cauList: allocation.cauList,
         unsolvableReason: allocation.unsolvableReason,
         manualPlan: true,
-      }));
-      toast.success(plan.positions
+      }), () => toast.success(plan.positions
         ? 'Đã dựng ma trận theo vị trí câu/ý đã nhập.'
-        : 'Đã dựng ma trận, điểm chia theo số tiết từng bài. Kiểm tra số tiết và phân bổ trước khi duyệt.');
+        : 'Đã dựng ma trận, điểm chia theo số tiết từng bài. Kiểm tra số tiết và phân bổ trước khi duyệt.'));
     } catch (error) {
       toast.error(error instanceof Error ? error.message : 'Chưa dựng được ma trận.');
     }
@@ -738,8 +759,7 @@ export default function App({ draft }: { draft?: Draft }) {
     updateCurrentTabState((prev) => ({
       ...prev, chuDeList, cauList, unsolvableReason,
       periods: { ...prev.periods, ...Object.fromEntries(chuDeList.flatMap((topic) => topic.noiDung.map((unit) => [unit.ten, unit.trongSo]))) },
-    }));
-    toast.success('Đã chia lại ma trận theo số tiết. Kiểm tra rồi duyệt lại.');
+    }), () => toast.success('Đã chia lại ma trận theo số tiết. Kiểm tra rồi duyệt lại.'));
   };
 
   const approveMatrix = () => {
@@ -1141,7 +1161,7 @@ export default function App({ draft }: { draft?: Draft }) {
                 <FigureLibrary docs={currentTabState.uploadedDocs} figures={tabFigures} apiKey={apiKey} onChange={setAllFigures} onUpload={openFilePicker} />
               )}
               config={config}
-              onChangeConfig={(newCfg, resetMatrix) => {
+              onChangeConfig={(newCfg, resetMatrix, done) => {
                 if (newCfg.gradeLevel && newCfg.gradeLevel !== gradeLevel) {
                   setGradeLevel(newCfg.gradeLevel);
                 }
@@ -1157,7 +1177,7 @@ export default function App({ draft }: { draft?: Draft }) {
                   readingPassage: newCfg.readingPassage !== undefined ? newCfg.readingPassage : prev.readingPassage,
                   uploadedDocs: newCfg.uploadedDocs !== undefined ? newCfg.uploadedDocs : prev.uploadedDocs,
                   ...(resetMatrix ? { chuDeList: [], cauList: [], unsolvableReason: undefined } : {}),
-                }));
+                }), done);
               }}
               chuDeList={currentTabState.chuDeList}
               onChangeChuDeList={(newChuDe) => {
@@ -1169,11 +1189,11 @@ export default function App({ draft }: { draft?: Draft }) {
                 }));
               }}
               luat={currentTabState.luat}
-              onChangeLuat={(newLuat) => {
+              onChangeLuat={(newLuat, done) => {
                 updateCurrentTabState((prev) => ({
                   ...prev,
                   luat: newLuat,
-                }));
+                }), done);
               }}
               onLoadLibrary={handleLoadLibrary}
               activeGrade={activeGrade}
@@ -1304,7 +1324,7 @@ export default function App({ draft }: { draft?: Draft }) {
           </section>
         </main>
 
-        <ConfirmModal isOpen={!!asking} title={asking?.title ?? ''} message={asking?.message} confirmLabel={asking?.label} cancelLabel="Hủy"
+        <ConfirmModal isOpen={!!asking} title={asking?.title ?? ''} message={asking?.message} confirmLabel={asking?.label} cancelLabel={asking?.cancel ?? 'Hủy'}
           isDestructive={asking?.danger} onConfirm={() => asking?.run()} onClose={() => setAsking(undefined)} />
         <ExamHistoryModal
           isOpen={showHistoryModal}

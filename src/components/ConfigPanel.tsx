@@ -47,11 +47,12 @@ interface ConfigPanelProps {
   /** Khung hình SGK, đặt ngay dưới ô tải tài liệu. */
   renderFigures?: (openFilePicker: () => void) => React.ReactNode;
   config: ExamConfig;
-  onChangeConfig: (updated: ExamConfig, resetMatrix?: boolean) => void;
+  /** `done` chỉ chạy khi thay đổi đã xảy ra: đổi mà làm mất đề thì app hỏi trước. */
+  onChangeConfig: (updated: ExamConfig, resetMatrix?: boolean, done?: () => void) => void;
   chuDeList: ChuDeItem[];
   onChangeChuDeList: (updated: ChuDeItem[]) => void;
   luat: LuatConfig;
-  onChangeLuat: (updated: LuatConfig) => void;
+  onChangeLuat: (updated: LuatConfig, done?: () => void) => void;
   onLoadLibrary: (topics: CurriculumTopic[], subject: string, grade: string) => void;
   activeGrade: string;
   availableGrades: string[];
@@ -224,10 +225,10 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
       knowledgeScope: chapterLines,
       learningOutcomes: outcomesLines,
       readingPassage: fileContentStr || config.readingPassage || '',
+    }, false, () => {
+      setShowLessonDetails(true);
+      toast.success('✨ Đã nạp thành công dữ liệu từ Nguồn học liệu & YCCĐ sang Nội dung Bài học!');
     });
-
-    setShowLessonDetails(true);
-    toast.success('✨ Đã nạp thành công dữ liệu từ Nguồn học liệu & YCCĐ sang Nội dung Bài học!');
   };
 
   const [isDragging, setIsDragging] = useState(false);
@@ -403,16 +404,14 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
 
   const removeDoc = (idx: number) => {
     const newDocs = config.uploadedDocs.filter((_, i) => i !== idx);
-    onChangeConfig({ ...config, uploadedDocs: newDocs });
-    toast.info(`Đã xóa tài liệu đính kèm.`);
+    onChangeConfig({ ...config, uploadedDocs: newDocs }, false, () => toast.info(`Đã xóa tài liệu đính kèm.`));
   };
 
   const handleQuickPreset = (presetKey: string) => {
     if (PRESETS[presetKey]) {
       onChangeLuat({
         ...PRESETS[presetKey].luat,
-      });
-      toast.success(`Đã chuyển sang cấu trúc mẫu: ${PRESETS[presetKey].label}`);
+      }, () => toast.success(`Đã chuyển sang cấu trúc mẫu: ${PRESETS[presetKey].label}`));
     }
   };
 
