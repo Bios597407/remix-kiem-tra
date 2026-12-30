@@ -8,6 +8,7 @@ import {
   ExamCodeMappingItem,
 } from '../types/exam';
 import { drawnVariant } from './drawingCanvas';
+import { moveLetters } from './examQuality';
 
 export const DEFAULT_SHUFFLE_OPTIONS: ShuffleOptions = {
   variantCount: 4,
@@ -25,24 +26,50 @@ export const DEFAULT_SHUFFLE_OPTIONS: ShuffleOptions = {
 const ANSWER_LETTERS = ['A', 'B', 'C', 'D'];
 const ANCHORED_OPTION = /(tất cả|cả [a-d]|không có|đáp án khác|cả hai|hai ý trên|các đáp án trên)/i;
 
-function balanceMcqAnswerKeys(questions: QuestionItem[], preserveAnchored: boolean): QuestionItem[] {
-  const counts = [0, 0, 0, 0];
-  return questions.map((question) => {
-    if ((question.part !== 'part1' && question.type !== 'mcq_single') || question.options?.length !== 4) {
-      return question;
-    }
-    const original = ANSWER_LETTERS.indexOf(String(question.correctAnswer).trim().toUpperCase());
-    if (original < 0) return question;
-    if (preserveAnchored && question.options.some((option) => ANCHORED_OPTION.test(option))) {
-      counts[original]++;
-      return question;
-    }
-    const target = counts.indexOf(Math.min(...counts));
-    counts[target]++;
-    if (target === original) return question;
-    const options = [...question.options];
-    [options[original], options[target]] = [options[target], options[original]];
-    return { ...question, options, correctAnswer: ANSWER_LETTERS[target] };
+/** Bộ số giả ngẫu nhiên có hạt giống: trộn lại cùng một đề luôn ra đúng các mã như cũ. */
+function seeded(seed: number): () => number {
+  let a = seed >>> 0;
+  return () => { a = (a + 0x6d2b79f5) >>> 0; let t = Math.imul(a ^ (a >>> 15), 1 | a); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; };
+}
+function shuffled<T>(list: T[], next: () => number): T[] {
+  const out = [...list];
+  for (let i = out.length - 1; i > 0; i--) { const j = Math.floor(next() * (i + 1)); [out[i], out[j]] = [out[j], out[i]]; }
+  return out;
+}
+
+const isMcq = (q: QuestionItem) => (q.part === 'part1' || q.type === 'mcq_single') && q.options?.length === 4 && ANSWER_LETTERS.includes(String(q.correctAnswer).trim().toUpperCase());
+const letterAt = (q: QuestionItem) => ANSWER_LETTERS.indexOf(String(q.correctAnswer).trim().toUpperCase());
+const anchored = (q: QuestionItem, preserve: boolean) => preserve && !!q.options?.some((option) => ANCHORED_OPTION.test(option));
+/** Xếp lại bốn phương án; `order[i]` là vị trí cũ của phương án nay đứng thứ i. Đáp án và chữ cái nhắc trong lời giải đổi theo. */
+function reorder(q: QuestionItem, order: number[]): QuestionItem {
+  const moved = (letter: string) => ANSWER_LETTERS[order.indexOf(ANSWER_LETTERS.indexOf(letter.toUpperCase()))];
+  return { ...q, options: order.map((i) => q.options![i]), correctAnswer: moved(ANSWER_LETTERS[letterAt(q)]), ...(q.explanation ? { explanation: moveLetters(q.explanation, moved) } : {}) };
+}
+const answerCounts = (questions: QuestionItem[]) => questions.reduce((n, q) => { n[letterAt(q)]++; return n; }, [0, 0, 0, 0]);
+const uneven = (counts: number[]) => Math.max(...counts) - Math.min(...counts) > 1;
+/** Dãy dễ đoán: bốn câu liền cùng đáp án, hoặc cứ bốn câu lại lặp đúng một vòng. */
+const guessable = (key: string) => /(.)\1\1\1/.test(key) || (key.length >= 8 && [...key].every((c, i) => i < 4 || c === key[i - 4]));
+
+/** Chia đều A, B, C, D theo thứ tự ngẫu nhiên. Câu có phương án neo ("tất cả...") đứng yên, các câu khác bù. `used`: dãy đáp án của các mã trước, để không trùng. */
+function balanceMcqAnswerKeys(questions: QuestionItem[], preserveAnchored: boolean, seed: number, used: Set<string>): QuestionItem[] {
+  const mcq = questions.filter(isMcq), free = mcq.filter((q) => !anchored(q, preserveAnchored));
+  if (!free.length) return questions;
+  const next = seeded(seed);
+  let targets: number[] = [], key = '';
+  for (let attempt = 0; attempt < 200; attempt++) {
+    const counts = answerCounts(mcq.filter((q) => !free.includes(q)));
+    const pool = shuffled(free.map(() => { const least = Math.min(...counts), open = [0, 1, 2, 3].filter((i) => counts[i] === least), to = open[Math.floor(next() * open.length)]; counts[to]++; return to; }), next);
+    targets = pool;
+    key = mcq.map((q) => ANSWER_LETTERS[free.includes(q) ? pool[free.indexOf(q)] : letterAt(q)]).join('');
+    if (!guessable(key) && !used.has(key)) break;
+  }
+  used.add(key);
+  return questions.map((q) => {
+    const at = free.indexOf(q);
+    if (at < 0 || targets[at] === letterAt(q)) return q;
+    const order = [0, 1, 2, 3];
+    [order[letterAt(q)], order[targets[at]]] = [targets[at], letterAt(q)];
+    return reorder(q, order);
   });
 }
 
@@ -119,16 +146,18 @@ export function generateShuffledCodes(
       options: question.options.map((option) => option.replace(/^(?:[A-D][.:)]\s*)+/u, '')),
     };
   });
-  const base = opts.balancePart1Answers
-    ? balanceMcqAnswerKeys(normalizedQuestions, opts.preserveAnchoredOptions)
+  // Mã trộn luôn cân đáp án, trừ khi Thầy tắt. Mã gốc là bản đã kiểm nên chỉ chỉnh khi Thầy bật cân bằng mà nó đang lệch.
+  const balance = opts.shufflePart1Options && opts.balancePart1Answers !== false, used = new Set<string>();
+  const first = normalizedQuestions.filter(isMcq);
+  const base = balance && opts.balancePart1Answers && uneven(answerCounts(first))
+    ? balanceMcqAnswerKeys(normalizedQuestions, opts.preserveAnchoredOptions, 7919, used)
     : normalizedQuestions;
+  used.add(base.filter(isMcq).map((q) => ANSWER_LETTERS[letterAt(q)]).join(''));
 
   return codes.map((code, codeIdx) => {
     const isBase = codeIdx === 0;
-    const shuffled = isBase ? base : shuffleQuestionsSafely(base.map((q) => drawnVariant(q, codeIdx)), (codeIdx + 1) * 7919, opts);
-    const questions = !isBase && opts.balancePart1Answers
-      ? balanceMcqAnswerKeys(shuffled, opts.preserveAnchoredOptions)
-      : shuffled;
+    const mixed = isBase ? base : shuffleQuestionsSafely(base.map((q) => drawnVariant(q, codeIdx)), (codeIdx + 1) * 7919, opts);
+    const questions = !isBase && balance ? balanceMcqAnswerKeys(mixed, opts.preserveAnchoredOptions, (codeIdx + 1) * 7919, used) : mixed;
 
     return {
       code,
@@ -172,31 +201,8 @@ function shuffleQuestionsSafely(
 
   // Shuffle options A, B, C, D of Part 1
   if (opts.shufflePart1Options) {
-    processedPart1 = processedPart1.map((q, idx) => {
-      if (!q.options || q.options.length !== 4) return q;
-
-      // Check if options contain relative references
-      if (opts.preserveAnchoredOptions) {
-        const hasRelativeOption = q.options.some((opt) =>
-          ANCHORED_OPTION.test(opt)
-        );
-        if (hasRelativeOption) return q;
-      }
-
-      // Identify original correct option index (0: A, 1: B, 2: C, 3: D)
-      const originalAnswerIdx = ANSWER_LETTERS.indexOf(String(q.correctAnswer).trim().toUpperCase());
-      if (originalAnswerIdx < 0) return q;
-
-      const permutedIndices = getPermutation([0, 1, 2, 3], (seed * 11 + idx * 17) % 24);
-      const newOptions = permutedIndices.map((i) => q.options![i]);
-      const newCorrectLetter = ANSWER_LETTERS[permutedIndices.indexOf(originalAnswerIdx)];
-
-      return {
-        ...q,
-        options: newOptions,
-        correctAnswer: newCorrectLetter,
-      };
-    });
+    const next = seeded(seed * 11 + 5);
+    processedPart1 = processedPart1.map((q) => (!isMcq(q) || anchored(q, opts.preserveAnchoredOptions) ? q : reorder(q, shuffled([0, 1, 2, 3], next))));
   }
 
   // 2. Part 2 (Đúng - Sai)

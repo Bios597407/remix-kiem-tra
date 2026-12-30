@@ -63,6 +63,8 @@ export function styleFaults(q: QuestionItem, { technology }: { technology: boole
 
 const ANCHOR = /(tất cả|cả [a-d]|không có|đáp án khác|cả hai|hai ý trên|các đáp án trên|phương án (?:trên|nào))/iu;
 const LETTER = /((?:phương án|đáp án|lựa chọn|chọn)\s+)([A-D])(?![\p{L}\d])/giu;
+/** Đổi chữ cái phương án mà lời giải nhắc tới ("phương án B", "chọn C") khi phương án đổi chỗ. */
+export const moveLetters = (text: string, to: (letter: string) => string) => text.replace(LETTER, (_, lead: string, letter: string) => lead + to(letter));
 const startsWithNumber = (o: string) => /^[-+−≈~]?\s*\d/.test(bare(o));
 
 /** Đổi chỗ phương án để đáp án đúng trải đều A, B, C, D. Câu có phương án xếp theo số, có neo, hoặc lời giải gọi tên phương án theo cách khác thì giữ nguyên. */
@@ -85,7 +87,7 @@ export function spreadAnswers(questions: QuestionItem[]): QuestionItem[] {
     const options = [...q.options!];
     [options[from], options[to]] = [options[to], options[from]];
     const swap = (letter: string) => { const i = 'ABCD'.indexOf(letter.toUpperCase()); return 'ABCD'[i === from ? to : i === to ? from : i]; };
-    return { ...q, options, correctAnswer: 'ABCD'[to], explanation: q.explanation.replace(LETTER, (_, lead: string, letter: string) => lead + swap(letter)) };
+    return { ...q, options, correctAnswer: 'ABCD'[to], explanation: moveLetters(q.explanation, swap) };
   });
 }
 

@@ -35,7 +35,7 @@ export const ShuffleModal: React.FC<ShuffleModalProps> = ({
 
   const [shuffleP1Q, setShuffleP1Q] = useState<boolean>(true);
   const [shuffleP1Opt, setShuffleP1Opt] = useState<boolean>(true);
-  const [balanceAnswers, setBalanceAnswers] = useState(false);
+  const [balanceAnswers, setBalanceAnswers] = useState(true);
   const [shuffleP2Q, setShuffleP2Q] = useState<boolean>(true);
   const [shuffleP2Sub, setShuffleP2Sub] = useState<boolean>(false);
   const [shuffleP3Q, setShuffleP3Q] = useState<boolean>(true);
@@ -277,7 +277,7 @@ export const ShuffleModal: React.FC<ShuffleModalProps> = ({
                 />
                 <div>
                   <span className="font-bold text-slate-800">Cân bằng vị trí đáp án đúng (A, B, C, D)</span>
-                  <p className="text-[11px] text-slate-500">Áp dụng cho các mã khi trộn và dùng chung cho mọi bản xuất.</p>
+                  <p className="text-[11px] text-slate-500">Mỗi mã có số câu A, B, C, D xấp xỉ nhau và một dãy đáp án khác nhau. Chỉ có tác dụng khi bật Đảo 4 phương án.</p>
                 </div>
               </label>
 
