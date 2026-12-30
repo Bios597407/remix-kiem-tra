@@ -1,5 +1,5 @@
 /* Nạp tài liệu bằng đường dẫn. Dùng chung cho app và hàm máy chủ /api/tai-tep. */
-export const MAX_LINK_BYTES = 80 * 1024 * 1024;
+export const MAX_LINK_BYTES = 300 * 1024 * 1024;
 
 const TYPES: Array<[RegExp, string]> = [
   [/^application\/pdf/i, '.pdf'], [/^image\/png/i, '.png'], [/^image\/jpe?g/i, '.jpg'], [/^image\/webp/i, '.webp'],
