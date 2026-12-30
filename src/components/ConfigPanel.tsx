@@ -35,6 +35,7 @@ import { lessonGaps } from '../utils/lessons';
 import { cacheFileObject } from '../utils/memoryManager';
 import { CurriculumStandardModal } from './CurriculumStandardModal';
 import { CurriculumTopic } from '../data/curriculumStandards';
+import { fileFromLink } from '../utils/linkSource';
 import LuatConfigForm from './LuatConfigForm';
 import GradeTabBar from './GradeTabBar';
 import { PRESETS } from '../utils/cv7991Engine';
@@ -264,6 +265,21 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
     const { grade, docs } = onAddDocs(added, inferred);
     toast.success(`Đã thêm ${added.length} tài liệu vào Lớp ${grade} (tổng ${docs.length} tệp). Đang phân tích...`);
     handleAnalyzeDocs(docs, grade);
+  };
+
+  // Nạp tài liệu bằng đường dẫn: PDF, ảnh, Word, tệp Google Drive để công khai
+  const [link, setLink] = useState('');
+  const [linkPages, setLinkPages] = useState('');
+  const handleLink = async () => {
+    if (!link.trim() || uploading) return;
+    setUploading(true);
+    try {
+      const file = await fileFromLink(link, linkPages);
+      setLink(''); setLinkPages('');
+      await handleProcessFiles([file]);
+    } catch (error) {
+      toast.error(error instanceof Error ? error.message : 'Chưa tải được tệp từ đường dẫn này.');
+    } finally { setUploading(false); }
   };
 
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -732,6 +748,14 @@ export const ConfigPanel: React.FC<ConfigPanelProps> = ({
                     Hỗ trợ chọn hoặc kéo thả nhiều file (Bài 1, Bài 2, đề cương...)
                   </p>
                 </div>
+
+                <form onSubmit={(e) => { e.preventDefault(); void handleLink(); }} className="flex flex-wrap items-center gap-1.5">
+                  <input type="url" value={link} onChange={(e) => setLink(e.target.value)} disabled={uploading || isAnalyzingLesson} aria-label="Đường dẫn tài liệu"
+                    placeholder="Hoặc dán đường dẫn PDF, ảnh, Word, Google Drive" className="min-w-0 flex-1 basis-40 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800" />
+                  <input value={linkPages} onChange={(e) => setLinkPages(e.target.value)} disabled={uploading || isAnalyzingLesson} aria-label="Khoảng trang cần lấy trong tệp PDF"
+                    title="Số trang trong tệp PDF, ví dụ 57-72. Để trống thì lấy cả tệp." placeholder="Trang 57-72" className="w-24 rounded-lg border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800" />
+                  <button type="submit" disabled={!link.trim() || uploading || isAnalyzingLesson} className="cursor-pointer rounded-lg bg-blue-700 px-3 py-1.5 text-xs font-bold text-white hover:bg-blue-800 disabled:cursor-not-allowed disabled:opacity-50">{uploading ? 'Đang nạp...' : 'Nạp'}</button>
+                </form>
 
                 {/* Attached Docs List with max height limit */}
                 {config.uploadedDocs && config.uploadedDocs.length > 0 ? (
