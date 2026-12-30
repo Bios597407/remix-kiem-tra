@@ -3,6 +3,9 @@ import assert from 'node:assert/strict';
 import { findLeaks, nearPassage, orderFault, rankFaults } from '../utils/contentCheck';
 import { codeIssues, pairIssues } from '../services/examReview';
 import { BAI, DE } from './data/deThat2512';
+import { BAI as BAI2, DE as DE2, Y } from './data/deThat2612';
+import { strayed, heatFirst } from '../utils/contentCheck';
+import { strayFault, type Outline } from '../services/examOutline';
 
 const all = (x: (typeof DE)[number]) => [x.question, ...(x.subItems ?? []).map((s) => s.statement), ...(x.rubric ?? []).map((r) => r.detail)].join('\n');
 const tests: Record<string, () => void> = {
@@ -44,6 +47,39 @@ const tests: Record<string, () => void> = {
       assert.ok(nearPassage(BAI, quote), quote);
     assert.equal(nearPassage(BAI, 'Phôi đúc áp lực cao luôn bền hơn phôi rèn tự do trong mọi trường hợp.'), undefined);
     assert.equal(nearPassage(BAI, 'Dây chuyền tự động cứng dùng trí tuệ nhân tạo để đổi mẫu sản phẩm.'), undefined);
+  },
+  'đề 26/12: bắt lộ đáp án câu tự luận và lộ qua phương án'() {
+    assert.deepEqual(findLeaks(DE2).map((l) => `${l.from}${l.part}→${l.to}`).sort(), ['DS2d→TL2', 'DS4c→NLC12', 'NLC12→TL3']);
+    const r = codeIssues(DE2, DE2.map((x) => x.planId!), BAI2, true);
+    assert.match(r.DS2.map((i) => i.text).join(), /Ý d: làm lộ đáp án Câu 2 phần tự luận/); assert.match(r.NLC12.map((i) => i.text).join(), /phương án/);
+  },
+  'ý Đúng – Sai bị câu khác nói sẵn thì bị bắt; nhận định SAI của câu khác thì không tính là nói sẵn'() {
+    const ds = DE2.find((x) => x.planId === 'DS2')!, other = (isCorrect: boolean) => ({ planId: 'DS9', type: 'true_false_group', question: 'Xét nhà máy khác.', subItems: [{ id: 'a', label: 'a', isCorrect, statement: 'Dây chuyền tự động cứng có các máy tự động được điều khiển chủ yếu bằng các cơ cấu cơ khí như cam.' }] }) as any;
+    assert.deepEqual(findLeaks([ds, other(true)]).map((l) => `${l.from}${l.part}→${l.to}${l.toPart ?? ''}`), ['DS9a→DS2c', 'DS2c→DS9a']);
+    assert.deepEqual(findLeaks([ds, other(false)]), []);
+  },
+  'hỏi "công nghệ nào là cốt lõi" mà đáp án đúng như bài thì không báo oan; đáp án khác bài thì vẫn báo'() {
+    const q = DE2.find((x) => x.planId === 'NLC10')!;
+    assert.equal(codeIssues(DE2, ['NLC10'], BAI2, true).NLC10, undefined);
+    assert.equal(codeIssues([{ ...q, correctAnswer: 'B' }], ['NLC10'], BAI2, true).NLC10?.length, 1);
+  },
+  'nhiệt luyện trước, gia công tinh sau là đúng trình tự'() {
+    assert.ok(heatFirst(Y.TL1b)); assert.ok(heatFirst('Mài tinh được thực hiện sau khi nhiệt luyện.')); assert.ok(heatFirst('Trục được tôi và ram, sau đó mài đạt dung sai 0,015 mm.'));
+    assert.ok(!heatFirst('Gia công tinh trước khi nhiệt luyện.')); assert.ok(!heatFirst('Mài tinh rồi mới đem tôi.')); assert.ok(!heatFirst('Nhiệt luyện làm tăng độ cứng.'));
+  },
+  'bản viết lại chuyển sang ý khác thì bị từ chối, đúng ý thì nhận'() {
+    const plan: Outline = new Map([...new Set(Object.keys(Y).map((k) => k.replace(/[a-d]$/, '')))].map((k) => [k, { focus: Y[k] ?? '', context: '', data: '', figure: '', quotes: {}, parts: Object.fromEntries('abcd'.split('').filter((y) => Y[k + y]).map((y) => [y, Y[k + y]])) }]));
+    const q = (k: string) => DE2.find((x) => x.planId === k)!;
+    assert.match(strayFault(plan, 'TL3', q('TL3'))!, /Phải hỏi đúng ý "Sản xuất đắp dần/);
+    assert.equal(strayFault(plan, 'TL3', { ...q('TL3'), question: 'Xưởng cần làm 3 mẫu nắp hộp số. Vì sao nên chọn công nghệ sản xuất đắp dần (in 3D)?', rubric: [{ step: '1', point: 1, detail: 'In 3D là công nghệ nổi bật, đắp từng lớp nên không cần khuôn' }] } as any), undefined);
+    for (const x of DE2.filter((x) => !['NLC10', 'TL3'].includes(x.planId!))) assert.equal(strayFault(plan, x.planId!, x), undefined, x.planId);
+    assert.equal(strayFault(new Map([['TL3', { ...plan.get('TL3')!, quotes: undefined }]]), 'TL3', q('TL3')), undefined, 'dàn ý AI tự lập thì không xét');
+  },
+  'câu viết lệch ý đã duyệt thì bị bắt, câu vận dụng đúng ý thì không'() {
+    const said = (key: string) => { const q = DE2.find((x) => x.planId === key.replace(/[a-d]$/, ''))!, s = q.subItems?.find((x) => key.endsWith(x.label));
+      return s ? s.statement : [q.question, q.type === 'mcq_single' ? q.options!['ABCD'.indexOf(String(q.correctAnswer))] : '', ...(q.rubric ?? []).map((r) => r.detail), ...(q.essayParts ?? []).map((x) => `${x.question} ${x.answer}`)].join('\n'); };
+    const off = Object.keys(Y).filter((k) => strayed(Y[k], said(k), Object.values(Y).filter((x) => x !== Y[k])));
+    assert.deepEqual(off, ['NLC10', 'TL3']);
   },
 };
 let bad = 0;

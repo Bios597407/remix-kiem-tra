@@ -6,7 +6,7 @@ import { allotMarks, applyEssayPlan, balanceRubric, essayReleaseError, groupedEs
 import { LEVEL_NAMES, LEVELS, TYPE_NAMES, TYPES, bindToSlot, examPlanError, examSlots, planPrompt, slotLabel, type ExamSlot } from '../utils/examPlan';
 import { isTechnology, spreadAnswers, styleFaults } from '../utils/examQuality';
 import { codeIssues, hasText, sourceDocs } from './examReview';
-import { batchSlots, missingData, truthFault, outlineBlock, outlinePrompt, readOutline, type Outline } from './examOutline';
+import { batchSlots, missingData, strayFault, truthFault, outlineBlock, outlinePrompt, readOutline, type Outline } from './examOutline';
 
 export interface GenerationProgressCallback {
   (step: number, message: string): void;
@@ -195,7 +195,7 @@ async function generateByPlan(
           try {
             const others = [...done, ...weak].filter(([key]) => key !== slot.key).map(([, q]) => q);
             const accepted = { ...acceptDraft(question, slot, chuDeList, figures, others), draftedBy: model };
-            const style = [...styleFaults(accepted, { technology }), missingData(outline.get(slot.key), accepted), truthFault(outline.get(slot.key), accepted)].filter(Boolean);
+            const style = [...styleFaults(accepted, { technology }), missingData(outline.get(slot.key), accepted), truthFault(outline.get(slot.key), accepted), strayFault(outline, slot.key, accepted)].filter(Boolean);
             if (style.length) { weak.set(slot.key, accepted); problems.push(`${slotLabel(slot)}: ${style.join('; ')}`); } else { done.set(slot.key, accepted); weak.delete(slot.key); }
           } catch (error) {
             const why = error instanceof Error ? error.message : String(error);
@@ -274,6 +274,9 @@ export async function rewriteQuestions(
           try {
             if (!question) throw new Error(`${slotLabel(slot)}: AI chưa trả về câu này`);
             const next = { ...acceptDraft(question, slot, chuDeList, config.figures ?? [], now), id: `${slot.key}_${Date.now()}`, draftedBy: model };
+            // Viết lại mà rời khỏi ý đã duyệt thì không nhận, dù câu văn có tốt hơn
+            const stray = strayFault(outline, slot.key, next);
+            if (stray) throw new Error(`${slotLabel(slot)}: ${stray}`);
             const style = [...styleFaults(next, { technology }), missingData(outline?.get(slot.key), next), truthFault(outline?.get(slot.key), next)].filter(Boolean);
             if (style.length) { weak.set(slot.key, next); throw new Error(`${slotLabel(slot)}: ${style.join('; ')}`); }
             rewritten.set(slot.key, next);

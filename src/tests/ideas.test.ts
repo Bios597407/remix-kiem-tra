@@ -1,6 +1,7 @@
 /* Bảng ý kiến thức: mỗi ý một vị trí, ý trùng bị loại, app tự chia điểm hướng dẫn chấm. Lỗi mẫu lấy từ đề Gemini thật chiều 25/12/2026. */
 import assert from 'node:assert/strict';
 import { applyAudit, auditPrompt, fixAll, editFrame, editIdea, applyFrames, dropRepeats, ideaDrift, ideaGroups, placeIdeas, readIdeas, spareIdeas, retarget, swapIdea, tableEvidence, tableGaps, tableOutline, unitsOf, usesIdeaTable, type Idea, type IdeaTable } from '../services/ideaTable';
+import { repairKeys } from '../services/examReview';
 import { missingData, outlineBlock, truthFault } from '../services/examOutline';
 import { allotMarks } from '../utils/essayAssessment';
 import { styleFaults } from '../utils/examQuality';
@@ -46,6 +47,11 @@ const tests: Record<string, () => void> = {
     assert.deepEqual(Object.keys(editIdea(editFrame(done, 'DS1', { context: 'Trục bơm' }), 'TL2', 'Dữ liệu lớn là yếu tố chính', groups).faults!), []);
     assert.deepEqual(Object.keys(applyAudit(wrong, 'hỏng', slots, lesson, true).faults!).sort(), ['DS1#', 'TL2'], 'AI không chạy thì mã vẫn dò được');
     assert.ok(auditPrompt({ subject: 'Công nghệ', grade: '11', textbook: 'KNTT', reference: '', table: wrong, slots }).includes('(TL2) Dữ liệu lớn là yếu tố cốt lõi'));
+  },
+  'nhiệt luyện trước gia công tinh là đúng: AI bắt lỗi oan thì bỏ qua, ngược lại thì vẫn báo'() {
+    const at = (idea: string) => { const t = table(full); return applyAudit({ ...t, ideas: t.ideas.map((i) => (i.id === t.units.TL1b ? { ...i, text: idea } : i)) }, { loi: [{ o: 'TL1b', cho: 'y', loai: 'trinh_tu', vi_sao: 'nhiệt luyện là bước 3', sua: 'x' }] }, slots, '', true).faults!.TL1b; };
+    assert.equal(at('Chi tiết cần độ chính xác cao và độ cứng bề mặt thì cần nhiệt luyện trước khi gia công tinh.'), undefined);
+    assert.equal(at('Chi tiết cần độ cứng thì gia công tinh trước khi nhiệt luyện.')?.length, 1);
   },
   'nhóm theo bài và mức, đếm đủ chỗ cần ý kể cả từng ý Đúng – Sai và từng ý tự luận'() {
     assert.deepEqual(groups.map((g) => [g.id, g.lesson, g.level, g.units.map((u) => u.key).join()]), [
@@ -133,7 +139,10 @@ const tests: Record<string, () => void> = {
   },
   'câu trả về lệch sang ý của câu khác thì bị bắt là trùng'() {
     const t = table(full), r = ideaDrift({ hoi: { NLC1: t.units.DS1a, DS1b: t.units.DS1b, DS1c: 'khác', TL2: t.units.NLC2, ZZ: 'K1' } }, t, slots);
-    assert.deepEqual(Object.keys(r).sort(), ['NLC1', 'TL2']);
+    assert.deepEqual(Object.keys(r).sort(), ['DS1', 'NLC1', 'TL2']);
+    assert.deepEqual([r.DS1[0].severity, r.DS1[0].part, r.DS1[0].drift], ['warn', 'c', true], 'AI trả "khác" thì phải báo');
+    assert.match(r.DS1[0].text, /lệch ý đã duyệt/);
+    assert.deepEqual(repairKeys({ DS1: { issues: r.DS1 } as any }), ['DS1']);
     assert.match(r.NLC1[0].text, /ý a của Câu 1 phần Đúng – Sai/);
     assert.equal(r.NLC1[0].severity, 'error');
     assert.deepEqual(Object.keys(ideaDrift({ hoi: { NLC1: t.units.DS1a, TL2: t.units.NLC2 } }, t, slots, ['TL2'])), ['TL2']);

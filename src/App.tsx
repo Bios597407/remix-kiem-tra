@@ -188,6 +188,9 @@ function updateExamInputs(previous: GradeTabState, next: GradeTabState): GradeTa
   };
 }
 
+/** Câu viết lại rời khỏi ý đã duyệt, trong khi câu cũ còn đúng ý. */
+const strays = (next: QuestionReview, old: QuestionReview) => next.issues.some((i) => i.drift) && !old.issues.some((i) => i.drift);
+
 /** Đề của Thầy (không phải đề mẫu có sẵn). Đề của Thầy luôn có mã Lịch sử, hoặc null khi Thầy đã xóa nó khỏi Lịch sử. */
 const ownExam = (tab?: GradeTabState) => !!tab?.generatedQuestions.length && tab.historyId !== undefined;
 
@@ -847,7 +850,7 @@ export default function App({ draft }: { draft?: Draft }) {
       if (!rewritten.size) return same;
       const trial = questions.map((q) => rewritten.get(q.planId ?? '') ?? q);
       const again = await reviewExam({ config, apiKey, questions: trial, cauList, only: [...rewritten.keys()], table: trialTable, onProgress: () => setReviewBusy({ message: `Đang kiểm lại ${rewritten.size} câu vừa viết...` }) });
-      const better = [...rewritten.keys()].filter((k) => again[k] && badness(again[k]) < badness(found[k]));
+      const better = [...rewritten.keys()].filter((k) => again[k] && badness(again[k]) < badness(found[k]) && !strays(again[k], found[k]));
       const tab = latestTabs.current[activeGrade];
       const taken = better.filter((k) => tab?.examRevision === examRevision && tab.generatedQuestions.some((q) => q.id === questions.find((x) => x.planId === k)!.id));      // Thầy đã sửa câu nào trong lúc chờ thì không đè lên
       taken.forEach((k) => {
@@ -910,7 +913,7 @@ export default function App({ draft }: { draft?: Draft }) {
       const reviews = await reviewInto(questions, changed, changed.length === 1 ? changed[0] : undefined, table);
       const kept = !fixing ? [] : changed.filter((key) => {
         const before = openReview(currentTabState.reviews, currentTabState.generatedQuestions.find((q) => q.planId === key)!);
-        return before && reviews[key] && badness(reviews[key]) >= badness(before);
+        return before && reviews[key] && (badness(reviews[key]) >= badness(before) || strays(reviews[key], before));
       });
       kept.forEach((key) => {
         const old = currentTabState.generatedQuestions.find((q) => q.planId === key)!, next = questions.find((q) => q.planId === key)!;

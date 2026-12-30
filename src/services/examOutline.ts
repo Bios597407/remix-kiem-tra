@@ -2,6 +2,7 @@
  * Dàn ý của đề: trước khi viết câu, giao cho mỗi vị trí trong ma trận một ý kiến thức, một bối cảnh và dữ liệu riêng.
  * Nhờ vậy các cụm câu viết riêng vẫn không hỏi trùng ý và không nói sẵn đáp án của nhau.
  */
+import { strayed } from '../utils/contentCheck';
 import type { QuestionItem } from '../types/exam';
 import { slotLabel, type ExamSlot } from '../utils/examPlan';
 
@@ -56,6 +57,27 @@ export function truthFault(item: OutlineItem | undefined, q: QuestionItem): stri
   if (!item?.truths || q.type !== 'true_false_group') return undefined;
   const off = (q.subItems ?? []).filter((s) => s.label in item.truths! && !!s.isCorrect !== item.truths![s.label]);
   return off.length ? off.map((s) => `Ý ${s.label} phải là nhận định ${item.truths![s.label] ? 'ĐÚNG' : 'SAI'}`).join('; ') : undefined;
+}
+
+/** Phần chữ của từng chỗ hỏi (cả câu, ý a) b) c) d) hay từng ý tự luận), kèm đáp án đúng. */
+export function askedParts(q: QuestionItem): Record<string, string> {
+  if (q.type === 'true_false_group') return Object.fromEntries((q.subItems ?? []).map((s) => [s.label, s.statement]));
+  const rubric = (q.rubric ?? []).map((r) => r.detail);
+  if ((q.essayParts?.length ?? 0) > 1) return Object.fromEntries(q.essayParts!.map((p, i) => ['abcd'[i], [p.question, p.answer].join('\n')]));
+  const key = q.type === 'mcq_single' ? q.options?.['ABCD'.indexOf(String(q.correctAnswer).trim().toUpperCase())] : q.type === 'essay' ? '' : String(q.correctAnswer ?? '');
+  return { '': [q.question, key, ...rubric, ...(q.essayParts ?? []).flatMap((p) => [p.question, p.answer])].filter(Boolean).join('\n') };
+}
+
+/** Câu viết ra hỏi sang điều khác với ý giáo viên đã duyệt. Chỉ xét khi dàn ý lập từ bảng ý đã duyệt. */
+export function strayFault(plan: Outline | undefined, key: string, q: QuestionItem): string | undefined {
+  const mine = plan?.get(key);
+  if (!mine?.quotes) return undefined;
+  const ideas = [...plan!].flatMap(([k, o]) => [...(o.focus ? [[k, '', o.focus]] : []), ...Object.entries(o.parts).map(([y, text]) => [k, y, text])]);
+  const said = askedParts(q);
+  return ideas.filter(([k]) => k === key).flatMap(([, y, idea]) => {
+    const other = said[y] && strayed(idea, said[y], ideas.filter(([, , t]) => t !== idea).map(([, , t]) => t));
+    return other ? [`${y ? `Ý ${y} v` : 'V'}iết lệch ý được giao. Phải hỏi đúng ý "${idea}", không chuyển sang "${other}"`] : [];
+  }).join('; ') || undefined;
 }
 
 /** Các vị trí cùng đo một yêu cầu cần đạt (từ hai vị trí trở lên): chỗ dễ hỏi trùng nhất, phải chia khía cạnh. */

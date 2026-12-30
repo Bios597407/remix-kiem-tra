@@ -7,7 +7,7 @@
 import type { CauItem, ExamConfig, QuestionItem, UploadedDocItem } from '../types/exam';
 import { LEVELS, LEVEL_NAMES, examSlots, slotLabel, type ExamSlot, TYPE_NAMES } from '../utils/examPlan';
 import { REVIEW_MODELS, extractTextFromGeminiResponse, fetchGeminiWithFallback, modelTrouble, safeJsonParse, type SkippedModel } from '../utils/geminiModels';
-import { findLeaks, nearPassage, orderFault, rankFaults } from '../utils/contentCheck';
+import { findLeaks, nearPassage, orderFault, rankFaults, heatFirst } from '../utils/contentCheck';
 import { isTechnology, styleFaults } from '../utils/examQuality';
 import { resolveApiKey, translateErrorToVietnamese } from './aiGenerator';
 import { docParts, jpegPart, type Part } from './docParts';
@@ -179,14 +179,16 @@ export function codeIssues(questions: QuestionItem[], targets: string[], lesson:
   const add = (key: string, issue: ReviewIssue) => (found[key] ??= []).push(issue);
   for (const l of findLeaks(questions)) {
     // Ghi vào câu làm lộ; câu đó không nằm trong lượt kiểm này thì ghi vào câu bị lộ
-    if (targets.includes(l.from)) add(l.from, { kind: 'leak', severity: 'error', part: l.part, text: `${l.part ? `Ý ${l.part}: l` : 'L'}àm lộ đáp án ${keyLabel(l.to)}: "${l.quote}"` });
-    else if (targets.includes(l.to)) add(l.to, { kind: 'leak', severity: 'error', text: `Đáp án bị ${keyLabel(l.from)} nói sẵn: "${l.quote}"` });
+    const to = `${l.toPart ? `ý ${l.toPart} của ` : ''}${keyLabel(l.to)}`;
+    if (l.from === l.to) { if (targets.includes(l.to)) add(l.to, { kind: 'leak', severity: 'error', part: l.toPart, text: `Ý ${l.toPart}: lời dẫn đã nói sẵn đáp án: "${l.quote}"` }); }
+    else if (targets.includes(l.from)) add(l.from, { kind: 'leak', severity: 'error', part: l.part, text: l.listed ? `Làm lộ đáp án ${to}: các phương án "${l.quote}" chính là những điều câu đó yêu cầu nêu` : `${l.part ? `Ý ${l.part}: l` : 'L'}àm lộ đáp án ${to}: "${l.quote}"` });
+    else if (targets.includes(l.to)) add(l.to, { kind: 'leak', severity: 'error', part: l.toPart, text: `${l.toPart ? `Ý ${l.toPart}: đ` : 'Đ'}áp án bị ${keyLabel(l.from)} ${l.listed ? 'liệt kê sẵn trong các phương án' : 'nói sẵn'}: "${l.quote}"` });
   }
   for (const q of questions) {
     if (!q.planId || !targets.includes(q.planId)) continue;
     const right = q.type === 'mcq_single' ? q.options?.['ABCD'.indexOf(String(q.correctAnswer).trim().toUpperCase())] : undefined;
     const said = [q.passage, q.question, right, ...(q.subItems ?? []).filter((s) => s.isCorrect).map((s) => s.statement), ...(q.rubric ?? []).map((r) => r.detail), ...(q.essayParts ?? []).map((p) => p.answer)].filter(Boolean).join('\n');
-    rankFaults(said, lesson).forEach((x) => add(q.planId!, { kind: 'expert', severity: 'warn', text: `Gọi sai tên so với bài: ${x}.` }));
+    rankFaults(said, lesson, right).forEach((x) => add(q.planId!, { kind: 'expert', severity: 'warn', text: `Gọi sai tên so với bài: ${x}.` }));
     const order = technology && orderFault(said);
     if (order) add(q.planId, { kind: 'expert', severity: 'error', text: `Sai trình tự công nghệ: ${order}.` });
   }
@@ -238,7 +240,7 @@ ${ANSWER_FORMAT}
  "tai_lieu": 1, "trang": 3, "trich": "nguyên văn 8–25 từ trong tài liệu làm căn cứ cho đáp án"}
 - Mức: Biết là nhớ lại, nhận ra điều sách nêu sẵn. Hiểu là giải thích, phân biệt, so sánh, đọc ra ý nghĩa. Vận dụng là dùng kiến thức xử lí tình huống mới qua nhiều bước lập luận.
 - "trung": hai chỗ hỏi cùng một ý kiến thức, biết chỗ này là làm được chỗ kia. Xét chéo giữa mọi dạng, kể cả TỪNG Ý a) b) c) d) (ghi mã kèm ý, ví dụ "DS2c") với câu nhiều lựa chọn, với câu tự luận và với ý khác TRONG CÙNG CÂU (ví dụ ["DS3b", "DS3c", "lí do"]). Cùng bài nhưng hỏi ý khác thì KHÔNG phải trùng.
-- "lo": chỗ thứ nhất nói sẵn đáp án của chỗ thứ hai. Soát cả LỜI DẪN: tình huống của câu này có kể ra đúng điều câu khác hỏi không. Hai ý trong cùng câu cũng xét. Đặc biệt soát câu tự luận yêu cầu kể tên hoặc nêu: các tên đó có xuất hiện ở câu khác để học sinh chép lại không.
+- "lo": chỗ thứ nhất nói sẵn đáp án của chỗ thứ hai. Soát cả LỜI DẪN: tình huống của câu này có kể ra đúng điều câu khác hỏi không. Hai ý trong cùng câu cũng xét. Đặc biệt soát câu tự luận yêu cầu kể tên hoặc nêu: các tên đó có xuất hiện ở câu khác, kể cả trong các PHƯƠNG ÁN trắc nghiệm, để học sinh chép lại không. Soát cả từng ý Đúng – Sai: lời dẫn của câu khác có kể đúng trình tự, định nghĩa hay kết luận mà ý đó hỏi không.
 - "san": câu hoặc ý mà CHÍNH LỜI DẪN của nó đã nói sẵn đáp án, học sinh chưa học bài cũng chép lại được. Nhận định phải đọc số liệu rồi so sánh, tính toán hay suy luận thêm thì KHÔNG ghi vào đây.
 - ${hasDocs ? 'Căn cứ: "tai_lieu" và "trang" theo nhãn của tài liệu gửi kèm; "trich" chép đúng từng chữ. Tài liệu không có đoạn nào làm căn cứ thì ghi "trang": 0, "trich": "". KHÔNG bịa trang hay câu trích.' : 'Không có tài liệu kèm theo: ghi "trang": 0, "trich": "".'}`;
 }
@@ -267,7 +269,7 @@ export function expertPrompt(config: ExamConfig, questions: QuestionItem[], hasD
   const sheet = questions.map((q) => {
     const key = q.type === 'mcq_single' ? [...(q.options ?? []).map((o, i) => `${'ABCD'[i]}. ${o}`), `Đáp án: ${q.correctAnswer}`]
       : q.type === 'true_false_group' ? (q.subItems ?? []).map((s) => `${s.label}) ${s.statement} (đề ghi: ${s.isCorrect ? 'đúng' : 'sai'})`)
-        : q.type === 'essay' ? ['Hướng dẫn chấm:', ...(q.rubric ?? []).map((r) => `- ${r.detail}`)] : [`Đáp án: ${q.correctAnswer}`];
+        : q.type === 'essay' ? ['Hướng dẫn chấm:', ...(q.rubric ?? []).map((r) => `- ${r.detail}`), ...(q.essayParts ?? []).map((p) => `- ${p.question} → ${p.answer}`)] : [`Đáp án: ${q.correctAnswer}`];
     return [`[${q.planId}] ${q.passage ? `${q.passage}\n` : ''}${q.question}`, ...key].join('\n');
   }).join('\n\n');
   return `Bạn là chuyên gia trong nghề và là giáo viên lâu năm môn ${config.customSubject || config.subject} lớp ${config.grade}, bộ sách ${config.textbook}. Việc duy nhất của bạn là tìm LỖI CHUYÊN MÔN trong từng câu dưới đây. Không giải lại, không nhận xét văn phong, mức độ hay độ khó.
@@ -277,7 +279,7 @@ ${sheet}
 
 === CHỈ TÌM BA LOẠI LỖI ===
 Đọc từng câu theo ba lượt, mỗi lượt một loại:
-1. "trinh_tu": thứ tự công việc nêu trong câu sai thực tế nghề nghiệp, hoặc phương pháp, máy, vật liệu, dụng cụ không hợp với sản phẩm. Dựng lại quy trình mà câu mô tả thành các bước 1, 2, 3 rồi kiểm từng bước có đứng được sau bước trước không (ví dụ kích thước, độ nhám cuối cùng mà lại đạt trước một công đoạn làm chi tiết biến dạng).
+1. "trinh_tu": thứ tự công việc nêu trong câu sai thực tế nghề nghiệp, hoặc phương pháp, máy, vật liệu, dụng cụ không hợp với sản phẩm. Dựng lại quy trình mà câu mô tả thành các bước 1, 2, 3 rồi kiểm từng bước có đứng được sau bước trước không (ví dụ kích thước, độ nhám cuối cùng mà lại đạt trước một công đoạn làm chi tiết biến dạng). Nhiệt luyện trước, gia công tinh hoặc mài sau là ĐÚNG thực tế, dù bài học xếp mục gia công tạo hình trước mục xử lí cơ tính: không báo.
 2. "ten_goi": câu gán cho một khái niệm cái tên, vai trò hoặc thứ bậc khác với cách bài học gọi (ví dụ gọi một thành phần là "cốt lõi", "chính", "cơ bản" trong khi bài dành chữ đó cho khái niệm khác), khiến học sinh học đúng bài lại trả lời khác đáp án.
 3. "mau_thuan": lời dẫn, phương án đúng, nhận định ghi đúng hoặc hướng dẫn chấm nói ngược với bài học, hoặc hai chỗ trong cùng câu nói ngược nhau.
 Nhận định đề đã ghi "sai" và phương án nhiễu thì CỐ Ý sai, không báo.
@@ -298,6 +300,7 @@ export function expertIssues(raw: unknown, questions: QuestionItem[]): Record<st
     if (!q || !reason || words(quote).length < 2) continue;
     const whole = flat([q.passage, q.question, ...(q.options ?? []), ...(q.subItems ?? []).map((s) => s.statement), ...(q.rubric ?? []).map((r) => r.detail)].filter(Boolean).join(' '));
     if (!whole.includes(flat(quote))) continue;
+    if (text(row.loai) === 'trinh_tu' && /nhiệt luyện|tôi|ram/iu.test(reason) && heatFirst(quote)) continue;      // AI hay bắt lỗi oan chỗ này
     (found[id] ??= []).push({ kind: 'expert', severity: 'error', text: `${EXPERT[text(row.loai)] ?? 'Lỗi chuyên môn'} ở chỗ "${quote}": ${reason}.${fix ? ` Nên sửa: ${fix}.` : ''}` });
   }
   return found;
@@ -365,7 +368,7 @@ export function sourceDocs(config: Pick<ExamConfig, 'uploadedDocs' | 'readingPas
 
 /** Các câu nên tự viết lại sau khi kiểm: câu lỗi trước, rồi câu hỏi dưới mức, lộ đáp án, gây tranh cãi, cách viết kém. */
 export function repairKeys(found: Record<string, QuestionReview>): string[] {
-  const soft = (i: ReviewIssue) => ['leak', 'contested', 'style', 'expert'].includes(i.kind) || (i.kind === 'level' && /chỉ hỏi ở mức/.test(i.text));
+  const soft = (i: ReviewIssue) => !!i.drift || ['leak', 'contested', 'style', 'expert'].includes(i.kind) || (i.kind === 'level' && /chỉ hỏi ở mức/.test(i.text));
   const error = Object.keys(found).filter((k) => found[k].issues.some((i) => i.severity === 'error'));
   return [...error, ...Object.keys(found).filter((k) => !error.includes(k) && found[k].issues.some(soft))];
 }
@@ -438,7 +441,7 @@ export async function reviewExam({ config, apiKey, questions, cauList, only, onP
       ask([{ text: jobs.length === 1 ? jobs[0] : `Có ${jobs.length} việc ĐỘC LẬP dưới đây. Làm kĩ từng việc như thể chỉ có một mình nó, rồi trả về MỘT đối tượng JSON duy nhất gộp đủ mọi khoá mà các việc yêu cầu (${[essays.length ? '"tu_luan"' : '', drifting ? '"hoi"' : '', '"loi"'].filter(Boolean).join(', ')}). Thiếu một khoá là hỏng cả bài.\n\n${jobs.map((job, i) => `##### VIỆC ${i + 1} #####\n${job}`).join('\n\n')}` },
         ...figureParts(targets.map(({ q }) => q)), ...source], key, avoid, 'high').then(({ json }) => json).catch((error) => { console.warn('Lượt soát gộp lỗi:', error); return undefined; }),
     ]);
-    const drift = drifting && checks ? ideaDrift(checks, table!, slots, targets.map(({ slot }) => slot.key)) : {};
+    const drift = drifting && checks ? ideaDrift(checks, table!, slots, targets.map(({ slot }) => slot.key), questions) : {};
     const expert = Array.isArray(checks?.loi) ? expertIssues(checks, targets.map(({ q }) => q)) : undefined;
     const blocked = [...new Map([...skipped, ...modelTrouble()].filter((s) => s.model !== model).map((s) => [s.model, s])).values()];
     const coded = codeIssues(questions, targets.map(({ slot }) => slot.key), docs.filter(hasText).map((d) => d.content).join('\n'), technology);

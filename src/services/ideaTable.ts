@@ -5,11 +5,11 @@
  */
 import type { CauItem, ChuDeItem, CognitiveLevel, ExamConfig, QuestionItem, QuestionType, UploadedDocItem } from '../types/exam';
 import { LEVEL_NAMES, LEVELS, TYPE_NAMES, TYPES, examSlots, slotLabel, yccdItemsAt, type ExamSlot } from '../utils/examPlan';
-import { orderFault, rankFaults } from '../utils/contentCheck';
+import { heatFirst, orderFault, rankFaults, strayed } from '../utils/contentCheck';
 import { DRAFT_MODELS, REVIEW_MODELS, extractTextFromGeminiResponse, fetchGeminiWithFallback, safeJsonParse } from '../utils/geminiModels';
 import { figureLine, figureParts, referenceOf, resolveApiKey, settingOf, subjectOf, technologyOf, translateErrorToVietnamese } from './aiGenerator';
 import { findQuote, hasText, keyLabel, sourceDocs, type Evidence, type ReviewIssue } from './examReview';
-import type { Outline } from './examOutline';
+import { askedParts, type Outline } from './examOutline';
 
 export type IdeaSource = 'sgk' | 'không thấy' | 'mở rộng' | 'chưa dò' | 'thầy ghi';
 export interface Idea { id: string; group: string; text: string; quote: string; root: string; forms: QuestionType[]; yc: string; source: IdeaSource; out?: boolean }          // out: đã bị thay ra, app không tự lấy lại
@@ -215,7 +215,7 @@ ${reference}
 ${rows}
 
 === TÌM ĐÚNG BA LOẠI LỖI ===
-1. "trinh_tu": thứ tự công việc sai thực tế, bỏ sót bước bắt buộc, hoặc phương pháp, máy, vật liệu không hợp sản phẩm. Dựng lại quy trình thành các bước rồi kiểm từng bước (ví dụ kích thước tinh phải đạt SAU nhiệt luyện bằng mài).
+1. "trinh_tu": thứ tự công việc sai thực tế, bỏ sót bước bắt buộc, hoặc phương pháp, máy, vật liệu không hợp sản phẩm. Dựng lại quy trình thành các bước rồi kiểm từng bước (ví dụ kích thước tinh phải đạt SAU nhiệt luyện bằng mài). Nhiệt luyện trước, gia công tinh hoặc mài sau là ĐÚNG thực tế, dù bài học xếp mục gia công tạo hình trước mục xử lí cơ tính: không báo.
 2. "ten_goi": gán cho khái niệm cái tên, vai trò, thứ bậc khác với tài liệu. So TỪNG CHỮ các từ "cốt lõi", "chính", "cơ bản", "chủ yếu", "trực tiếp", "hỗ trợ" với tài liệu: tài liệu dùng chữ đó cho khái niệm nào.
 3. "mau_thuan": ý hoặc số liệu nói ngược tài liệu, hoặc số liệu không đủ để rút ra kết luận nêu trong ý.
 Không nhận xét văn phong, mức độ, độ khó. Chỉ ghi điều chắc chắn sai; không có lỗi thì trả danh sách rỗng.
@@ -237,6 +237,7 @@ export function applyAudit(table: IdeaTable, raw: unknown, slots: ExamSlot[], le
     const unit = units.find((u) => u.key.toUpperCase() === at.toUpperCase()), slot = slots.find((s) => s.key === at.toUpperCase().replace(/[A-D]$/, ''));
     const now = field === 'idea' ? unit && ideaAt(unit.key)?.text : slot && table.frames[slot.key]?.[field];
     if (!now || !reason) continue;
+    if (/nhiệt luyện|tôi|ram/iu.test(reason) && text(row.loai) === 'trinh_tu' && heatFirst(now)) continue;      // AI hay bắt lỗi oan chỗ này
     add(field === 'idea' ? unit!.key : `${slot!.key}#`, { field, text: `${FAULTS[text(row.loai)] ?? 'Lỗi chuyên môn'}: ${reason}.`, ...(fix && fix !== now ? { fix } : {}) });
   }
   for (const u of units) { const said = ideaAt(u.key)?.text; if (said) rankFaults(said, lesson).forEach((x) => add(u.key, { field: 'idea', text: `Gọi sai tên so với bài: ${x}.` })); }
@@ -280,17 +281,25 @@ export function tableEvidence(table: IdeaTable, slot: ExamSlot, docs: UploadedDo
   return undefined;
 }
 
-/** Câu đã viết thật ra hỏi ý nào? Hỏi trúng ý đã giao cho chỗ khác tức là trùng, dù lời văn khác. */
-export function ideaDrift(raw: unknown, table: IdeaTable, slots: ExamSlot[], targets = slots.map((s) => s.key)): Record<string, ReviewIssue[]> {
+/**
+ * Câu đã viết thật ra hỏi ý nào? Hỏi trúng ý đã giao cho chỗ khác tức là trùng, dù lời văn khác. Không khớp ý nào trong bảng
+ * tức là câu đã rời ý được duyệt: AI và mã cùng thấy thì là lỗi, chỉ một bên thấy thì nhờ giáo viên xem.
+ */
+export function ideaDrift(raw: unknown, table: IdeaTable, slots: ExamSlot[], targets = slots.map((s) => s.key), questions: QuestionItem[] = []): Record<string, ReviewIssue[]> {
   const found: Record<string, ReviewIssue[]> = {};
   const answers = (raw as { hoi?: unknown } | null)?.hoi;
-  if (!answers || typeof answers !== 'object') return found;
-  const said = Object.fromEntries(Object.entries(answers as Record<string, unknown>).map(([k, v]) => [k.toUpperCase(), text(v).toUpperCase()]));
+  const said = !answers || typeof answers !== 'object' ? {} : Object.fromEntries(Object.entries(answers as Record<string, unknown>).map(([k, v]) => [k.toUpperCase(), text(v).toUpperCase()]));
   for (const unit of unitsOf(slots)) {
     const real = said[unit.key.toUpperCase()], mine = table.units[unit.key];
-    if (!targets.includes(unit.slot) || !real || real === mine) continue;
-    const owner = Object.keys(table.units).find((k) => table.units[k] === real);
-    if (!owner) continue;
+    if (!targets.includes(unit.slot) || !mine) continue;
+    const owner = real && real !== mine ? Object.keys(table.units).find((k) => table.units[k] === real) : undefined;
+    if (!owner) {
+      const idea = table.ideas.find((i) => i.id === mine)?.text ?? '', q = questions.find((x) => x.planId === unit.slot);
+      const off = !!q && !!strayed(idea, askedParts(q)[unit.y] ?? '', Object.values(table.units).filter((id) => id !== mine).map((id) => table.ideas.find((i) => i.id === id)?.text ?? ''));
+      const none = !!real && real !== mine && !table.ideas.some((i) => i.id === real);
+      if (idea && (off || none)) (found[unit.slot] ??= []).push({ kind: 'duplicate', severity: off && none ? 'error' : 'warn', part: unit.y, drift: true, text: `${unit.y ? `Ý ${unit.y}: ` : ''}${unit.y ? 'v' : 'V'}iết lệch ý đã duyệt ("${idea.replace(/\.$/, '')}").` });
+      continue;
+    }
     (found[unit.slot] ??= []).push({ kind: 'duplicate', severity: 'error', part: unit.y, drift: true,
       text: `${unit.y ? `Ý ${unit.y}: ` : ''}${unit.y ? 'v' : 'V'}iết lệch ý được giao, hoá ra hỏi lại ý của ${unitLabel(owner)} ("${table.ideas.find((i) => i.id === real)?.text ?? real}").` });
   }
